@@ -166,9 +166,86 @@ final class LibraryStoreTests: XCTestCase {
         }
     }
 
+    func testFixturesKeepOriginalBytesNamesAndFolderBrowsing() throws {
+        let root = try Fixture.makeRoot()
+        let store = try LibraryStore(root: root)
+        let tagged = libraryFixture("tagged.mp3")
+        let untagged = libraryFixture("untagged.mp3")
+        let damaged = libraryFixture("damaged.mp3")
+        let originals = try [tagged, untagged, damaged].map { try Data(contentsOf: $0) }
+        let report = try store.import([
+            ImportSource(relativePath: "Rips/tagged.mp3", modifiedAtMillis: 10, fileURL: tagged),
+            ImportSource(relativePath: "Night/untagged.mp3", modifiedAtMillis: 11, fileURL: untagged),
+            ImportSource(relativePath: "Bad/damaged.mp3", modifiedAtMillis: 12, fileURL: damaged),
+        ])
+        XCTAssertEqual(report.added.count, 3)
+        XCTAssertEqual(try [tagged, untagged, damaged].map { try Data(contentsOf: $0) }, originals)
+        let tracks = try store.ownedTracks()
+        let byPath = Dictionary(uniqueKeysWithValues: tracks.map { ($0.relativePath, $0) })
+        let taggedTrack = try XCTUnwrap(byPath["Rips/tagged.mp3"])
+        XCTAssertEqual(taggedTrack.title, "Glass Hours")
+        XCTAssertEqual(taggedTrack.artist, "Sora Vale")
+        XCTAssertEqual(taggedTrack.album, "Crosslight")
+        XCTAssertEqual(taggedTrack.disc, 1)
+        XCTAssertEqual(taggedTrack.trackNumber, 4)
+        XCTAssertEqual(taggedTrack.format, .mp3)
+        XCTAssertEqual(try Data(contentsOf: store.fileURL(for: taggedTrack.id)), originals[0])
+        let loose = try XCTUnwrap(byPath["Night/untagged.mp3"])
+        XCTAssertEqual(loose.title, "untagged")
+        XCTAssertEqual(loose.artist, "Unknown artist")
+        XCTAssertEqual(loose.album, "Night")
+        XCTAssertEqual(loose.folder, "Night")
+        let broken = try XCTUnwrap(byPath["Bad/damaged.mp3"])
+        XCTAssertEqual(broken.title, "damaged")
+        XCTAssertEqual(broken.folder, "Bad")
+        XCTAssertEqual(try Data(contentsOf: store.fileURL(for: broken.id)), originals[2])
+        let folders = menuRows(page: .folders(index: 0), tracks: tracks, collection: .owned, settings: PlayerSettings())
+        XCTAssertTrue(folders.contains { $0.action == .openFolder("Night") })
+        let night = menuRows(page: .folder("Night", index: 0), tracks: tracks, collection: .owned, settings: PlayerSettings())
+        XCTAssertEqual(night.map(\.title), ["untagged"])
+        let tags = readTags(prefix: try Data(contentsOf: tagged))
+        XCTAssertEqual(tags.title, "Glass Hours")
+        XCTAssertNil(tags.artwork)
+        XCTAssertNil(EmbeddedArtwork(mime: "image/png", bytes: Data(count: EmbeddedArtwork.maxBytes)))
+        XCTAssertNil(EmbeddedArtwork(mime: "text/plain", bytes: Data([1, 2, 3])))
+        XCTAssertNotNil(EmbeddedArtwork(mime: "image/png", bytes: Data(count: EmbeddedArtwork.maxBytes - 1)))
+    }
+
+    func testFLACArtAndMultiDiscOrder() throws {
+        let cover = try Data(contentsOf: libraryFixture("cover.png"))
+        let flac = try Data(contentsOf: libraryFixture("embedded-art.flac"))
+        let tags = readTags(prefix: flac)
+        XCTAssertEqual(tags.title, "Low Orbit")
+        XCTAssertEqual(tags.artist, "Phase Index")
+        XCTAssertEqual(tags.album, "Soft Relay")
+        XCTAssertEqual(tags.artwork?.mime, "image/png")
+        XCTAssertEqual(tags.artwork?.bytes, cover)
+        let root = try Fixture.makeRoot()
+        let store = try LibraryStore(root: root)
+        let report = try store.import([
+            ImportSource(relativePath: "Two Sides/disc1.mp3", modifiedAtMillis: 1, fileURL: libraryFixture("disc1.mp3")),
+            ImportSource(relativePath: "Two Sides/disc2.mp3", modifiedAtMillis: 2, fileURL: libraryFixture("disc2.mp3")),
+            ImportSource(relativePath: "Art/embedded-art.flac", modifiedAtMillis: 3, fileURL: libraryFixture("embedded-art.flac")),
+        ])
+        XCTAssertEqual(report.added.count, 3)
+        let tracks = try store.ownedTracks()
+        XCTAssertEqual(try Data(contentsOf: store.fileURL(for: tracks.first { $0.format == .flac }!.id)), flac)
+        let album = try XCTUnwrap(groupAlbums(tracks).first { $0.title == "Two Sides" })
+        XCTAssertEqual(album.tracks.map(\.title), ["Side A", "Side B"])
+        XCTAssertEqual(album.tracks.map(\.disc), [1, 2])
+        XCTAssertEqual(album.tracks.map(\.relativePath), ["Two Sides/disc1.mp3", "Two Sides/disc2.mp3"])
+    }
+
     private static func mint() -> TrackID {
         TrackID(rawValue: "id-\(UUID().uuidString.lowercased())")!
     }
+}
+
+private func libraryFixture(_ name: String) -> URL {
+    var url = URL(fileURLWithPath: #filePath)
+    url.deleteLastPathComponent()
+    url.deleteLastPathComponent()
+    return url.appendingPathComponent("Fixtures").appendingPathComponent(name)
 }
 
 private func source(_ path: String, file: String, modified: Int64) -> ImportSource {
