@@ -2,6 +2,20 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<key>UILaunchScreen</key>
+	<dict>
+		<key>UIColorName</key>
+		<string>LaunchBlack</string>
+	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>1Pod shows the camera on the player's screen when you open Camera under Extras. Photos stay on this iPhone.</string>
+	<key>UIAppFonts</key>
+	<array>
+		<string>SourceSans3-Bold.ttf</string>
+		<string>SourceSans3-Semibold.ttf</string>
+	</array>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
