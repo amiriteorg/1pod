@@ -398,6 +398,8 @@ public final class LibraryStore {
             throw ImportFailureReason.unsupportedType
         }
         let counted = try fileByteCount(source.fileURL)
+        // An empty file with an audio name is not audio. Left in, it would be a track that can never play.
+        guard counted > 0 else { throw ImportFailureReason.unreadable }
         let existing = try sql.query(
             "SELECT id, pending_partial, stored_name FROM tracks WHERE relative_path = ? AND byte_length = ? AND modified_millis = ?",
             [.text(source.relativePath), .integer(counted), .integer(source.modifiedAtMillis)]

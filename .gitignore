@@ -21,3 +21,6 @@ xcuserdata/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+
+# Design hook cache
+.impeccable/hook.cache.json

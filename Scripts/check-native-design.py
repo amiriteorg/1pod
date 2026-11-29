@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
-"""Compare the native layout constants with the Figma exports.
+"""Check the native player against its design sources.
 
-Reads Figma/design-tokens.json, the screen SVGs, Figma/prototype.json,
-Source/player.js, and Source/style.css. Writes nothing into Figma/ or Design/.
-The layout math mirrors DeviceLayout in iOS/1Pod/Theme.swift.
+Colors are compared with Figma/design-tokens.json and with Source/. The LCD interior is
+compared with the player master SVG. The housing is the photograph in
+Design/Artwork-masters, shown whole and unstretched on a black screen, so the layout
+checks work from that picture's landmarks: the script mirrors DeviceLayout in
+iOS/1Pod/Theme.swift and asserts what must hold on each phone size.
+
+The Figma screens that drew the player inside a page, with tabs above it and a landscape
+arrangement, are no longer what the app shows. Nothing here compares against them.
+Writes nothing into Figma/ or Design/.
 """
 
 from __future__ import annotations
@@ -17,8 +23,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 THEME = ROOT / "iOS/1Pod/Theme.swift"
 DEVICE = ROOT / "iOS/1Pod/DeviceView.swift"
-LIBRARY = ROOT / "iOS/1Pod/LibraryView.swift"
-ROOT_VIEW = ROOT / "iOS/1Pod/RootView.swift"
+SCREENS = ROOT / "iOS/1Pod/LCDScreens.swift"
+MATERIALS = ROOT / "iOS/1Pod/Materials.swift"
+SOURCES = ROOT / "iOS/1Pod"
+FACEPLATE = ROOT / "iOS/1Pod/Assets.xcassets/Faceplate.imageset/Faceplate.png"
+MASTER_ART = ROOT / "Design/Artwork-masters/Atomic-violet-faceplate.png"
+CLASSIC = ROOT / "iOS/1Pod/Assets.xcassets/Classic.imageset/Classic.jpg"
+CREDITS = ROOT / "CREDITS.md"
 TOKENS = ROOT / "Figma/design-tokens.json"
 
 failures: list[str] = []
@@ -36,10 +47,6 @@ def note(message: str) -> None:
 def local(tag: str) -> str:
     return tag.split("}")[-1]
 
-
-def parse_measured(text: str) -> dict[str, float]:
-    found = dict(re.findall(r"static let (\w+): Double = ([0-9]+(?:\.[0-9]+)?)", text))
-    return {name: float(value) for name, value in found.items()}
 
 
 def parse_number(token: str) -> float:
@@ -105,126 +112,77 @@ def rect_of(element: ET.Element) -> tuple[float, float, float, float]:
     )
 
 
-def face_clip(path: Path) -> tuple[float, float, float, float]:
-    root = ET.parse(path).getroot()
-    target = 400 / 671
-    best = None
-    for element in root.iter():
-        if local(element.tag) != "clipPath":
-            continue
-        for child in element:
-            if local(child.tag) != "rect":
-                continue
-            width = float(child.attrib.get("width", "0"))
-            height = float(child.attrib.get("height", "0"))
-            if height < 400 or width < 200:
-                continue
-            aspect = width / height
-            error = abs(aspect - target)
-            candidate = (
-                float(child.attrib.get("x", "0")),
-                float(child.attrib.get("y", "0")),
-                width,
-                height,
-            )
-            if best is None or error < best[0]:
-                best = (error, candidate)
-    if best is None:
-        raise SystemExit(f"no faceplate clip in {path}")
-    return best[1]
-
 
 def screen_root(path: Path) -> ET.Element:
     return ET.parse(path).getroot()
 
 
-def portrait(m: dict[str, float], w: float, h: float, safe_top: float, safe_bottom: float) -> dict[str, tuple[float, float, float, float]]:
-    margin = m["sideMargin"]
-    nav = (0.0, safe_top, w, m["navHeight"])
-    library_tab = (
-        w - m["tabTrailing"] - m["libraryTabWidth"],
-        safe_top,
-        m["libraryTabWidth"],
-        m["navHeight"],
-    )
-    player_tab = (
-        library_tab[0] - m["tabGap"] - m["playerTabWidth"],
-        safe_top,
-        m["playerTabWidth"],
-        m["navHeight"],
-    )
-    face_w = w - margin * 2
-    face_h = face_w * m["masterHeight"] / m["masterWidth"]
-    face_bottom = h - safe_bottom - m["shellAboveIndicator"]
-    face_y = face_bottom - face_h
-    min_y = safe_top + m["navHeight"] + 12
-    if face_y < min_y:
-        face_h = max(0.0, face_bottom - min_y)
-        face_w = face_h * m["masterWidth"] / m["masterHeight"]
-        face_y = min_y
-    face_x = (w - face_w) / 2
-    face = (face_x, face_y, face_w, face_h)
-    scale_x = face_w / m["masterWidth"]
-    scale_y = face_h / m["masterHeight"]
-    lcd = (
-        face_x + m["lcdX"] * scale_x,
-        face_y + m["lcdY"] * scale_y,
-        m["lcdW"] * scale_x,
-        m["lcdH"] * scale_y,
-    )
-    wheel_side = face_w * m["wheelW"]
-    wheel = (
-        face_x + face_w * m["wheelX"],
-        face_y + face_h * m["wheelY"],
-        wheel_side,
-        wheel_side,
-    )
-    finish = (
-        w - m["finishTrailing"] - m["finishWidth"],
-        face_y + face_h,
-        m["finishWidth"],
-        m["finishHeight"],
-    )
+def parse_enum(text: str, name: str) -> dict[str, float]:
+    block = re.search(rf"enum {name} \{{(.*?)\n\}}", text, re.S)
+    if not block:
+        return {}
+    found = re.findall(r"static let (\w+): Double = ([0-9]+(?:\.[0-9]+)?)", block.group(1))
+    return {key: float(value) for key, value in found}
+
+
+def device_layout(art: dict[str, float], m: dict[str, float], w: float, h: float, safe_top: float, safe_bottom: float) -> dict[str, tuple[float, float, float, float]]:
+    """Mirrors DeviceLayout.measure."""
+    shell_w = art["shellRight"] - art["shellLeft"]
+    shell_h = art["shellBottom"] - art["shellTop"]
+    top = max(safe_top, 8)
+    bottom = max(safe_bottom, 8)
+    room_w = max(1.0, w - m["sideInset"] * 2)
+    room_h = max(1.0, h - top - bottom)
+    scale = min(room_w / shell_w, room_h / shell_h)
+    shell = ((w - shell_w * scale) / 2, top + (room_h - shell_h * scale) / 2, shell_w * scale, shell_h * scale)
+    art_x = shell[0] - art["shellLeft"] * scale
+    art_y = shell[1] - art["shellTop"] * scale
+    lcd = (art_x + art["glassX"] * scale, art_y + art["glassY"] * scale, art["glassW"] * scale, art["glassH"] * scale)
+    radius = art["wheelR"] * scale
+    wheel = (art_x + art["wheelX"] * scale - radius, art_y + art["wheelY"] * scale - radius, radius * 2, radius * 2)
+    return {"shell": shell, "lcd": lcd, "wheel": wheel, "scale": (scale, 0.0, 0.0, 0.0)}
+
+
+def metal_layout(classic: dict[str, float], lcd: tuple[float, float, float, float]) -> dict[str, tuple[float, float, float, float]]:
+    """Mirrors the metal branch of DeviceLayout.measure: the same LCD, centered in the photograph's window."""
+    scale = lcd[2] / (classic["displayShare"] * classic["windowW"])
+    window = (0.0, 0.0, classic["windowW"] * scale, classic["windowH"] * scale)
+    art_x = lcd[0] + lcd[2] / 2 - window[2] / 2 - classic["windowX"] * scale
+    art_y = lcd[1] + lcd[3] / 2 - window[3] / 2 - classic["windowY"] * scale
+    radius = classic["wheelR"] * scale
     return {
-        "nav": nav,
-        "player": player_tab,
-        "library": library_tab,
-        "face": face,
-        "lcd": lcd,
-        "wheel": wheel,
-        "finish": finish,
+        "window": (art_x + classic["windowX"] * scale, art_y + classic["windowY"] * scale, window[2], window[3]),
+        "shell": (
+            art_x + classic["bodyLeft"] * scale,
+            art_y + classic["bodyTop"] * scale,
+            (classic["bodyRight"] - classic["bodyLeft"]) * scale,
+            (classic["bodyBottom"] - classic["bodyTop"]) * scale,
+        ),
+        "wheel": (art_x + classic["wheelX"] * scale - radius, art_y + classic["wheelY"] * scale - radius, radius * 2, radius * 2),
     }
 
 
-def landscape(m: dict[str, float], w: float, h: float, safe_top: float, safe_bottom: float, safe_leading: float, safe_trailing: float) -> dict[str, tuple[float, float, float, float]]:
-    indicator = h - safe_bottom
-    wheel_top = safe_top + m["landscapeWheelTop"]
-    wheel_bottom = indicator - m["landscapeWheelGapBelow"]
-    diameter = max(m["minHit"], wheel_bottom - wheel_top)
-    trailing = max(w * m["landscapeWheelTrailing"], safe_trailing + 8)
-    wheel = (w - trailing - diameter, wheel_top, diameter, diameter)
-    bezel_h = diameter + m["landscapeBezelExtra"]
-    bezel_w = bezel_h * m["landscapeBezelAspect"]
-    bezel_x = max(m["landscapeBezelLeading"], safe_leading + 8)
-    if bezel_x + bezel_w > wheel[0] - 16:
-        bezel_w = max(0.0, wheel[0] - 16 - bezel_x)
-    bezel = (bezel_x, safe_top + m["landscapeBezelTop"], bezel_w, bezel_h)
-    inset = m["landscapeBezelInset"]
-    lcd = (bezel[0] + inset, bezel[1] + inset, bezel[2] - inset * 2, bezel[3] - inset * 2)
-    return {"wheel": wheel, "bezel": bezel, "lcd": lcd}
+def jpeg_size(path: Path) -> tuple[int, int]:
+    data = path.read_bytes()
+    index = 2
+    while index + 9 < len(data):
+        if data[index] != 0xFF:
+            index += 1
+            continue
+        marker = data[index + 1]
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            return int.from_bytes(data[index + 7:index + 9], "big"), int.from_bytes(data[index + 5:index + 7], "big")
+        index += 2 + int.from_bytes(data[index + 2:index + 4], "big")
+    raise SystemExit(f"no size in {path}")
 
 
-def contains_point(rect: tuple[float, float, float, float], x: float, y: float) -> bool:
-    return rect[0] <= x <= rect[0] + rect[2] and rect[1] <= y <= rect[1] + rect[3]
+def png_size(path: Path) -> tuple[int, int]:
+    data = path.read_bytes()[:24]
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise SystemExit(f"{path} is not a PNG")
+    return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
 
 
-def intersects(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> bool:
-    return not (
-        a[0] + a[2] <= b[0]
-        or b[0] + b[2] <= a[0]
-        or a[1] + a[3] <= b[1]
-        or b[1] + b[3] <= a[1]
-    )
 
 
 def near(actual: float, expected: float, tolerance: float, label: str) -> None:
@@ -235,36 +193,37 @@ def near(actual: float, expected: float, tolerance: float, label: str) -> None:
         note(f"{label}: delta {delta:.2f} (tolerance {tolerance})")
 
 
-PORTRAIT_SCREENS = [
-    ("7:3", ROOT / "Figma/Screens/7-3_iPhone-18-Pro-Max-Now-Playing.svg", 440, 956),
-    ("7:2449", ROOT / "Figma/Screens/7-2449_iPhone-17-Now-Playing.svg", 402, 874),
-    ("7:3838", ROOT / "Figma/Screens/7-3838_iPhone-17e-Now-Playing.svg", 390, 844),
-]
-LANDSCAPE_SCREENS = [
-    (ROOT / "Figma/Screens/8-3973_iPhone-18-Pro-Max-Landscape-Now-Playing.svg", 956, 440),
-    (ROOT / "Figma/Screens/8-4021_iPhone-17-Landscape-Album-Shelf.svg", 874, 402),
-    (ROOT / "Figma/Screens/8-4168_iPhone-17e-Landscape-Folders.svg", 844, 390),
+# Portrait canvases in points with their top and bottom safe insets.
+PHONES = [
+    ("iPhone 18 Pro Max", 440, 956, 62, 34),
+    ("iPhone 17", 402, 874, 62, 34),
+    ("iPhone 17e", 390, 844, 47, 34),
+    ("4.7 inch, no notch", 375, 667, 20, 0),
 ]
 
 
 def main() -> int:
     theme = THEME.read_text()
     device = DEVICE.read_text()
-    library = LIBRARY.read_text()
-    root_view = ROOT_VIEW.read_text()
-    measured = parse_measured(theme)
+    screens = SCREENS.read_text()
+    materials = MATERIALS.read_text()
+    everything = "\n".join(path.read_text() for path in sorted(SOURCES.glob("*.swift")))
+    measured = parse_enum(theme, "Measured")
+    art = parse_enum(theme, "Art")
+    classic = parse_enum(theme, "Classic")
     required = [
-        "sideMargin", "masterWidth", "masterHeight", "navHeight", "finishHeight", "finishWidth",
-        "finishTrailing", "shellAboveIndicator", "lcdX", "lcdY", "lcdW", "lcdH", "statusH",
-        "coverX", "coverY", "coverSide", "progressX", "progressY", "progressW", "progressH",
-        "wheelX", "wheelY", "wheelW", "cornerRatio", "minHit", "playerTabWidth", "libraryTabWidth",
-        "tabTrailing", "underlineWidth", "underlineHeight", "markSide", "landscapeWheelTop",
-        "landscapeBezelTop", "landscapeWheelGapBelow", "landscapeWheelTrailing", "landscapeBezelLeading",
-        "landscapeBezelExtra", "landscapeBezelAspect", "landscapeBezelInset",
+        "lcdX", "lcdY", "lcdW", "lcdH", "statusH", "coverX", "coverY", "coverSide",
+        "progressX", "progressY", "progressW", "progressH", "minHit", "menuRow", "sideInset",
     ]
     for name in required:
         if name not in measured:
             fail(f"Theme.swift is missing Measured.{name}")
+    for name in (
+        "width", "height", "shellLeft", "shellRight", "shellTop", "shellBottom", "shellCorner",
+        "glassX", "glassY", "glassW", "glassH", "wheelX", "wheelY", "wheelR", "capR",
+    ):
+        if name not in art:
+            fail(f"Theme.swift is missing Art.{name}")
     if failures:
         report()
         return 1
@@ -354,112 +313,167 @@ def main() -> int:
 
     if measured["minHit"] != 44:
         fail("minimum hit is not 44")
-    if "accessibilityReduceMotion" not in device or "accessibilityReduceMotion" not in root_view:
+    if "accessibilityReduceMotion" not in device or "accessibilityReduceMotion" not in screens:
         fail("reduced motion is not read from the environment")
     for phrase in ("Unknown artist", "Your collection is empty.", "Add a folder to start your album shelf.", "Missing cover", "Click sound on"):
-        blob = device + library + theme
-        if phrase not in blob:
+        if phrase not in everything:
             fail(f"missing copy: {phrase}")
-    if "truncationMode(.tail)" not in device or "lineLimit(1)" not in device:
+    if "truncationMode(.tail)" not in screens or "lineLimit(1)" not in screens:
         fail("Now Playing title does not truncate to one line")
-    for number in ("13.875", "21.75", "29.625", "4.5"):
-        if number not in theme:
-            fail(f"equalizer cutout {number} is missing from the mark")
-    if "eoFill: true" not in root_view:
-        fail("equalizer mark is not filled even-odd, so the three bars are not cutouts")
-    if "WKWebView" in device or "WKWebView" in library or "WKWebView" in root_view or "WKWebView" in theme:
+    if 'Text("1Pod")' not in device or "SourceSans3-Bold" not in device:
+        fail("the boot screen does not set the 1Pod wordmark in Source Sans 3")
+    if not (ROOT / "iOS/1Pod/Fonts/SourceSans3-Bold.ttf").exists() or not (ROOT / "iOS/1Pod/Fonts/SourceSans3-OFL.txt").exists():
+        fail("Source Sans 3 or its license is missing from iOS/1Pod/Fonts")
+    if "WKWebView" in everything or "import WebKit" in everything:
         fail("native screens load a web view")
     navigation = (ROOT / "Native/OnePodCore/Sources/OnePodCore/Navigation.swift").read_text()
-    for phrase in ("LCD accent", "Wheel tint", "case .cycleLCD", "case .cycleWheel", "case .openSettings"):
+    for phrase in ("LCD accent", "Wheel tint", "Shell material", "case .cycleLCD", "case .cycleWheel", "case .cycleMaterial", "case .openSettings"):
         if phrase not in navigation:
             fail(f"Navigation.swift is missing {phrase}")
-    for phrase in (
-        "Measured.masterHeight / Measured.masterWidth",
-        "Measured.shellAboveIndicator",
-        "Measured.landscapeWheelTop",
-        "Measured.landscapeWheelTrailing",
-        "Measured.wheelW",
-        "Measured.lcdX",
-    ):
+
+    # The landmarks are pixel positions in one picture. Make sure the app ships that picture.
+    if not FACEPLATE.exists():
+        fail("Faceplate.png is missing from the asset catalog")
+    else:
+        size = png_size(FACEPLATE)
+        if size != (int(art["width"]), int(art["height"])):
+            fail(f"Faceplate.png is {size}, but Art says {int(art['width'])}x{int(art['height'])}")
+        if FACEPLATE.read_bytes() != MASTER_ART.read_bytes():
+            fail("Faceplate.png differs from Design/Artwork-masters/Atomic-violet-faceplate.png, so the landmarks may be off")
+        else:
+            note(f"Faceplate.png is the {size[0]}x{size[1]} master, byte for byte.")
+    if not (0 < art["shellLeft"] < art["glassX"] and art["glassX"] + art["glassW"] < art["shellRight"] <= art["width"]):
+        fail("Art: the glass is not inside the shell horizontally")
+    if not (0 < art["shellTop"] < art["glassY"] and art["wheelY"] + art["wheelR"] < art["shellBottom"] <= art["height"]):
+        fail("Art: the glass and wheel are not inside the shell vertically")
+    if art["glassY"] + art["glassH"] >= art["wheelY"] - art["wheelR"]:
+        fail("Art: the glass is not above the wheel")
+    # The glass and the wheel sit on the housing's center line. If the outline is measured off,
+    # the player lands off center on the screen with unequal black on either side.
+    shell_center = (art["shellLeft"] + art["shellRight"]) / 2
+    for label, center in (("glass", art["glassX"] + art["glassW"] / 2), ("wheel", art["wheelX"])):
+        if abs(center - shell_center) > 1.5:
+            fail(f"Art: the {label} center {center:.1f} is off the shell center {shell_center:.1f}")
+    body_center = (classic["bodyLeft"] + classic["bodyRight"]) / 2
+    for label, center in (("window", classic["windowX"] + classic["windowW"] / 2), ("wheel", classic["wheelX"])):
+        if abs(center - body_center) > 1.5:
+            fail(f"Classic: the {label} center {center:.1f} is off the body center {body_center:.1f}")
+    note(f"Clear housing center line {shell_center:.1f}, metal {body_center:.1f}. Glass and wheel are within 1.5px of both.")
+    # WheelSession treats the inner 18 percent of the diameter as the center button.
+    center_share = art["capR"] / (art["wheelR"] * 2)
+    if abs(center_share - 0.18) > 0.012:
+        fail(f"Art: the cap is {center_share:.3f} of the wheel, the gesture uses 0.18")
+    else:
+        note(f"Center cap is {center_share:.3f} of the wheel diameter. The gesture uses 0.18.")
+    for phrase in ("Art.shellRight - Art.shellLeft", "Art.glassW", "Art.wheelR", "Measured.sideInset"):
         if phrase not in theme:
             fail(f"DeviceLayout no longer uses {phrase}")
+    if "scaleEffect(x:" in materials and "Faceplate" in materials.split("scaleEffect(x:")[0][-200:]:
+        fail("the faceplate is scaled unevenly")
+    # The player turns as one body. A part that is offset by the tilt on its own slides against
+    # the housing on a real phone, which is how the wheel came loose once.
+    if "Raised(" in everything or "Depth.shift" in everything:
+        fail("a part of the player is offset by the tilt separately from the body")
+    if everything.count("rotation3DEffect") != materials.count("rotation3DEffect") + screens.count("rotation3DEffect"):
+        fail("something outside Materials.swift and the album shelf turns in 3D")
+    if "TiltFilter" not in materials:
+        fail("device motion does not go through TiltFilter")
+    note("One rigid body: no part carries its own tilt offset, and motion goes through TiltFilter.")
 
-    prototype = json.loads((ROOT / "Figma/prototype.json").read_text())
-    for node, path, width, height in PORTRAIT_SCREENS:
-        root = screen_root(path)
-        cutout = rect_of(find_id(root, "System / Camera cutout"))
-        indicator = rect_of(find_id(root, "System / Home indicator"))
-        clip = face_clip(path)
-        safe_bottom = height - indicator[1]
-        library_hit = next(hit for hit in prototype[node] if hit[0] == "Tap / Library tab")
-        # Prototype rows are [name, destination, x, y, w, h]. The tab's y is the nav origin.
-        safe_top = library_hit[3]
-        frames = portrait(measured, width, height, safe_top, safe_bottom)
-        near(frames["face"][0], clip[0], 0.6, f"{node} face x")
-        near(frames["face"][2], clip[2], 0.6, f"{node} face width")
-        near(frames["face"][3], clip[3], 0.8, f"{node} face height")
-        near(frames["face"][1], clip[1], 6, f"{node} face y")
-        near(frames["library"][0], library_hit[2], 0.6, f"{node} library tab x")
-        near(frames["library"][2], library_hit[4], 0.6, f"{node} library tab width")
-        if frames["library"][3] < 44 or frames["player"][3] < 44 or frames["finish"][3] < 44:
-            fail(f"{node} hit shorter than 44")
-        if intersects(frames["nav"], cutout) or intersects(frames["library"], cutout) or intersects(frames["player"], cutout):
-            fail(f"{node} chrome intersects the camera cutout {cutout}")
-        else:
-            note(f"{node} chrome clears camera cutout bottom {cutout[1] + cutout[3]:.0f}")
-        if intersects(frames["finish"], indicator) or frames["finish"][1] + frames["finish"][3] > indicator[1]:
-            fail(f"{node} finish control intersects the home indicator")
-        else:
-            note(f"{node} finish ends {indicator[1] - (frames['finish'][1] + frames['finish'][3]):.1f}pt above the home indicator")
-        for hit in prototype[node]:
-            name, _dest, x, y, w, h = hit
-            if name in ("Tap / Center select", "Tap / MENU", "Tap / Play or pause", "Tap / Next track"):
-                cx, cy = x + w / 2, y + h / 2
-                if not contains_point(frames["wheel"], cx, cy):
-                    fail(f"{node} {name} center ({cx:.1f},{cy:.1f}) is outside the wheel {frames['wheel']}")
-                else:
-                    note(f"{node} {name} center is inside the wheel")
-        if frames["lcd"][0] < frames["face"][0] or frames["wheel"][0] < frames["face"][0]:
-            fail(f"{node} LCD or wheel leaves the faceplate")
-        if frames["lcd"][1] + frames["lcd"][3] > frames["wheel"][1]:
-            # The LCD sits above the wheel on the portrait master.
-            pass
-        if frames["lcd"][1] >= frames["wheel"][1]:
-            fail(f"{node} portrait LCD is not above the wheel")
-
-    for path, width, height in LANDSCAPE_SCREENS:
-        root = screen_root(path)
-        indicator = rect_of(find_id(root, "System / Home indicator"))
-        bezel = rect_of(find_id(root, "Metal display bezel"))
-        wheel_el = find_id(root, "Wheel material and center switch")
-        cx = float(wheel_el.attrib["cx"])
-        cy = float(wheel_el.attrib["cy"])
-        radius = float(wheel_el.attrib["r"])
-        safe_bottom = height - indicator[1]
-        frames = landscape(measured, width, height, 0, safe_bottom, 0, 0)
-        wheel = frames["wheel"]
-        near(wheel[1], cy - radius, 1.5, f"{path.name} wheel top")
-        near(wheel[3], radius * 2, 1.5, f"{path.name} wheel diameter")
-        near(wheel[0] + wheel[2], cx + radius, 8, f"{path.name} wheel right")
-        near(frames["bezel"][1], bezel[1], 1.5, f"{path.name} bezel top")
-        near(frames["bezel"][3], bezel[3], 1.5, f"{path.name} bezel height")
-        near(frames["bezel"][0], bezel[0], 12, f"{path.name} bezel x")
-        if frames["lcd"][0] + frames["lcd"][2] >= frames["wheel"][0]:
-            fail(f"{path.name} landscape LCD is not left of the wheel")
-        else:
-            note(f"{path.name} LCD ends at {frames['lcd'][0] + frames['lcd'][2]:.1f}, wheel starts at {frames['wheel'][0]:.1f}")
-        if intersects(frames["wheel"], (indicator[0], indicator[1], indicator[2], indicator[3])):
-            fail(f"{path.name} wheel intersects the home indicator")
-
-    # A 34pt bottom inset, the usual portrait gesture inset, still clears the nav.
-    system = portrait(measured, 440, 956, 59, 34)
-    if system["face"][1] < system["nav"][1] + system["nav"][3]:
-        fail("440 canvas with a 59/34 inset puts the shell over the nav")
+    # The metal housing is a photograph by someone else, under CC BY. It has to be the picture
+    # the landmarks were measured on, and it has to be credited in the repository and in the app.
+    for name in ("width", "height", "bodyLeft", "bodyRight", "bodyTop", "bodyBottom", "bodyCorner", "windowX", "windowY", "windowW", "windowH", "wheelX", "wheelY", "wheelR", "capR", "displayShare"):
+        if name not in classic:
+            fail(f"Theme.swift is missing Classic.{name}")
+    if failures:
+        report()
+        return 1
+    if not CLASSIC.exists():
+        fail("Classic.jpg is missing from the asset catalog")
+    elif jpeg_size(CLASSIC) != (int(classic["width"]), int(classic["height"])):
+        fail(f"Classic.jpg is {jpeg_size(CLASSIC)}, but Classic says {int(classic['width'])}x{int(classic['height'])}")
+    credits = CREDITS.read_text() if CREDITS.exists() else ""
+    for phrase in ("Michał Sulik", "CC BY 3.0", "SIL Open Font License"):
+        if phrase not in credits:
+            fail(f"CREDITS.md does not mention {phrase}")
+    if "Michał Sulik" not in everything or "CC BY 3.0" not in everything:
+        fail("the app's About page does not credit the metal housing photograph")
     else:
+        note("The metal photograph is credited in CREDITS.md and on the About page.")
+    if not 0.9 <= classic["displayShare"] < 1:
+        fail("Classic.displayShare should leave a thin black border around the display")
+
+    shell_aspect = (art["shellRight"] - art["shellLeft"]) / (art["shellBottom"] - art["shellTop"])
+    glass_aspect = art["glassW"] / art["glassH"]
+    for name, width, height, safe_top, safe_bottom in PHONES:
+        frames = device_layout(art, measured, width, height, safe_top, safe_bottom)
+        shell, lcd, wheel = frames["shell"], frames["lcd"], frames["wheel"]
+        near(shell[2] / shell[3], shell_aspect, 1e-6, f"{name} shell aspect")
+        near(lcd[2] / lcd[3], glass_aspect, 1e-6, f"{name} glass aspect")
+        if shell[0] < measured["sideInset"] - 1e-6 or shell[0] + shell[2] > width - measured["sideInset"] + 1e-6:
+            fail(f"{name} shell leaves its side inset")
+        if abs(shell[0] - (width - shell[0] - shell[2])) > 1e-6:
+            fail(f"{name} shell is not centered: {shell[0]:.2f} on the left, {width - shell[0] - shell[2]:.2f} on the right")
+        if shell[1] < safe_top - 1e-6:
+            fail(f"{name} shell starts above the top safe inset, under the camera housing")
+        if shell[1] + shell[3] > height - safe_bottom + 1e-6:
+            fail(f"{name} shell runs into the home indicator inset")
+        if lcd[1] + lcd[3] >= wheel[1]:
+            fail(f"{name} LCD is not above the wheel")
+        if wheel[1] + wheel[3] > shell[1] + shell[3] or lcd[0] < shell[0] or lcd[0] + lcd[2] > shell[0] + shell[2]:
+            fail(f"{name} LCD or wheel leaves the shell")
+        # Four wheel buttons and the center each need 44 points. They sit on a ring of
+        # the wheel's diameter, a third of it apiece at the least.
+        if wheel[2] / 3 < measured["minHit"]:
+            fail(f"{name} wheel is {wheel[2]:.1f}pt across, too small for 44pt controls")
+        # Metal: the same LCD, inside the photograph's black window, with the body on screen.
+        metal = metal_layout(classic, lcd)
+        window, body, metal_wheel = metal["window"], metal["shell"], metal["wheel"]
+        border = min(lcd[0] - window[0], window[0] + window[2] - (lcd[0] + lcd[2]), lcd[1] - window[1], window[1] + window[3] - (lcd[1] + lcd[3]))
+        if border <= 0:
+            fail(f"{name} metal: the LCD is not inside the black window")
+        if body[0] < 0 or body[0] + body[2] > width:
+            fail(f"{name} metal: the body is wider than the screen")
+        if abs(body[0] - (width - body[0] - body[2])) > 0.6:
+            fail(f"{name} metal: the body is not centered: {body[0]:.2f} on the left, {width - body[0] - body[2]:.2f} on the right")
+        if body[1] < safe_top - 12 or body[1] + body[3] > height - safe_bottom + 12:
+            fail(f"{name} metal: the body runs past the safe area by more than 12 points")
+        if metal_wheel[1] <= lcd[1] + lcd[3] or metal_wheel[2] / 3 < measured["minHit"]:
+            fail(f"{name} metal: the wheel is misplaced or too small")
+        note(f"{name} metal: body {body[2]:.1f}x{body[3]:.1f} at y {body[1]:.1f}, {border:.1f}pt of black around the same LCD, wheel {metal_wheel[2]:.1f}")
+        for label, wheel_frame in (("clear", wheel), ("metal", metal_wheel)):
+            center_y = wheel_frame[1] + wheel_frame[3] / 2
+            note(f"{name} {label}: wheel center sits {center_y / height * 100:.0f}% of the way down the screen")
+        rows = max(4, round((lcd[3] - max(24, round(measured["statusH"] * lcd[2] / measured["lcdW"] * 0.86))) / (measured["menuRow"] * lcd[2] / measured["lcdW"])))
         note(
-            f"440 with safe top 59 and safe bottom 34: face y {system['face'][1]:.1f}, "
-            f"height {system['face'][3]:.1f}"
+            f"{name} {width}x{height}: shell {shell[2]:.1f}x{shell[3]:.1f} at y {shell[1]:.1f}, "
+            f"LCD {lcd[2]:.1f}x{lcd[3]:.1f}, wheel {wheel[2]:.1f}, {rows} menu rows"
         )
+
+    project = (ROOT / "iOS/1Pod.xcodeproj/project.pbxproj").read_text()
+    spec = (ROOT / "iOS/project.yml").read_text()
+    model = (ROOT / "iOS/1Pod/AppModel.swift").read_text()
+    offered = re.findall(r'\("(\w+)", (nil|"[\w-]+"), "[^"]+"\)', model)
+    if len(offered) < 2:
+        fail("AppModel offers no alternate app icons")
+    catalog = ROOT / "iOS/1Pod/Assets.xcassets"
+    for key, icon_set in offered:
+        name = "AppIcon" if icon_set == "nil" else icon_set.strip('"')
+        icon = catalog / f"{name}.appiconset" / f"{name}.png"
+        if not icon.exists() or png_size(icon) != (1024, 1024):
+            fail(f"app icon {name} is missing or is not 1024x1024")
+        elif icon.read_bytes()[25] not in (0, 2):
+            fail(f"app icon {name} has an alpha channel, which App Store Connect rejects")
+        if not (catalog / f"IconPreview-{key}.imageset" / f"{key}.png").exists():
+            fail(f"the Settings preview for icon {key} is missing")
+    for label, text in (("project.pbxproj", project), ("project.yml", spec)):
+        if "ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS" not in text:
+            fail(f"{label} does not include the alternate icon sets in the build")
+    note(f"{len(offered)} app icons offered, each 1024x1024 without alpha, each with a preview.")
+    for label, text in (("project.pbxproj", project), ("project.yml", spec)):
+        if "UIInterfaceOrientationLandscape" in text:
+            fail(f"{label} still allows landscape. The player is drawn for portrait only")
+    note("Portrait only. The housing is never cropped or stretched. Past it the screen is black.")
 
     report()
     return 1 if failures else 0

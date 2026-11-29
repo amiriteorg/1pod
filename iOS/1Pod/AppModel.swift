@@ -1,26 +1,97 @@
 import Foundation
 import OnePodCore
 import SwiftUI
+import UIKit
 
 @MainActor
 @Observable
 final class AppModel {
     let store: LibraryStore
     let playback: PlaybackController
+    let extras: Extras
+    let podcasts: PodcastLibrary
+    let lookup: Lookup
+    let cloud = CloudLibrary()
+    /// Shows the sheet for typing a Nextcloud address.
+    var showCloudSetup = false
+    /// The icon in use: nil is the default, otherwise the name of its set in the asset catalog.
+    private(set) var iconSet: String? = UIApplication.shared.alternateIconName
+
+    /// The icons offered in Settings. The first is the default.
+    static let icons: [(key: String, set: String?, title: String)] = [
+        ("launch", nil, "LCD"), ("night", "AppIcon-Night", "Night"), ("black", "AppIcon-Black", "Black"), ("white", "AppIcon-White", "White"),
+        ("steel", "AppIcon-Steel", "Steel"), ("row", "AppIcon-Row", "Menu row"), ("cord", "AppIcon-Cord", "Cord"), ("wheel", "AppIcon-Wheel", "Wheel"),
+    ]
+
+    private func useIcon(_ set: String?) {
+        guard UIApplication.shared.supportsAlternateIcons, set != iconSet else { return }
+        UIApplication.shared.setAlternateIconName(set) { [weak self] error in
+            Task { @MainActor in
+                if error == nil { self?.iconSet = set } else { self?.notice = "Could not change the icon." }
+            }
+        }
+    }
+    private var cloudTracks: [String: (track: Track, item: CloudItem)] = [:]
+    private var cloudSiblings: [CloudItem] = []
+    private var cloudJob: Task<Void, Never>?
+    /// Set when the search line is tapped. The device view answers by raising the system keyboard.
+    var wantsKeyboard = false
+    /// The library search: what was typed, where the key strip stands, and what it found.
+    var songQuery = "" {
+        didSet { if songQuery != oldValue { songResults = songIndex.search(songQuery) } }
+    }
+    var songKey = SearchKeys.start
+    private(set) var songResults: [Track] = []
+    /// What plays next when the track came from a playlist or a search instead of the whole collection.
+    private(set) var queue: [Track]?
+    private var queueForNextPlay: [Track]?
+    private var history: PlayHistory = [:]
+    /// True while the wheel is setting stars on Now Playing.
+    private(set) var rating = false
+    private var ratingIdle: Task<Void, Never>?
+    private var screenBrightness = 1.0
+    private let historyFile: URL
+    private var indexed: (key: String, index: SongIndex)?
+    private var playWhenDownloaded: String?
     private let engine: AVPlayerEngine
-    private let haptics = UIKitHaptics()
+    private let haptics = Haptics()
     private let system = SystemAudio()
     private let audioDirectory: URL
     private var session = PlaybackSession()
+    private var seekIdle: Task<Void, Never>?
 
     var navigation: NavigationState
+    /// True when the last page change went deeper, false when it came back. The LCD slides to match.
+    private(set) var forward = true
+    /// What the engine last reported. Views read these, so they update as audio moves.
+    private(set) var isPlaying = false
+    private(set) var elapsed: TimeInterval = 0
+    private(set) var duration: TimeInterval = 0
+    /// The phone's own charge, 0 to 1, for the battery in the title bar.
+    private(set) var battery = 1.0
     var owned: [Track]
     var demo: [Track]
     var notice = ""
     var showFileImporter = false
     var showFolderImporter = false
 
-    var tracks: [Track] { navigation.collection == .owned ? owned : demo }
+    /// What the music menus list. Downloaded podcast episodes are owned files as well, but
+    /// they belong under Podcasts and are kept out of Songs, Artists, Folders, search and playlists.
+    var tracks: [Track] { navigation.collection == .owned ? owned.filter { !podcasts.holds($0.id) } : demo }
+
+    /// The track the display is on, wherever it comes from: the list being played, the music
+    /// on screen, an episode, or a file fetched from Nextcloud.
+    var shownTrack: Track? {
+        resolve(navigation.selectedTrackID) ?? tracks.first
+    }
+
+    private func resolve(_ id: TrackID?) -> Track? {
+        guard let id else { return nil }
+        if let found = queueForNextPlay?.first(where: { $0.id == id }) ?? queue?.first(where: { $0.id == id }) { return found }
+        if let found = tracks.first(where: { $0.id == id }) { return found }
+        if let found = cloudTracks[id.rawValue]?.track { return found }
+        return owned.first { $0.id == id } ?? demo.first { $0.id == id }
+    }
 
     init() {
         let support = (try? FileManager.default.url(
@@ -33,6 +104,13 @@ final class AppModel {
         let store = (try? LibraryStore(root: root)) ?? (try! LibraryStore(root: FileManager.default.temporaryDirectory.appendingPathComponent("1Pod", isDirectory: true)))
         let engine = AVPlayerEngine()
         self.store = store
+        self.extras = Extras(root: root)
+        self.podcasts = PodcastLibrary(root: root)
+        self.lookup = Lookup(root: root)
+        self.historyFile = root.appendingPathComponent("history.json")
+        if let data = try? Data(contentsOf: historyFile), let saved = try? JSONDecoder().decode(PlayHistory.self, from: data) {
+            self.history = saved
+        }
         self.engine = engine
         self.playback = PlaybackController(engine: engine)
         let directory = Bundle.main.url(forResource: "orbit", withExtension: "flac")?.deletingLastPathComponent()
@@ -41,7 +119,7 @@ final class AppModel {
         let ownedTracks = (try? store.ownedTracks()) ?? []
         self.audioDirectory = directory
         self.demo = demoTracks
-        self.owned = ownedTracks
+        self.owned = Self.labelled(ownedTracks, by: podcasts)
         let settings = (try? store.loadSettings()) ?? PlayerSettings()
         let checkpoint = try? store.loadCheckpoint()
         self.navigation = NavigationState.launch(
@@ -51,24 +129,72 @@ final class AppModel {
             checkpoint: checkpoint,
             settings: settings
         )
-        if let checkpoint, let track = track(checkpoint.trackID, in: checkpoint.collection), let url = fileURL(track) {
+        // Only pick up where it left off when that track is in the collection on screen.
+        // Otherwise the display would name one track while another one played.
+        if let checkpoint, checkpoint.collection == navigation.collection,
+           let track = track(checkpoint.trackID, in: checkpoint.collection), let url = fileURL(track) {
             try? playback.restore(checkpoint, track: track, url: url)
+            if let feed = podcasts.show(of: track.id) { queue = episodeTracks(of: feed) }
         }
         engine.onEnded = { [weak self] in
             Task { @MainActor in self?.trackEnded() }
+        }
+        engine.onChange = { [weak self] in
+            MainActor.assumeIsolated { self?.refreshPlayback() }
+        }
+        haptics.strength = Float(settings.hapticStrength.scale)
+        extras.onGameEvent = { [weak self] feedback in self?.feel(feedback) }
+        podcasts.onDownloaded = { [weak self] episode, show, file in self?.adopt(episode, from: show, file: file) }
+        podcasts.onLabelsChanged = { [weak self] in
+            guard let self else { return }
+            self.owned = Self.labelled(self.owned, by: self.podcasts)
+        }
+        podcasts.onFailed = { [weak self] episode in
+            self?.notice = "Could not download \(episode.title)."
+        }
+        screenBrightness = Double(UIScreen.main.brightness)
+        NotificationCenter.default.addObserver(
+            forName: UIScreen.brightnessDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.screenBrightness = Double(UIScreen.main.brightness) }
+        }
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        readBattery()
+        NotificationCenter.default.addObserver(
+            forName: UIDevice.batteryLevelDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.readBattery() }
         }
         system.install { [weak self] command in
             Task { @MainActor in self?.handleSession(command) }
         }
         publishNowPlaying()
         refreshLinks()
+        refreshPlayback()
     }
 
     func send(_ command: NavCommand) {
-        let step = reduce(navigation, command, tracks: tracks)
+        // An open Extras app reads the wheel itself. MENU and play or pause still reach the player.
+        if case .extra(let app) = navigation.page, let feedback = extras.handle(app, command) {
+            feel(feedback)
+            return
+        }
+        if handleRating(command) { return }
+        if handleAppPages(command) { return }
+        let before = navigation
+        var listed = tracks
+        if case .play = command, let queueForNextPlay { listed += queueForNextPlay }
+        let step = reduce(navigation, command, tracks: listed)
+        if step.state.page.screen != before.page.screen {
+            forward = step.state.backStack.count >= before.backStack.count
+        }
         navigation = step.state
-        if let cue = step.effect.feedback.haptic { haptics.perform(cue) }
-        if step.effect.feedback.click { haptics.click() }
+        haptics.strength = Float(navigation.settings.hapticStrength.scale)
+        feel(step.effect.feedback, command: command, moved: step.state != before)
         switch step.effect.present {
         case .files: showFileImporter = true
         case .folder: showFolderImporter = true
@@ -83,10 +209,695 @@ final class AppModel {
         if navigation.collection == .demo, navigation.selectedTrackID == nil {
             navigation.selectedTrackID = demo.first?.id
         }
+        if navigation.collection != before.collection {
+            queue = nil
+            songResults = songIndex.search(songQuery)
+        }
+        if navigation.page != before.page {
+            if case .extra(let app) = before.page { extras.close(app) }
+            if case .extra(let app) = navigation.page { extras.open(app) }
+            if !navigation.page.isSearch { wantsKeyboard = false }
+            if case .nowPlaying = navigation.page {} else { rating = false }
+            if case .artistInfo(let name) = navigation.page, navigation.settings.lookup { lookup.findArtist(name) }
+            if case .cloud(let path, _) = navigation.page { cloud.list(path) }
+        }
         publishNowPlaying()
+        refreshPlayback()
+        leaveSeekWhenIdle()
     }
 
     func wheelSteps(_ steps: Int) { send(.wheel(steps)) }
+
+    // MARK: Lists
+
+    /// The rows a list page shows. Podcast pages are filled from the podcast store.
+    func rows(for page: Page) -> [LCDRow] {
+        switch page {
+        case .podcasts:
+            return [LCDRow(title: "Search", hint: "›")]
+                + podcasts.subscriptions.map { LCDRow(title: $0.title, hint: "›", thumb: .image(podcasts.cover(for: $0.feed))) }
+        case .podcastShow(let show, _):
+            var rows = [LCDRow(
+                title: podcasts.isSubscribed(show) ? "Subscribed" : "Subscribe",
+                hint: podcasts.isSubscribed(show) ? "✓" : "+",
+                thumb: .image(podcasts.cover(for: show.feed))
+            )]
+            let list = podcasts.episodes[show.feed] ?? []
+            if list.isEmpty {
+                let line = podcasts.failed.contains(show.feed) ? "Could not load. Press to retry." : "Loading episodes…"
+                rows.append(LCDRow(title: line))
+            }
+            rows += list.map { episode in
+                if let fraction = podcasts.progress[episode.id] {
+                    return LCDRow(title: episode.title, hint: "\(Int(fraction * 100))%", progress: fraction)
+                }
+                return LCDRow(title: episode.title, hint: ownedTrack(for: episode) != nil ? "▶" : episodeHint(episode))
+            }
+            return rows
+        case .playlists:
+            return shownPlaylists.map { LCDRow(title: $0.kind.title, hint: "\($0.tracks.count)") }
+        case .playlist(let kind, _):
+            return playlistTracks(kind).map { LCDRow(title: $0.title, hint: shownArtist($0.artist)) }
+        case .cloud(let path, _):
+            return cloudEntries(path).map(\.row)
+        case .icons:
+            return Self.icons.map { LCDRow(title: $0.title, hint: $0.set == iconSet ? "✓" : "", thumb: .image(UIImage(named: "IconPreview-\($0.key)"))) }
+        case .podcastSearch, .search, .artistInfo, .about:
+            return []
+        default:
+            return menuRows(page: page, tracks: tracks, collection: navigation.collection, settings: navigation.settings)
+                .map { LCDRow(title: $0.title, hint: $0.hint) }
+        }
+    }
+
+    private func episodeHint(_ episode: PodcastEpisode) -> String {
+        if let seconds = episode.duration { return "\(max(1, Int((seconds / 60).rounded()))) min" }
+        if let date = episode.published { return date.formatted(.dateTime.day().month(.abbreviated)) }
+        return "↓"
+    }
+
+    // MARK: Podcasts
+
+    // MARK: Search and playlists
+
+    /// The song index for the collection on screen. It is rebuilt only when the collection changes.
+    private var songIndex: SongIndex {
+        let list = tracks
+        let key = "\(navigation.collection.rawValue)/\(list.count)/\(list.first?.id.rawValue ?? "")/\(list.last?.id.rawValue ?? "")"
+        if let indexed, indexed.key == key { return indexed.index }
+        let index = SongIndex(tracks: list)
+        indexed = (key, index)
+        return index
+    }
+
+    private var today: Int { Int(Date().timeIntervalSince1970 / 86_400) }
+
+    func playlistTracks(_ kind: SmartPlaylist) -> [Track] {
+        smartPlaylist(kind, tracks: tracks, history: history, day: today)
+    }
+
+    /// Playlists with nothing in them are left off the list.
+    private var shownPlaylists: [(kind: SmartPlaylist, tracks: [Track])] {
+        SmartPlaylist.allCases.map { ($0, playlistTracks($0)) }.filter { !$0.tracks.isEmpty }
+    }
+
+    /// The list Now Playing counts through and that next and previous walk.
+    var playingList: [Track] { queue ?? tracks }
+
+    private func play(_ track: Track, in list: [Track]) {
+        queueForNextPlay = list
+        send(.play(track.id))
+    }
+
+    private func countPlay(of track: Track?) {
+        guard let track else { return }
+        recordPlay(&history, track: track.id, atMillis: Int64(Date().timeIntervalSince1970 * 1000))
+        saveHistory()
+    }
+
+    private func saveHistory() {
+        if let data = try? JSONEncoder().encode(history) { try? data.write(to: historyFile, options: .atomic) }
+    }
+
+    // MARK: Rating
+
+    func stars(for track: Track?) -> Int {
+        track.flatMap { history[$0.id.rawValue]?.rating } ?? 0
+    }
+
+    /// On Now Playing the center steps through three states: progress, seek, then stars.
+    /// While stars are up, the wheel sets them. They put themselves away after a few seconds.
+    private func handleRating(_ command: NavCommand) -> Bool {
+        guard case .nowPlaying(let seeking) = navigation.page else {
+            rating = false
+            return false
+        }
+        if rating {
+            // The wheel sets the stars. So do the two side buttons, one star at a time.
+            var steps = 0
+            switch command {
+            case .wheel(let turned): steps = turned
+            case .previous: steps = -1
+            case .next: steps = 1
+            default: break
+            }
+            switch command {
+            case .wheel, .previous, .next:
+                guard let track = currentTrack else { return true }
+                let before = stars(for: track)
+                let after = setRating(&history, track: track.id, stars: before + steps)
+                if after != before {
+                    saveHistory()
+                    tickFeedback()
+                } else if navigation.settings.haptics {
+                    haptics.bump()
+                }
+                leaveRatingWhenIdle()
+                return true
+            case .select:
+                rating = false
+                pressFeedback()
+                return true
+            default:
+                rating = false
+                return false
+            }
+        }
+        if seeking, case .select = command, currentTrack != nil {
+            navigation.page = .nowPlaying(seekMode: false)
+            rating = true
+            pressFeedback()
+            leaveRatingWhenIdle()
+            return true
+        }
+        return false
+    }
+
+    private func leaveRatingWhenIdle() {
+        ratingIdle?.cancel()
+        ratingIdle = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
+            self?.rating = false
+        }
+    }
+
+    // MARK: Night dim
+
+    /// Whether the case and screen are dimmed. Auto follows the phone's own brightness.
+    var dimmed: Bool {
+        switch navigation.settings.dim {
+        case .off: return false
+        case .on: return true
+        case .auto: return screenBrightness < 0.35
+        }
+    }
+
+    /// The text the system keyboard is typing into: whichever search is on screen.
+    var typedQuery: String {
+        get {
+            if case .podcastSearch = navigation.page { return podcasts.query }
+            return songQuery
+        }
+        set {
+            if case .podcastSearch = navigation.page { podcasts.query = newValue } else { songQuery = newValue }
+        }
+    }
+
+    // MARK: Covers
+
+    /// A cover for an owned track: the picture inside the file first, then one found online if that is switched on.
+    func cover(for track: Track?) -> UIImage? {
+        guard let track, track.collection == .owned else { return nil }
+        if let fetched = cloudTracks[track.id.rawValue] {
+            return lookup.embedded(track.id, read: { self.embeddedArt(in: self.cloud.local(fetched.item)) })
+                ?? lookup.cover(artist: track.groupingArtist, album: track.album, fetch: navigation.settings.lookup)
+        }
+        if let embedded = lookup.embedded(track.id, read: { try? self.store.artwork(for: track.id) }) { return embedded }
+        if let show = podcasts.cover(forTrack: track.id) { return show }
+        return lookup.cover(artist: track.groupingArtist, album: track.album, fetch: navigation.settings.lookup)
+    }
+
+    /// Pages whose rows live in the app, so the wheel is read here instead of in the reducer.
+    /// MENU is left to the reducer, which pops the page like any other.
+    private func handleAppPages(_ command: NavCommand) -> Bool {
+        let steps: Int
+        switch command {
+        case .wheel(let turned): steps = turned
+        case .previous: steps = -1
+        case .next: steps = 1
+        case .select: steps = 0
+        default: return false
+        }
+        var isSelect = false
+        if case .select = command { isSelect = true }
+        var turnedWheel = false
+        if case .wheel = command { turnedWheel = true }
+
+        switch navigation.page {
+        case .podcasts(let index):
+            if isSelect {
+                pressFeedback()
+                if index == 0 {
+                    open(.podcastSearch(index: 0))
+                } else if podcasts.subscriptions.indices.contains(index - 1) {
+                    openShow(podcasts.subscriptions[index - 1].ref)
+                }
+            } else {
+                moveRow(by: steps, count: rows(for: navigation.page).count)
+            }
+            return true
+
+        case .podcastShow(let show, let index):
+            guard isSelect else {
+                moveRow(by: steps, count: rows(for: navigation.page).count)
+                return true
+            }
+            pressFeedback()
+            let list = podcasts.episodes[show.feed] ?? []
+            if index == 0 {
+                podcasts.toggleSubscription(show)
+            } else if list.isEmpty {
+                podcasts.refresh(show, force: true)
+            } else if list.indices.contains(index - 1) {
+                play(list[index - 1], from: show)
+            }
+            return true
+
+        case .podcastSearch(let index):
+            let picked = searchInput(
+                index: index, steps: steps, isSelect: isSelect, turnedWheel: turnedWheel,
+                query: &podcasts.query, key: &podcasts.keyIndex, resultCount: podcasts.results.count
+            )
+            if let picked, podcasts.results.indices.contains(picked) { openShow(podcasts.results[picked].ref) }
+            return true
+
+        case .search(let index):
+            let picked = searchInput(
+                index: index, steps: steps, isSelect: isSelect, turnedWheel: turnedWheel,
+                query: &songQuery, key: &songKey, resultCount: songResults.count
+            )
+            if let picked, songResults.indices.contains(picked) { play(songResults[picked], in: songResults) }
+            return true
+
+        case .playlists(let index):
+            if isSelect {
+                pressFeedback()
+                let lists = shownPlaylists
+                if lists.indices.contains(index) { open(.playlist(lists[index].kind, index: 0)) }
+            } else {
+                moveRow(by: steps, count: shownPlaylists.count)
+            }
+            return true
+
+        case .playlist(let kind, let index):
+            let list = playlistTracks(kind)
+            if isSelect {
+                if list.indices.contains(index) { play(list[index], in: list) }
+            } else {
+                moveRow(by: steps, count: list.count)
+            }
+            return true
+
+        case .artistInfo(let name):
+            if isSelect, navigation.settings.lookup { lookup.findArtist(name, again: true) }
+            return true
+
+        case .icons(let index):
+            if isSelect {
+                pressFeedback()
+                if Self.icons.indices.contains(index) { useIcon(Self.icons[index].set) }
+            } else {
+                moveRow(by: steps, count: Self.icons.count)
+            }
+            return true
+
+        case .cloud(let path, let index):
+            let entries = cloudEntries(path)
+            if isSelect {
+                pressFeedback()
+                if entries.indices.contains(index) { perform(entries[index].action, in: path) }
+            } else {
+                moveRow(by: steps, count: entries.count)
+            }
+            return true
+
+        default:
+            return false
+        }
+    }
+
+    /// One wheel event on a search page. Row 0 is the key strip and the rows after it are results.
+    /// Returns the result that was chosen, if the center was pressed on one.
+    private func searchInput(
+        index: Int, steps: Int, isSelect: Bool, turnedWheel: Bool,
+        query: inout String, key: inout Int, resultCount: Int
+    ) -> Int? {
+        if index == 0 {
+            if isSelect {
+                SearchKeys.type(SearchKeys.all[key], into: &query)
+                pressFeedback()
+            } else if turnedWheel {
+                let count = SearchKeys.all.count
+                key = ((key + steps) % count + count) % count
+                tickFeedback()
+            } else if steps < 0 {
+                SearchKeys.type("⌫", into: &query)
+                pressFeedback()
+            } else if resultCount > 0 {
+                wantsKeyboard = false
+                navigation.page = navigation.page.replacingIndex(1)
+                pressFeedback()
+            }
+            return nil
+        }
+        if isSelect {
+            pressFeedback()
+            return index - 1
+        }
+        // Turning up past the first result goes back to the keys.
+        let next = min(max(index + steps, 0), resultCount)
+        if next != index {
+            navigation.page = navigation.page.replacingIndex(next)
+            tickFeedback()
+        } else if navigation.settings.haptics {
+            haptics.bump()
+        }
+        return nil
+    }
+
+    /// A result row was touched. The row is highlighted directly: while the key strip has the
+    /// wheel, a turn would move along the keys and the press would type a letter.
+    func pickSearchResult(_ slot: Int) {
+        guard navigation.page.isSearch, slot >= 0 else { return }
+        wantsKeyboard = false
+        navigation.page = navigation.page.replacingIndex(slot + 1)
+        send(.select)
+    }
+
+    /// The system keyboard finished a query: move to the results.
+    func submitSearch() {
+        wantsKeyboard = false
+        let found: Int
+        switch navigation.page {
+        case .podcastSearch: found = podcasts.results.count
+        case .search: found = songResults.count
+        default: return
+        }
+        if found > 0 { navigation.page = navigation.page.replacingIndex(1) }
+    }
+
+    private func open(_ page: Page) {
+        forward = true
+        navigation.backStack.append(navigation.page)
+        navigation.page = page
+    }
+
+    private func openShow(_ show: PodcastRef) {
+        open(.podcastShow(show, index: 0))
+        podcasts.refresh(show)
+    }
+
+    private func moveRow(by steps: Int, count: Int) {
+        guard steps != 0, count > 0 else { return }
+        let index = navigation.page.index
+        let next = min(max(index + steps, 0), count - 1)
+        if next != index {
+            navigation.page = navigation.page.replacingIndex(next)
+            tickFeedback()
+        } else if navigation.settings.haptics {
+            haptics.bump()
+        }
+    }
+
+    private func tickFeedback() {
+        if navigation.settings.haptics { haptics.tick() }
+        if navigation.settings.clicks { haptics.click() }
+    }
+
+    private func pressFeedback() {
+        if navigation.settings.haptics { haptics.release() }
+        if navigation.settings.clicks { haptics.click() }
+    }
+
+    /// The owned track for an episode, if it was downloaded and its file is still there.
+    private func ownedTrack(for episode: PodcastEpisode) -> Track? {
+        guard let id = podcasts.trackID(for: episode) else { return nil }
+        return owned.first { $0.id == id && $0.available }
+    }
+
+    private func play(_ episode: PodcastEpisode, from show: PodcastRef) {
+        if let track = ownedTrack(for: episode) {
+            play(track, in: episodeTracks(of: show.feed))
+            return
+        }
+        guard podcasts.progress[episode.id] == nil else { return }
+        playWhenDownloaded = episode.id
+        notice = "Downloading \(episode.title)"
+        podcasts.download(episode, from: show)
+    }
+
+    /// A finished download becomes an owned file in the library, under Podcasts and the show's name.
+    private func adopt(_ episode: PodcastEpisode, from show: PodcastRef, file: URL) {
+        let folder = episodeFileName(title: show.title, audio: URL(fileURLWithPath: "show.mp3")).dropLast(4)
+        let path = "Podcasts/\(folder)/\(episodeFileName(title: episode.title, audio: episode.audio))"
+        let modified = Int64((episode.published ?? Date()).timeIntervalSince1970 * 1000)
+        let report = (try? store.import([ImportSource(relativePath: path, modifiedAtMillis: modified, fileURL: file)])) ?? ImportReport(results: [])
+        guard let id = report.added.first ?? report.duplicates.first else {
+            notice = "Could not keep \(episode.title). \(importNotice(report))"
+            return
+        }
+        podcasts.remember(episode, as: id, from: show)
+        owned = Self.labelled((try? store.ownedTracks()) ?? owned, by: podcasts)
+        notice = "Downloaded \(episode.title)"
+        var onItsShow = false
+        if case .podcastShow(let open, _) = navigation.page, open.feed == show.feed { onItsShow = true }
+        if playWhenDownloaded == episode.id, onItsShow, let track = owned.first(where: { $0.id == id }) {
+            playWhenDownloaded = nil
+            play(track, in: episodeTracks(of: show.feed))
+        }
+    }
+
+    /// Gives downloaded episodes their show's name and author, in place of "Unknown artist".
+    private static func labelled(_ tracks: [Track], by podcasts: PodcastLibrary) -> [Track] {
+        tracks.map { track in
+            guard let label = podcasts.label(for: track.id) else { return track }
+            return episodeTrack(track, title: label.title, show: label.show)
+        }
+    }
+
+    /// The downloaded episodes of a show, newest first. Next and previous move through these.
+    private func episodeTracks(of feed: String) -> [Track] {
+        (podcasts.episodes[feed] ?? []).compactMap { ownedTrack(for: $0) }
+    }
+
+    // MARK: Nextcloud
+
+    private enum CloudAction {
+        case connect
+        case addFolder(String)
+        case open(CloudItem)
+        case play(CloudItem)
+        case reload(String)
+        case disconnect
+        case nothing
+    }
+
+    /// The rows of a Nextcloud folder, each with what the center does on it.
+    private func cloudEntries(_ path: String) -> [(row: LCDRow, action: CloudAction)] {
+        guard cloud.account != nil else { return [(LCDRow(title: "Connect to Nextcloud", hint: "›"), .connect)] }
+        var entries: [(LCDRow, CloudAction)] = []
+        if !path.isEmpty {
+            entries.append((LCDRow(title: "Add this folder", hint: cloud.work.isEmpty ? "↓" : cloud.work), .addFolder(path)))
+        }
+        if let items = cloud.listings[path] {
+            for item in items {
+                if item.isFolder {
+                    entries.append((LCDRow(title: item.name, hint: "›"), .open(item)))
+                } else {
+                    let megabytes = item.byteLength.map { String(format: "%.0f MB", max(1, Double($0) / 1_048_576)) } ?? ""
+                    entries.append((LCDRow(title: item.name, hint: cloud.isLocal(item) ? "▶" : megabytes), .play(item)))
+                }
+            }
+            if items.isEmpty { entries.append((LCDRow(title: "No folders or audio here"), .nothing)) }
+        } else {
+            let line = cloud.failed.contains(path) ? "Could not load. Press to retry." : "Loading…"
+            entries.append((LCDRow(title: line), .reload(path)))
+        }
+        if path.isEmpty { entries.append((LCDRow(title: "Disconnect", hint: cloud.host), .disconnect)) }
+        return entries
+    }
+
+    private func perform(_ action: CloudAction, in path: String) {
+        switch action {
+        case .connect:
+            showCloudSetup = true
+        case .addFolder(let folder):
+            addCloudFolder(folder)
+        case .open(let item):
+            open(.cloud(item.path, index: 0))
+            cloud.list(item.path)
+        case .play(let item):
+            playCloud(item, among: (cloud.listings[path] ?? []).filter { !$0.isFolder })
+        case .reload(let folder):
+            cloud.list(folder, force: true)
+        case .disconnect:
+            cloud.disconnect()
+            cloudTracks = [:]
+            navigation.page = .cloud("", index: 0)
+        case .nothing:
+            break
+        }
+    }
+
+    /// A file on the server as a track. Its tags are read once it is on the phone.
+    private func cloudTrack(_ item: CloudItem, file: URL) -> Track? {
+        guard let id = TrackID(rawValue: "cloud-" + cloud.stableName(item.path)) else { return nil }
+        if let known = cloudTracks[id.rawValue] { return known.track }
+        let head = (try? FileHandle(forReadingFrom: file)).flatMap { handle -> Data? in
+            defer { try? handle.close() }
+            return try? handle.read(upToCount: 4 * 1024 * 1024)
+        } ?? Data()
+        let described = describeTrack(relativePath: item.path, tags: readTags(prefix: head))
+        let track = Track(
+            id: id,
+            collection: .owned,
+            relativePath: item.path,
+            byteLength: item.byteLength ?? 0,
+            modifiedAtMillis: item.modifiedAtMillis,
+            title: described.title,
+            artist: described.artist,
+            album: described.album,
+            albumArtist: described.albumArtist,
+            disc: described.disc,
+            trackNumber: described.trackNumber,
+            format: item.format ?? .mp3,
+            folder: described.folder,
+            available: true
+        )
+        cloudTracks[id.rawValue] = (track, item)
+        return track
+    }
+
+    /// Fetches a file and plays it. It is not kept in the library: "Add this folder" does that.
+    private func playCloud(_ item: CloudItem, among siblings: [CloudItem]) {
+        notice = cloud.isLocal(item) ? "" : "Fetching \(item.name)"
+        cloudSiblings = siblings
+        Task {
+            guard let file = try? await cloud.file(for: item), let track = cloudTrack(item, file: file) else {
+                notice = "Could not fetch \(item.name)."
+                return
+            }
+            // Whatever else in the folder is already on the phone plays on from here, in order.
+            let ready = siblings.compactMap { sibling -> Track? in
+                sibling.path == item.path ? track : (cloud.isLocal(sibling) ? cloudTrack(sibling, file: cloud.local(sibling)) : nil)
+            }
+            play(track, in: ready)
+            fetchNextCloudFile(after: item)
+        }
+    }
+
+    /// Brings in the file after the one playing, so the folder plays through without a gap in the menu.
+    private func fetchNextCloudFile(after item: CloudItem) {
+        guard let index = cloudSiblings.firstIndex(where: { $0.path == item.path }), cloudSiblings.indices.contains(index + 1) else { return }
+        let next = cloudSiblings[index + 1]
+        Task {
+            guard let file = try? await cloud.file(for: next), let track = cloudTrack(next, file: file) else { return }
+            if var list = queue, list.contains(where: { $0.relativePath == item.path }), !list.contains(where: { $0.id == track.id }) {
+                let at = (list.firstIndex { $0.relativePath == item.path } ?? list.count - 1) + 1
+                list.insert(track, at: min(at, list.count))
+                queue = list
+            }
+        }
+    }
+
+    /// Copies every audio file in a server folder, and the folders inside it, into the library.
+    private func addCloudFolder(_ path: String) {
+        guard cloudJob == nil else { return }
+        cloudJob = Task {
+            defer {
+                cloudJob = nil
+                cloud.work = ""
+            }
+            cloud.work = "…"
+            let files = await cloud.everything(under: path)
+            guard !files.isEmpty else {
+                notice = "No audio files in that folder."
+                return
+            }
+            // Paths are kept from the chosen folder down, so albums stay in their folders.
+            let parent = (path as NSString).deletingLastPathComponent
+            var results: [ImportItemResult] = []
+            for (index, item) in files.enumerated() {
+                cloud.work = "\(index + 1) of \(files.count)"
+                let wasLocal = cloud.isLocal(item)
+                guard let file = try? await cloud.file(for: item) else {
+                    results.append(.failed(filename: item.name, reason: .unreadable))
+                    continue
+                }
+                let relative = parent.isEmpty ? item.path : String(item.path.dropFirst(parent.count + 1))
+                let report = (try? store.import([ImportSource(relativePath: relative, modifiedAtMillis: item.modifiedAtMillis, fileURL: file)])) ?? ImportReport(results: [.failed(filename: item.name, reason: .unreadable)])
+                results += report.results
+                if !wasLocal { cloud.forget(item) }
+            }
+            owned = Self.labelled((try? store.ownedTracks()) ?? owned, by: podcasts)
+            let report = ImportReport(results: results)
+            notice = importNotice(report)
+            send(.importFinished(added: report.added.count))
+        }
+    }
+
+    private func embeddedArt(in file: URL) -> EmbeddedArtwork? {
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+        defer { try? handle.close() }
+        return (try? handle.read(upToCount: 4 * 1024 * 1024)).flatMap { readTags(prefix: $0).artwork }
+    }
+
+    /// The center dome going down. The press itself is sent when the finger lifts.
+    func centerDown() {
+        if navigation.settings.haptics { haptics.press() }
+    }
+
+    private func feel(_ feedback: FeedbackEvent, command: NavCommand, moved: Bool) {
+        var turnedWheel = false
+        if case .wheel = command { turnedWheel = true }
+        for output in sensoryOutputs(haptic: feedback.haptic, click: feedback.click) {
+            switch output {
+            case .selectionTick:
+                if turnedWheel { haptics.tick() } else { haptics.button() }
+            case .centerImpact:
+                haptics.release()
+            case .click:
+                haptics.click()
+            }
+        }
+        // Turning past the end of a list changes nothing, and the wheel says so.
+        if turnedWheel, !moved, feedback.haptic == nil, navigation.settings.haptics { haptics.bump() }
+    }
+
+    private func feel(_ feedback: ExtraFeedback) {
+        guard feedback != .none else { return }
+        if navigation.settings.haptics {
+            switch feedback {
+            case .tick: haptics.tick()
+            case .press: haptics.button()
+            case .bump: haptics.bump()
+            case .shutter: haptics.shutter()
+            case .none: break
+            }
+        }
+        if navigation.settings.clicks { haptics.click() }
+    }
+
+    /// Seek mode lets go by itself a few seconds after the wheel stops.
+    private func leaveSeekWhenIdle() {
+        seekIdle?.cancel()
+        guard case .nowPlaying(seekMode: true) = navigation.page else { return }
+        seekIdle = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled, let self else { return }
+            if case .nowPlaying(seekMode: true) = self.navigation.page {
+                self.navigation.page = .nowPlaying(seekMode: false)
+            }
+        }
+    }
+
+    private func refreshPlayback() {
+        let playing = playback.engine.isPlaying
+        let position = playback.engine.position
+        let length = playback.engine.duration
+        if playing != isPlaying {
+            isPlaying = playing
+            publishNowPlaying()
+        }
+        if abs(position - elapsed) > 0.05 { elapsed = position }
+        if abs(length - duration) > 0.01 { duration = length }
+    }
+
+    private func readBattery() {
+        let level = Double(UIDevice.current.batteryLevel)
+        battery = level < 0 ? 1 : level
+    }
 
     func importPicked(_ result: Result<[URL], Error>) {
         let urls: [URL]
@@ -118,7 +929,7 @@ final class AppModel {
         }
         let imported = (try? store.import(staged)) ?? ImportReport(results: [])
         temps.forEach { try? FileManager.default.removeItem(at: $0) }
-        owned = (try? store.ownedTracks()) ?? owned
+        owned = Self.labelled((try? store.ownedTracks()) ?? owned, by: podcasts)
         notice = importSummary(stagingFailures: stagingFailures, imported: imported)
         send(.importFinished(added: imported.added.count))
     }
@@ -188,6 +999,9 @@ final class AppModel {
         if track.collection == .demo {
             return DemoCatalog.fileURL(id: track.id, audioDirectory: audioDirectory)
         }
+        if let fetched = cloudTracks[track.id.rawValue] {
+            return cloud.isLocal(fetched.item) ? cloud.local(fetched.item) : nil
+        }
         return try? store.fileURL(for: track.id)
     }
 
@@ -201,12 +1015,17 @@ final class AppModel {
                 return
             }
         case .play(let id):
-            guard let track = tracks.first(where: { $0.id == id }), let url = fileURL(track) else { return }
+            // A track chosen from a playlist or a search plays on through that list.
+            queue = queueForNextPlay
+            queueForNextPlay = nil
+            guard let track = resolve(id), let url = fileURL(track) else { return }
             try? playback.play(track, url: url, collection: track.collection)
             navigation.selectedTrackID = id
             navigation.surface = .player
+            if let fetched = cloudTracks[id.rawValue] { fetchNextCloudFile(after: fetched.item) }
         case .skip(let delta):
-            try? playback.skip(delta: delta, tracks: tracks, url: { self.fileURL($0) })
+            if delta > 0, duration > 0, elapsed >= duration / 2 { countPlay(of: playback.track) }
+            try? playback.skip(delta: delta, tracks: playingList, url: { self.fileURL($0) })
             navigation.selectedTrackID = playback.track?.id ?? navigation.selectedTrackID
         case .seek(let by):
             playback.seek(by: by)
@@ -241,7 +1060,9 @@ final class AppModel {
             syncSession()
             return
         }
-        if let track = playback.track ?? currentTrack, let url = fileURL(track) {
+        // What the display names is what plays. After the collection is switched, that is
+        // no longer the track the engine has loaded.
+        if let track = currentTrack ?? playback.track, let url = fileURL(track) {
             try? playback.play(track, url: url, collection: track.collection)
             navigation.selectedTrackID = track.id
         }
@@ -264,7 +1085,8 @@ final class AppModel {
     }
 
     private func trackEnded() {
-        try? playback.advanceAfterEnd(tracks: tracks, url: { self.fileURL($0) })
+        countPlay(of: playback.track)
+        try? playback.advanceAfterEnd(tracks: playingList, url: { self.fileURL($0) })
         navigation.selectedTrackID = playback.track?.id ?? navigation.selectedTrackID
         persistPlayback()
         syncSession()
@@ -277,6 +1099,7 @@ final class AppModel {
 
     private func persistPlayback() {
         try? store.saveCheckpoint(playback.checkpoint)
+        refreshPlayback()
     }
 
     private func publishNowPlaying() {
@@ -290,16 +1113,11 @@ final class AppModel {
     }
 
     private var currentTrack: Track? {
-        if let id = navigation.selectedTrackID, let track = tracks.first(where: { $0.id == id }) { return track }
-        return tracks.first
+        shownTrack
     }
 
     private func track(_ id: TrackID, in collection: CollectionKind) -> Track? {
         let list = collection == .owned ? owned : demo
         return list.first { $0.id == id }
     }
-
-    var elapsed: TimeInterval { playback.engine.position }
-    var duration: TimeInterval { playback.engine.duration }
-    var isPlaying: Bool { playback.engine.isPlaying }
 }

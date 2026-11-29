@@ -1,0 +1,347 @@
+import Foundation
+import OnePodCore
+import SwiftUI
+import UIKit
+
+/// Podcasts are the one part of the player that uses the network, and only when asked:
+/// a directory search, a feed refresh, or an episode download. A downloaded episode is
+/// handed to the library and from then on is an owned file like any other.
+@MainActor
+@Observable
+final class PodcastLibrary {
+    private(set) var subscriptions: [PodcastShow] = []
+    private(set) var episodes: [String: [PodcastEpisode]] = [:]
+    private(set) var loading: Set<String> = []
+    private(set) var failed: Set<String> = []
+    private(set) var progress: [String: Double] = [:]
+    private(set) var owned: [String: String] = [:]
+    /// Show covers that have been fetched, by feed.
+    private(set) var covers: [String: UIImage] = [:]
+    private var coverAddress: [String: String] = [:]
+    private var showOfTrack: [String: String] = [:]
+    /// Name and author of every show met so far, by feed.
+    private var known: [String: PodcastShow] = [:]
+    /// The feed's title for each downloaded episode. Kept here because a feed drops old episodes.
+    private var titleOfTrack: [String: String] = [:]
+    /// Called when a show with downloaded episodes gets a new name or author.
+    var onLabelsChanged: (() -> Void)?
+
+    var query = "" {
+        didSet { if query != oldValue { searchSoon() } }
+    }
+    private(set) var results: [PodcastShow] = []
+    private(set) var searching = false
+    private(set) var searchNote = ""
+    var keyIndex = SearchKeys.start
+
+    /// Called on the main actor with the episode, its show, and the downloaded file.
+    @ObservationIgnored var onDownloaded: ((PodcastEpisode, PodcastRef, URL) -> Void)?
+    @ObservationIgnored var onFailed: ((PodcastEpisode) -> Void)?
+
+    @ObservationIgnored private let file: URL
+    @ObservationIgnored private let scratch: URL
+    @ObservationIgnored private let coverFolder: URL
+    @ObservationIgnored private var coverAsked: Set<String> = []
+    @ObservationIgnored private var searchTask: Task<Void, Never>?
+    @ObservationIgnored private var refreshed: [String: Date] = [:]
+    @ObservationIgnored private lazy var downloader = Downloader { [weak self] event in
+        MainActor.assumeIsolated { self?.handle(event) }
+    }
+    @ObservationIgnored private var active: [String: (episode: PodcastEpisode, show: PodcastRef)] = [:]
+
+    private struct Saved: Codable {
+        var subscriptions: [PodcastShow] = []
+        var episodes: [String: [PodcastEpisode]] = [:]
+        var owned: [String: String] = [:]
+        var coverAddress: [String: String]?
+        var showOfTrack: [String: String]?
+        var known: [String: PodcastShow]?
+        var titleOfTrack: [String: String]?
+    }
+
+    init(root: URL) {
+        file = root.appendingPathComponent("podcasts.json")
+        scratch = FileManager.default.temporaryDirectory.appendingPathComponent("1Pod-podcasts", isDirectory: true)
+        coverFolder = root.appendingPathComponent("PodcastCovers", isDirectory: true)
+        try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: coverFolder, withIntermediateDirectories: true)
+        if let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode(Saved.self, from: data) {
+            subscriptions = saved.subscriptions
+            episodes = saved.episodes
+            owned = saved.owned
+            coverAddress = saved.coverAddress ?? [:]
+            showOfTrack = saved.showOfTrack ?? [:]
+            known = saved.known ?? [:]
+            titleOfTrack = saved.titleOfTrack ?? [:]
+            for show in subscriptions where known[show.feed] == nil { known[show.feed] = show }
+            // Downloads made before shows were recorded: find each one's show from the cached feeds.
+            for (episode, track) in owned where showOfTrack[track] == nil {
+                if let feed = episodes.first(where: { $0.value.contains { $0.id == episode } })?.key {
+                    showOfTrack[track] = feed
+                }
+            }
+        }
+    }
+
+    // MARK: Covers
+
+    /// The show's cover, or nil while it is being fetched. It is kept on disk after the first fetch.
+    func cover(for feed: String) -> UIImage? {
+        if let image = covers[feed] { return image }
+        guard coverAsked.insert(feed).inserted else { return nil }
+        let local = coverFolder.appendingPathComponent(coverCacheKey(artist: "podcast", album: feed) + ".jpg")
+        let address = coverAddress[feed]
+        Task {
+            if let image = UIImage(contentsOfFile: local.path) {
+                covers[feed] = image
+                return
+            }
+            guard let address, let url = URL(string: address),
+                  let (bytes, response) = try? await URLSession.shared.data(for: Self.request(secureURL(url))),
+                  (response as? HTTPURLResponse)?.statusCode == 200,
+                  let image = UIImage(data: bytes)
+            else {
+                // No address yet, or the fetch failed. Let a later request try again.
+                coverAsked.remove(feed)
+                return
+            }
+            try? bytes.write(to: local, options: .atomic)
+            covers[feed] = image
+        }
+        return nil
+    }
+
+    /// Notes a show's name and author, so its episodes can be labelled with them.
+    func learn(_ show: PodcastShow) {
+        var entry = known[show.feed] ?? show
+        if !show.title.isEmpty { entry.title = show.title }
+        if !show.author.isEmpty { entry.author = show.author }
+        guard known[show.feed] != entry else { return }
+        known[show.feed] = entry
+        if showOfTrack.values.contains(show.feed) { onLabelsChanged?() }
+    }
+
+    /// The feed's title and the show for a downloaded episode, or nil for a track that is not one.
+    func label(for id: TrackID) -> (title: String?, show: PodcastShow?)? {
+        guard let feed = showOfTrack[id.rawValue] else { return nil }
+        let show = known[feed] ?? subscriptions.first { $0.feed == feed }
+        let title = titleOfTrack[id.rawValue] ?? (episodes[feed] ?? []).first { owned[$0.id] == id.rawValue }?.title
+        return (title, show)
+    }
+
+    /// Whether an owned track is a downloaded episode. Episodes are listed under Podcasts, not with the music.
+    func holds(_ id: TrackID) -> Bool {
+        showOfTrack[id.rawValue] != nil
+    }
+
+    func show(of id: TrackID) -> String? {
+        showOfTrack[id.rawValue]
+    }
+
+    /// The cover for a downloaded episode, found through the show it came from.
+    func cover(forTrack id: TrackID) -> UIImage? {
+        showOfTrack[id.rawValue].flatMap { cover(for: $0) }
+    }
+
+    private func learnCover(_ address: String?, for feed: String) {
+        guard let address, coverAddress[feed] != address else { return }
+        coverAddress[feed] = address
+        coverAsked.remove(feed)
+    }
+
+    // MARK: Shows
+
+    func isSubscribed(_ show: PodcastRef) -> Bool {
+        subscriptions.contains { $0.feed == show.feed }
+    }
+
+    func toggleSubscription(_ show: PodcastRef) {
+        if let index = subscriptions.firstIndex(where: { $0.feed == show.feed }) {
+            subscriptions.remove(at: index)
+        } else {
+            let author = results.first { $0.feed == show.feed }?.author ?? ""
+            subscriptions.append(PodcastShow(feed: show.feed, title: show.title, author: author))
+            subscriptions.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        }
+        save()
+    }
+
+    /// Fetches the feed unless it was read in the last ten minutes.
+    func refresh(_ show: PodcastRef, force: Bool = false) {
+        guard !loading.contains(show.feed) else { return }
+        if !force, let last = refreshed[show.feed], Date().timeIntervalSince(last) < 600, episodes[show.feed] != nil { return }
+        guard let address = URL(string: show.feed) else {
+            failed.insert(show.feed)
+            return
+        }
+        loading.insert(show.feed)
+        failed.remove(show.feed)
+        Task {
+            defer { loading.remove(show.feed) }
+            do {
+                let (data, _) = try await URLSession.shared.data(for: Self.request(secureURL(address)))
+                let feed = await Task.detached { parsePodcastFeed(data) }.value
+                guard !feed.episodes.isEmpty else {
+                    if episodes[show.feed] == nil { failed.insert(show.feed) }
+                    return
+                }
+                episodes[show.feed] = feed.episodes
+                refreshed[show.feed] = Date()
+                learn(PodcastShow(feed: show.feed, title: show.title.isEmpty ? feed.title : show.title, author: feed.author))
+                learnCover(feed.artwork, for: show.feed)
+                save()
+            } catch {
+                if episodes[show.feed] == nil { failed.insert(show.feed) }
+            }
+        }
+    }
+
+    // MARK: Episodes
+
+    func trackID(for episode: PodcastEpisode) -> TrackID? {
+        owned[episode.id].flatMap { TrackID(rawValue: $0) }
+    }
+
+    func remember(_ episode: PodcastEpisode, as track: TrackID, from show: PodcastRef) {
+        owned[episode.id] = track.rawValue
+        showOfTrack[track.rawValue] = show.feed
+        titleOfTrack[track.rawValue] = episode.title
+        if known[show.feed] == nil { known[show.feed] = PodcastShow(feed: show.feed, title: show.title, author: "") }
+        save()
+    }
+
+    func forget(_ episode: PodcastEpisode) {
+        owned[episode.id] = nil
+        save()
+    }
+
+    func download(_ episode: PodcastEpisode, from show: PodcastRef) {
+        guard progress[episode.id] == nil else { return }
+        progress[episode.id] = 0
+        active[episode.id] = (episode, show)
+        let name = UUID().uuidString + "-" + episodeFileName(title: episode.title, audio: episode.audio)
+        downloader.start(id: episode.id, request: Self.request(secureURL(episode.audio)), destination: scratch.appendingPathComponent(name))
+    }
+
+    private func handle(_ event: Downloader.Event) {
+        switch event {
+        case .progress(let id, let fraction):
+            if let current = progress[id], fraction - current >= 0.01 { progress[id] = fraction }
+        case .finished(let id, let url):
+            progress[id] = nil
+            guard let item = active.removeValue(forKey: id) else { return }
+            onDownloaded?(item.episode, item.show, url)
+            try? FileManager.default.removeItem(at: url)
+        case .failed(let id):
+            progress[id] = nil
+            if let item = active.removeValue(forKey: id) { onFailed?(item.episode) }
+        }
+    }
+
+    // MARK: Search
+
+    /// Waits for typing to settle, then asks the directory.
+    private func searchSoon() {
+        searchTask?.cancel()
+        let term = query.trimmingCharacters(in: .whitespaces)
+        guard term.count >= 2, let url = podcastSearchURL(term: term) else {
+            results = []
+            searching = false
+            searchNote = ""
+            return
+        }
+        searching = true
+        searchTask = Task {
+            try? await Task.sleep(for: .milliseconds(650))
+            guard !Task.isCancelled else { return }
+            do {
+                let (data, _) = try await URLSession.shared.data(for: Self.request(url))
+                guard !Task.isCancelled else { return }
+                results = try parsePodcastSearch(data)
+                results.forEach {
+                    learn($0)
+                    learnCover($0.artwork, for: $0.feed)
+                }
+                searchNote = results.isEmpty ? "No shows found." : ""
+            } catch {
+                guard !Task.isCancelled else { return }
+                results = []
+                searchNote = "Could not reach the directory."
+            }
+            searching = false
+        }
+    }
+
+    private static func request(_ url: URL) -> URLRequest {
+        var request = URLRequest(url: url, cachePolicy: .reloadRevalidatingCacheData, timeoutInterval: 30)
+        request.setValue("1Pod/0.1", forHTTPHeaderField: "User-Agent")
+        return request
+    }
+
+    private func save() {
+        // Cover addresses are kept only for shows that are subscribed or have downloads.
+        let kept = Set(subscriptions.map(\.feed)).union(showOfTrack.values)
+        let saved = Saved(
+            subscriptions: subscriptions,
+            episodes: episodes,
+            owned: owned,
+            coverAddress: coverAddress.filter { kept.contains($0.key) },
+            showOfTrack: showOfTrack,
+            known: known.filter { kept.contains($0.key) },
+            titleOfTrack: titleOfTrack
+        )
+        if let data = try? JSONEncoder().encode(saved) {
+            try? data.write(to: file, options: .atomic)
+        }
+    }
+}
+
+/// Runs episode downloads and reports them on the main queue.
+private final class Downloader: NSObject, URLSessionDownloadDelegate {
+    enum Event {
+        case progress(String, Double)
+        case finished(String, URL)
+        case failed(String)
+    }
+
+    private let report: (Event) -> Void
+    private var destinations: [Int: (id: String, url: URL)] = [:]
+    private lazy var session = URLSession(configuration: .default, delegate: self, delegateQueue: .main)
+
+    init(report: @escaping (Event) -> Void) {
+        self.report = report
+    }
+
+    func start(id: String, request: URLRequest, destination: URL) {
+        let task = session.downloadTask(with: request)
+        destinations[task.taskIdentifier] = (id, destination)
+        task.resume()
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+        guard let item = destinations[downloadTask.taskIdentifier], totalBytesExpectedToWrite > 0 else { return }
+        report(.progress(item.id, min(0.99, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))))
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        guard let item = destinations.removeValue(forKey: downloadTask.taskIdentifier) else { return }
+        let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 200
+        guard (200..<300).contains(status) else {
+            report(.failed(item.id))
+            return
+        }
+        do {
+            // The temporary file is gone when this method returns, so it is moved here.
+            try? FileManager.default.removeItem(at: item.url)
+            try FileManager.default.moveItem(at: location, to: item.url)
+            report(.finished(item.id, item.url))
+        } catch {
+            report(.failed(item.id))
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard error != nil, let item = destinations.removeValue(forKey: task.taskIdentifier) else { return }
+        report(.failed(item.id))
+    }
+}

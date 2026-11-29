@@ -149,12 +149,30 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent("glass.mp3").path))
     }
 
+    func testFolderListingDoesNotFollowADirectoryLinkOrDropLaterFolders() throws {
+        let root = try Fixture.makeRoot()
+        let outside = root.appendingPathComponent("Outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        try Data(contentsOf: Fixture.audio.appendingPathComponent("glass.mp3")).write(to: outside.appendingPathComponent("far.mp3"))
+
+        let folder = root.appendingPathComponent("Album", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("away"), withDestinationURL: outside)
+        for name in ["disc1", "disc2"] {
+            let disc = folder.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: disc, withIntermediateDirectories: true)
+            try Data(contentsOf: Fixture.audio.appendingPathComponent("orbit.flac")).write(to: disc.appendingPathComponent("orbit.flac"))
+        }
+        let listed = audioFiles(in: folder).map { libraryRelativePath(root: folder, file: $0) }
+        XCTAssertEqual(listed, ["Album/disc1/orbit.flac", "Album/disc2/orbit.flac"])
+    }
+
     func testWebStorageKeysStayPut() throws {
         let source = try String(contentsOf: Fixture.root.appendingPathComponent("Source/player.js"))
         XCTAssertTrue(source.contains("indexedDB.open('newp3-files'"))
         XCTAssertTrue(source.contains("localStorage.getItem('newp3.'"))
         let project = try String(contentsOf: Fixture.root.appendingPathComponent("iOS/1Pod.xcodeproj/project.pbxproj"))
-        XCTAssertTrue(project.contains("org.newp3.player"))
+        XCTAssertTrue(project.contains("app.1pod.player"))
         let ios = Fixture.root.appendingPathComponent("iOS/1Pod")
         guard let enumerator = FileManager.default.enumerator(at: ios, includingPropertiesForKeys: nil) else {
             return XCTFail("missing iOS sources")

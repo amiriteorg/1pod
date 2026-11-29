@@ -77,6 +77,307 @@ final class NavigationPlaybackTests: XCTestCase {
         XCTAssertEqual(reduce(folder.state, .select, tracks: [track]).effect.present, .folder)
     }
 
+    func testExtrasOpenFromHomeAndMenuBacksOutOfAnApp() {
+        let track = sampleTrack(id: "a")
+        let home = menuRows(page: .home(index: 0), tracks: [track], collection: .demo, settings: PlayerSettings())
+        let extrasRow = try! XCTUnwrap(home.firstIndex { $0.action == .openExtras })
+        XCTAssertEqual(home[5].action, .openImport)
+        XCTAssertEqual(home.last?.action, .openSettings)
+
+        var state = NavigationState(surface: .player, page: .home(index: extrasRow), collection: .demo, selectedTrackID: track.id)
+        state = reduce(state, .select, tracks: [track]).state
+        XCTAssertEqual(state.page, .extras(index: 0))
+        let rows = menuRows(page: state.page, tracks: [track], collection: .demo, settings: PlayerSettings())
+        XCTAssertEqual(rows.map(\.title), ["Camera", "Photos", "Clock", "Snake"])
+
+        state = reduce(state, .wheel(3), tracks: [track]).state
+        state = reduce(state, .select, tracks: [track]).state
+        XCTAssertEqual(state.page, .extra(.snake))
+        XCTAssertEqual(state.page.title, "Snake")
+
+        // An app owns the wheel. The reducer leaves the page alone and asks for no transport.
+        let turned = reduce(state, .wheel(2), tracks: [track])
+        XCTAssertEqual(turned.state.page, .extra(.snake))
+        XCTAssertNil(turned.effect.transport)
+        XCTAssertNil(reduce(state, .next, tracks: [track]).effect.transport)
+
+        state = reduce(state, .menu, tracks: [track]).state
+        XCTAssertEqual(state.page, .extras(index: 3))
+        state = reduce(state, .menu, tracks: [track]).state
+        XCTAssertEqual(state.page, .home(index: extrasRow))
+    }
+
+    func testPodcastsOpenFromHomeAndTheReducerLeavesTheirRowsToTheApp() throws {
+        let track = sampleTrack(id: "a")
+        let home = menuRows(page: .home(index: 0), tracks: [track], collection: .demo, settings: PlayerSettings())
+        let row = try XCTUnwrap(home.firstIndex { $0.action == .openPodcasts })
+        XCTAssertEqual(home.map(\.title), ["Now Playing", "Album Shelf", "Artists", "Songs", "Folders", "Import music", "Playlists", "Search", "Podcasts", "Extras", "Settings"])
+
+        var state = NavigationState(surface: .player, page: .home(index: row), collection: .demo, selectedTrackID: track.id)
+        state = reduce(state, .select, tracks: [track]).state
+        XCTAssertEqual(state.page, .podcasts(index: 0))
+        XCTAssertTrue(menuRows(page: state.page, tracks: [track], collection: .demo, settings: PlayerSettings()).isEmpty)
+        XCTAssertEqual(reduce(state, .wheel(1), tracks: [track]).state.page, .podcasts(index: 0))
+
+        let show = PodcastRef(feed: "https://example.org/feed.xml", title: "Night Signals")
+        state.backStack.append(state.page)
+        state.page = .podcastShow(show, index: 4)
+        XCTAssertEqual(state.page.title, "Night Signals")
+        XCTAssertEqual(state.page.index, 4)
+        XCTAssertEqual(state.page.replacingIndex(2), .podcastShow(show, index: 2))
+        state = reduce(state, .menu, tracks: [track]).state
+        XCTAssertEqual(state.page, .podcasts(index: 0))
+        state = reduce(state, .menu, tracks: [track]).state
+        XCTAssertEqual(state.page, .home(index: row))
+    }
+
+    func testPodcastFeedAndDirectoryParsing() throws {
+        let feed = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+          <channel>
+            <title>Night Signals</title>
+            <itunes:author>Relay Desk</itunes:author>
+            <image><title>Cover art title</title><url>https://example.org/a.png</url></image>
+            <item>
+              <title>Older one</title>
+              <guid>ep-1</guid>
+              <pubDate>Mon, 02 Nov 2026 08:00:00 +0000</pubDate>
+              <itunes:duration>1:02:03</itunes:duration>
+              <enclosure url="http://cdn.example.org/ep1.mp3?x=1" length="1234" type="audio/mpeg"/>
+            </item>
+            <item>
+              <title><![CDATA[Newer & louder]]></title>
+              <pubDate>Mon, 09 Nov 2026 08:00:00 GMT</pubDate>
+              <itunes:duration>754</itunes:duration>
+              <enclosure url="https://cdn.example.org/ep2.m4a" length="0" type="audio/x-m4a"/>
+            </item>
+            <item>
+              <title>Video only</title>
+              <guid>ep-3</guid>
+              <enclosure url="https://cdn.example.org/ep3.mp4" length="9" type="video/mp4"/>
+            </item>
+            <item><title>No enclosure</title><guid>ep-4</guid></item>
+          </channel>
+        </rss>
+        """
+        let parsed = parsePodcastFeed(Data(feed.utf8))
+        XCTAssertEqual(parsed.title, "Night Signals")
+        XCTAssertEqual(parsed.author, "Relay Desk")
+        XCTAssertEqual(parsed.artwork, "https://example.org/a.png", "falls back to the RSS image when there is no iTunes image")
+        let withCover = feed.replacingOccurrences(of: "<itunes:author>", with: "<itunes:image href=\"https://example.org/cover.jpg\"/><itunes:author>")
+        XCTAssertEqual(parsePodcastFeed(Data(withCover.utf8)).artwork, "https://example.org/cover.jpg")
+        XCTAssertEqual(parsed.episodes.map(\.title), ["Newer & louder", "Older one"])
+        XCTAssertEqual(parsed.episodes[0].id, "https://cdn.example.org/ep2.m4a")
+        XCTAssertEqual(parsed.episodes[0].duration, 754)
+        XCTAssertNil(parsed.episodes[0].byteLength)
+        XCTAssertEqual(parsed.episodes[1].id, "ep-1")
+        XCTAssertEqual(parsed.episodes[1].duration, 3723)
+        XCTAssertEqual(parsed.episodes[1].byteLength, 1234)
+        XCTAssertEqual(parsePodcastFeed(Data(feed.utf8), limit: 1).episodes.count, 1)
+        XCTAssertTrue(parsePodcastFeed(Data("not xml".utf8)).episodes.isEmpty)
+
+        XCTAssertEqual(secureURL(parsed.episodes[1].audio).absoluteString, "https://cdn.example.org/ep1.mp3?x=1")
+        XCTAssertEqual(episodeFileName(title: "Newer & louder: part 2/3", audio: parsed.episodes[0].audio), "Newer louder part 2 3.m4a")
+        XCTAssertEqual(episodeFileName(title: "///", audio: URL(string: "https://x.example/stream")!), "Episode.mp3")
+        XCTAssertNil(podcastDuration("soon"))
+
+        let directory = """
+        {"resultCount":3,"results":[
+          {"collectionName":"Night Signals","artistName":"Relay Desk","feedUrl":"https://example.org/feed.xml","artworkUrl100":"https://example.org/100.jpg","artworkUrl600":"https://example.org/600.jpg"},
+          {"collectionName":"No feed here","artistName":"Nobody"},
+          {"collectionName":"Night Signals again","artistName":"Relay Desk","feedUrl":"https://example.org/feed.xml"}
+        ]}
+        """
+        let shows = try parsePodcastSearch(Data(directory.utf8))
+        XCTAssertEqual(shows, [PodcastShow(feed: "https://example.org/feed.xml", title: "Night Signals", author: "Relay Desk", artwork: "https://example.org/600.jpg")])
+        XCTAssertThrowsError(try parsePodcastSearch(Data("{}".utf8)))
+
+        let query = try XCTUnwrap(podcastSearchURL(term: "  wave form & co "))
+        XCTAssertEqual(query.host, "itunes.apple.com")
+        XCTAssertTrue(query.absoluteString.contains("term=wave%20form%20%26%20co"))
+        XCTAssertNil(podcastSearchURL(term: "   "))
+    }
+
+    func testSongIndexRanksTitleFirstAndForgivesOneWrongLetter() {
+        func track(_ id: String, _ title: String, _ artist: String, _ album: String, available: Bool = true) -> Track {
+            Track(
+                id: TrackID(rawValue: id)!, collection: .owned, relativePath: "Rips/\(album)/\(title).flac", byteLength: 1,
+                modifiedAtMillis: 0, title: title, artist: artist, album: album, albumArtist: "", disc: 1, trackNumber: 1,
+                format: .flac, folder: "Rips", available: available
+            )
+        }
+        let index = SongIndex(tracks: [
+            track("a", "Harbour Lights", "Señor Ámbar", "Low Tide"),
+            track("b", "Night Harbour", "Relay Desk", "Signals"),
+            track("c", "Signal Fire", "The Harbour Band", "Embers"),
+            track("d", "Tide Tables", "Relay Desk", "Harbour Lights Live"),
+            track("e", "Gone", "Nobody", "Missing", available: false),
+        ])
+        XCTAssertEqual(index.count, 4)
+        XCTAssertEqual(index.search("harbour").map(\.id.rawValue), ["a", "b", "c", "d"])
+        XCTAssertEqual(index.search("harb li").map(\.id.rawValue), ["a", "d"])
+        XCTAssertEqual(index.search("SENOR ambar").map(\.id.rawValue), ["a"])
+        XCTAssertEqual(index.search("relay signals").map(\.id.rawValue), ["b"])
+        XCTAssertEqual(index.search("harbor").map(\.id.rawValue), ["a", "b", "c", "d"], "one letter off still finds harbour")
+        XCTAssertEqual(index.search("rips").count, 4)
+        XCTAssertTrue(index.search("gone").isEmpty)
+        XCTAssertTrue(index.search("   ").isEmpty)
+        XCTAssertTrue(index.search("zebra").isEmpty)
+        XCTAssertEqual(index.search("harbour", limit: 2).count, 2)
+        XCTAssertTrue(SongIndex.oneEditApart("tide", "tied") == false)
+        XCTAssertTrue(SongIndex.oneEditApart("tide", "tides"))
+        XCTAssertTrue(SongIndex.oneEditApart("tide", "tile"))
+    }
+
+    func testSmartPlaylistsFollowHistoryAndTheMixHoldsForADay() {
+        func track(_ id: String, artist: String, format: AudioFormat = .mp3, available: Bool = true) -> Track {
+            Track(
+                id: TrackID(rawValue: id)!, collection: .owned, relativePath: "\(id).\(format.rawValue)", byteLength: 1,
+                modifiedAtMillis: 0, title: id, artist: artist, album: "", albumArtist: "", disc: 1, trackNumber: 1,
+                format: format, folder: "", available: available
+            )
+        }
+        let tracks = [
+            track("one", artist: "A"), track("two", artist: "A", format: .flac), track("three", artist: "B"),
+            track("four", artist: "B", format: .wav), track("five", artist: "C"), track("lost", artist: "C", available: false),
+        ]
+        var history: PlayHistory = [:]
+        recordPlay(&history, track: tracks[2].id, atMillis: 1_000)
+        recordPlay(&history, track: tracks[0].id, atMillis: 2_000)
+        recordPlay(&history, track: tracks[0].id, atMillis: 3_000)
+        recordPlay(&history, track: tracks[5].id, atMillis: 9_000)
+        func ids(_ kind: SmartPlaylist, day: Int = 20_000, limit: Int = 50) -> [String] {
+            smartPlaylist(kind, tracks: tracks, history: history, day: day, limit: limit).map(\.id.rawValue)
+        }
+        XCTAssertEqual(ids(.recentlyAdded), ["five", "four", "three", "two", "one"])
+        XCTAssertEqual(ids(.recentlyAdded, limit: 2), ["five", "four"])
+        XCTAssertEqual(ids(.mostPlayed), ["one", "three"])
+        XCTAssertEqual(ids(.recentlyPlayed), ["one", "three"])
+        XCTAssertEqual(ids(.unplayed), ["two", "four", "five"])
+        XCTAssertEqual(ids(.lossless), ["two", "four"])
+
+        XCTAssertTrue(ids(.topRated).isEmpty)
+        XCTAssertEqual(setRating(&history, track: tracks[3].id, stars: 4), 4)
+        XCTAssertEqual(setRating(&history, track: tracks[0].id, stars: 9), 5, "stars stop at five")
+        XCTAssertEqual(setRating(&history, track: tracks[1].id, stars: 3), 3)
+        XCTAssertEqual(ids(.topRated), ["one", "four"])
+        XCTAssertEqual(history["one"]?.plays, 2, "rating a track leaves its play count alone")
+        XCTAssertEqual(setRating(&history, track: tracks[3].id, stars: -2), 0)
+        XCTAssertEqual(ids(.topRated), ["one"])
+        let legacy = try? JSONDecoder().decode(PlayHistory.self, from: Data(#"{"one":{"plays":3,"lastPlayedMillis":7}}"#.utf8))
+        XCTAssertEqual(legacy?["one"], PlayRecord(plays: 3, lastPlayedMillis: 7, rating: 0))
+
+        let mix = ids(.todaysMix)
+        XCTAssertEqual(Set(mix), ["one", "two", "three", "four", "five"])
+        XCTAssertEqual(mix, ids(.todaysMix), "the mix does not reshuffle during the day")
+        XCTAssertTrue((20_001...20_012).contains { ids(.todaysMix, day: $0) != mix }, "and it changes on other days")
+        let artists = smartPlaylist(.todaysMix, tracks: tracks, history: history, day: 20_000).map(\.artist)
+        XCTAssertFalse(zip(artists, artists.dropFirst()).contains { $0 == $1 }, "no artist twice in a row: \(artists)")
+        XCTAssertTrue(smartPlaylist(.todaysMix, tracks: [], history: [:], day: 1).isEmpty)
+        XCTAssertEqual(SmartPlaylist.allCases.map(\.title), ["Today's Mix", "Recently Added", "Most Played", "Recently Played", "Unplayed", "Lossless", "Top Rated"])
+    }
+
+    func testCoverAndArtistLookupUseOnlyConfidentMatches() throws {
+        let cover = try XCTUnwrap(coverLookupURL(artist: "Relay \"Desk\"", album: "Low Tide"))
+        XCTAssertEqual(cover.host, "musicbrainz.org")
+        XCTAssertEqual(cover.path, "/ws/2/release-group")
+        let query = try XCTUnwrap(URLComponents(url: cover, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "query" }?.value)
+        XCTAssertEqual(query, "releasegroup:\"Low Tide\" AND artist:\"Relay  Desk \"")
+        XCTAssertNil(coverLookupURL(artist: "Anyone", album: "  "))
+        XCTAssertNil(artistLookupURL(name: ""))
+
+        let groups = Data(#"{"release-groups":[{"id":"0d1f9d2c-aaaa-4bbb-8ccc-1234567890ab","score":71},{"id":"11111111-2222-4333-8444-555555555555","score":100}]}"#.utf8)
+        let id = try XCTUnwrap(parseReleaseGroupID(groups))
+        XCTAssertEqual(id, "11111111-2222-4333-8444-555555555555")
+        XCTAssertEqual(coverImageURL(releaseGroup: id)?.absoluteString, "https://coverartarchive.org/release-group/11111111-2222-4333-8444-555555555555/front-500")
+        XCTAssertNil(coverImageURL(releaseGroup: "../etc"))
+        XCTAssertNil(parseReleaseGroupID(Data(#"{"release-groups":[{"id":"x","score":60}]}"#.utf8)))
+        XCTAssertNil(parseReleaseGroupID(Data("oops".utf8)))
+
+        let artists = Data(#"""
+        {"artists":[{"name":"Relay Desk","score":100,"type":"Group","area":{"name":"Norway"},"disambiguation":"ambient duo",
+          "life-span":{"begin":"2009-04-01","end":null},
+          "tags":[{"name":"ambient","count":7},{"name":"seen live","count":0},{"name":"drone","count":3}]}]}
+        """#.utf8)
+        XCTAssertEqual(parseArtistInfo(artists), ArtistInfo(name: "Relay Desk", kind: "Group", area: "Norway", began: "2009", ended: "", note: "ambient duo", tags: ["ambient", "drone"]))
+        XCTAssertNil(parseArtistInfo(Data(#"{"artists":[{"name":"Someone Else","score":40}]}"#.utf8)))
+
+        XCTAssertEqual(coverCacheKey(artist: "Señor Ámbar", album: "Low  Tide!"), coverCacheKey(artist: "senor ambar", album: "low tide"))
+        XCTAssertNotEqual(coverCacheKey(artist: "a b", album: "c"), coverCacheKey(artist: "a", album: "b c"))
+    }
+
+    func testNextcloudAddressesSignInAndListing() throws {
+        XCTAssertEqual(cloudServerURL(" cloud.example.org/ ")?.absoluteString, "https://cloud.example.org")
+        XCTAssertEqual(cloudServerURL("https://example.org/nextcloud/index.php/login")?.absoluteString, "https://example.org/nextcloud")
+        XCTAssertEqual(cloudServerURL("https://someone:secret@example.org/?x=1")?.absoluteString, "https://example.org")
+        XCTAssertNil(cloudServerURL("http://cloud.example.org"), "the app password must not travel over plain HTTP")
+        XCTAssertNil(cloudServerURL("   "))
+
+        let server = try XCTUnwrap(cloudServerURL("example.org/nextcloud"))
+        XCTAssertEqual(cloudLoginStartURL(server: server).absoluteString, "https://example.org/nextcloud/index.php/login/v2")
+        let start = Data(#"{"poll":{"token":"tok123","endpoint":"https://example.org/nextcloud/index.php/login/v2/poll"},"login":"https://example.org/nextcloud/index.php/login/v2/flow/abc"}"#.utf8)
+        let begun = try XCTUnwrap(parseCloudLoginStart(start, server: server))
+        XCTAssertEqual(begun.token, "tok123")
+        XCTAssertEqual(begun.login.path, "/nextcloud/index.php/login/v2/flow/abc")
+        let elsewhere = Data(#"{"poll":{"token":"t","endpoint":"https://evil.example/poll"},"login":"https://example.org/x"}"#.utf8)
+        XCTAssertNil(parseCloudLoginStart(elsewhere, server: server), "a reply that points at another host is refused")
+
+        let done = Data(#"{"server":"https://example.org/nextcloud","loginName":"mira","appPassword":"abc-def"}"#.utf8)
+        let account = try XCTUnwrap(parseCloudLoginResult(done, server: server))
+        XCTAssertEqual(account, CloudAccount(server: server, user: "mira", appPassword: "abc-def"))
+        XCTAssertEqual(account.authorization, "Basic " + Data("mira:abc-def".utf8).base64EncodedString())
+        let moved = Data(#"{"server":"https://other.example","loginName":"mira","appPassword":"abc-def"}"#.utf8)
+        XCTAssertEqual(parseCloudLoginResult(moved, server: server)?.server, server, "credentials stay with the host that was asked")
+        XCTAssertNil(parseCloudLoginResult(Data(#"{"server":"https://example.org","loginName":"","appPassword":""}"#.utf8), server: server))
+
+        XCTAssertEqual(
+            cloudFilesURL(account: account, path: "Music/Low Tide/../01 Harbour #1.flac").absoluteString,
+            "https://example.org/nextcloud/remote.php/dav/files/mira/Music/Low%20Tide/01%20Harbour%20%231.flac"
+        )
+        XCTAssertEqual(cloudFilesURL(account: account, path: "").absoluteString, "https://example.org/nextcloud/remote.php/dav/files/mira")
+
+        let listing = """
+        <?xml version="1.0"?>
+        <d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
+          <d:response><d:href>/nextcloud/remote.php/dav/files/mira/Music/</d:href>
+            <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>
+          <d:response><d:href>/nextcloud/remote.php/dav/files/mira/Music/02%20Second.mp3</d:href>
+            <d:propstat><d:prop><d:resourcetype/><d:getcontentlength>2048</d:getcontentlength>
+              <d:getlastmodified>Mon, 09 Nov 2026 08:00:00 GMT</d:getlastmodified></d:prop></d:propstat></d:response>
+          <d:response><d:href>/nextcloud/remote.php/dav/files/mira/Music/Low%20Tide/</d:href>
+            <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>
+          <d:response><d:href>/nextcloud/remote.php/dav/files/mira/Music/01%20First.flac</d:href>
+            <d:propstat><d:prop><d:resourcetype/><d:getcontentlength>4096</d:getcontentlength></d:prop></d:propstat></d:response>
+          <d:response><d:href>/nextcloud/remote.php/dav/files/mira/Music/cover.jpg</d:href>
+            <d:propstat><d:prop><d:resourcetype/></d:prop></d:propstat></d:response>
+          <d:response><d:href>/nextcloud/remote.php/dav/files/mira/Private/secret.mp3</d:href>
+            <d:propstat><d:prop><d:resourcetype/></d:prop></d:propstat></d:response>
+          <d:response><d:href>/nextcloud/remote.php/dav/files/mira/Music/Low%20Tide/deep.mp3</d:href>
+            <d:propstat><d:prop><d:resourcetype/></d:prop></d:propstat></d:response>
+        </d:multistatus>
+        """
+        let items = parseCloudListing(Data(listing.utf8), account: account, path: "Music")
+        XCTAssertEqual(items.map(\.path), ["Music/Low Tide", "Music/01 First.flac", "Music/02 Second.mp3"])
+        XCTAssertEqual(items.map(\.isFolder), [true, false, false])
+        XCTAssertEqual(items[1].format, .flac)
+        XCTAssertEqual(items[2].byteLength, 2048)
+        XCTAssertEqual(items[2].modifiedAtMillis, 1_794_211_200_000)
+        XCTAssertEqual(items[0].name, "Low Tide")
+        XCTAssertTrue(parseCloudListing(Data("nope".utf8), account: account, path: "Music").isEmpty)
+
+        // The page for a folder, and the way back out of it.
+        let track = sampleTrack(id: "a")
+        var state = NavigationState(surface: .player, page: .importMusic(index: 2), collection: .demo, selectedTrackID: track.id)
+        XCTAssertEqual(menuRows(page: state.page, tracks: [track], collection: .demo, settings: PlayerSettings()).map(\.title), ["Add audio files", "Add folder", "Nextcloud", "Open my collection"])
+        state = reduce(state, .select, tracks: [track]).state
+        XCTAssertEqual(state.page, .cloud("", index: 0))
+        XCTAssertEqual(state.page.title, "Nextcloud")
+        XCTAssertEqual(Page.cloud("Music/Low Tide", index: 3).title, "Low Tide")
+        XCTAssertEqual(Page.cloud("Music", index: 3).replacingIndex(1), .cloud("Music", index: 1))
+        XCTAssertEqual(reduce(state, .menu, tracks: [track]).state.page, .importMusic(index: 2))
+    }
+
     func testPlaybackOfOwnedFilesPauseSeekSkipAndRestore() throws {
         let engine = ManualEngine()
         let controller = PlaybackController(engine: engine)
@@ -155,16 +456,89 @@ final class NavigationPlaybackTests: XCTestCase {
             collection: .owned,
             settings: opened.state.settings
         )
-        XCTAssertEqual(rows.map(\.title), ["Shell", "LCD accent", "Wheel tint", "Click sound", "Haptics"])
+        XCTAssertEqual(rows.map(\.title), ["Shell", "Shell material", "LCD accent", "Wheel tint", "Night dim", "Position", "Click sound", "Haptics", "Haptic strength", "Online lookup", "App icon", "About"])
+        XCTAssertEqual(rows.map(\.hint), ["Atomic violet", "Transparent", "Blue", "Original black", "Off", "Centered", "Off", "On", "Medium", "Off", "›", "›"])
 
         var wheelRow = opened.state
-        wheelRow.page = .settings(index: 2)
+        wheelRow.page = .settings(index: 3)
         let carbon = reduce(wheelRow, .select, tracks: [first, second])
         XCTAssertEqual(carbon.state.settings.wheel, .carbon)
-        XCTAssertEqual(carbon.state.page, .settings(index: 2))
+        XCTAssertEqual(carbon.state.page, .settings(index: 3))
+
+        var materialRow = carbon.state
+        materialRow.page = .settings(index: 1)
+        let metal = reduce(materialRow, .select, tracks: [first, second])
+        XCTAssertEqual(metal.state.settings.material, .metal)
+        let metalRows = menuRows(page: metal.state.page, tracks: [first, second], collection: .owned, settings: metal.state.settings)
+        XCTAssertEqual(Array(metalRows.map(\.hint).prefix(2)), ["Violet", "Metal"])
+        XCTAssertEqual(ShellFinish.allCases.map { $0.title(in: .metal) }, ["Violet", "Black", "Green", "Blue", "Orange", "Silver"])
+        XCTAssertEqual(ShellFinish.allCases.map { $0.title(in: .clear) }, ["Atomic violet", "Clear smoke", "Glacier", "Cobalt", "Ember", "Bone"])
+        XCTAssertEqual(reduce(metal.state, .select, tracks: [first, second]).state.settings.material, .clear)
+
+        var shellRow = carbon.state
+        shellRow.page = .settings(index: 0)
+        var finishes: [ShellFinish] = []
+        for _ in ShellFinish.allCases {
+            shellRow = reduce(shellRow, .select, tracks: [first, second]).state
+            finishes.append(shellRow.settings.shell)
+        }
+        XCTAssertEqual(finishes, [.smoke, .glacier, .cobalt, .ember, .bone, .violet])
+
+        var lookupRow = carbon.state
+        lookupRow.page = .settings(index: 9)
+        XCTAssertFalse(lookupRow.settings.lookup)
+        XCTAssertTrue(reduce(lookupRow, .select, tracks: [first, second]).state.settings.lookup)
+
+        var dimRow = carbon.state
+        dimRow.page = .settings(index: 4)
+        var modes: [DimMode] = []
+        for _ in DimMode.allCases {
+            dimRow = reduce(dimRow, .select, tracks: [first, second]).state
+            modes.append(dimRow.settings.dim)
+        }
+        XCTAssertEqual(modes, [.on, .auto, .off])
+
+        var positionRow = carbon.state
+        positionRow.page = .settings(index: 5)
+        XCTAssertTrue(reduce(positionRow, .select, tracks: [first, second]).state.settings.lowered)
+
+        var aboutRow = carbon.state
+        aboutRow.page = .settings(index: 11)
+        let about = reduce(aboutRow, .select, tracks: [first, second]).state
+        XCTAssertEqual(about.page, .about)
+        XCTAssertEqual(reduce(about, .menu, tracks: [first, second]).state.page, .settings(index: 11))
+
+        var iconRow = carbon.state
+        iconRow.page = .settings(index: 10)
+        let icons = reduce(iconRow, .select, tracks: [first, second]).state
+        XCTAssertEqual(icons.page, .icons(index: 0))
+        XCTAssertEqual(icons.page.title, "App icon")
+        XCTAssertEqual(Page.icons(index: 0).replacingIndex(4), .icons(index: 4))
+        XCTAssertEqual(reduce(icons, .menu, tracks: [first, second]).state.page, .settings(index: 10))
+
+        var strengthRow = carbon.state
+        strengthRow.page = .settings(index: 8)
+        strengthRow.settings.haptics = false
+        var strengths: [HapticStrength] = []
+        for _ in HapticStrength.allCases {
+            let step = reduce(strengthRow, .select, tracks: [first, second])
+            XCTAssertEqual(step.effect.feedback.haptic, .centerPress, "the new strength is felt even with haptics off")
+            strengthRow = step.state
+            strengths.append(strengthRow.settings.hapticStrength)
+        }
+        XCTAssertEqual(strengths, [.strong, .light, .medium])
+        XCTAssertEqual(HapticStrength.allCases.map(\.scale), [0.5, 0.78, 1.0])
+        XCTAssertLessThan(HapticStrength.light.scale, HapticStrength.medium.scale)
+
+        let old = Data(#"{"shell":"smoke","haptics":false}"#.utf8)
+        let decoded = try? JSONDecoder().decode(PlayerSettings.self, from: old)
+        XCTAssertEqual(decoded?.dim, .off)
+        XCTAssertEqual(decoded?.hapticStrength, .medium)
+        XCTAssertEqual(decoded?.lowered, false)
+        XCTAssertEqual(decoded?.material, .clear)
 
         var lcdRow = carbon.state
-        lcdRow.page = .settings(index: 1)
+        lcdRow.page = .settings(index: 2)
         let violet = reduce(lcdRow, .select, tracks: [first, second])
         XCTAssertEqual(violet.state.settings.lcd, .violet)
         XCTAssertEqual(violet.state.settings.wheel, .carbon)

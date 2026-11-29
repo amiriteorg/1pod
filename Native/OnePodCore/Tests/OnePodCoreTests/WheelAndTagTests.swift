@@ -338,6 +338,52 @@ final class WheelAndTagTests: XCTestCase {
         XCTAssertEqual(albums.count, 1)
         XCTAssertEqual(albums[0].tracks.map(\.id.rawValue), ["a", "b", "c"])
     }
+    func testTiltSettlesToLevelHoweverThePhoneIsHeld() {
+        // Held still at an angle from the first sample: that pose is level, and stays level.
+        var held = TiltFilter()
+        for _ in 0..<600 {
+            let tilt = held.feed(gravityX: 0.35, gravityY: -0.62)
+            XCTAssertEqual(tilt.x, 0, accuracy: 1e-9)
+            XCTAssertEqual(tilt.y, 0, accuracy: 1e-9)
+        }
+
+        // Tip it and hold: the tilt answers within half a second, then lets go again.
+        var tipped = TiltFilter()
+        for _ in 0..<120 { tipped.feed(gravityX: 0, gravityY: -0.75) }
+        var peak = 0.0
+        for _ in 0..<30 { peak = max(peak, tipped.feed(gravityX: 0.30, gravityY: -0.75).x) }
+        XCTAssertGreaterThan(peak, 0.45, "a 17 degree roll should be clearly felt")
+        XCTAssertLessThanOrEqual(peak, 1)
+        for _ in 0..<1200 { tipped.feed(gravityX: 0.30, gravityY: -0.75) }
+        XCTAssertLessThan(abs(tipped.x), 0.02, "a held angle becomes the new level")
+        XCTAssertLessThan(abs(tipped.y), 0.02)
+    }
+
+    func testTiltIgnoresTremorAndCannotOvershoot() {
+        var shaky = TiltFilter()
+        var worst = 0.0
+        for sample in 0..<600 {
+            let wobble = (sample % 2 == 0 ? 0.012 : -0.012)
+            let tilt = shaky.feed(gravityX: wobble, gravityY: -0.75 - wobble)
+            worst = max(worst, abs(tilt.x), abs(tilt.y))
+        }
+        // Under one percent of full deflection. The little there is comes from the first
+        // sample being taken as the resting pose before the average is known.
+        XCTAssertLessThan(worst, 0.01, "hand tremor must not move the player")
+
+        // Thrown hard over: it reaches full deflection, never passes it, and then starts to settle.
+        var thrown = TiltFilter()
+        thrown.feed(gravityX: 0, gravityY: -1)
+        var peak = 0.0
+        for _ in 0..<200 {
+            let tilt = thrown.feed(gravityX: 1, gravityY: 1)
+            XCTAssertLessThanOrEqual(abs(tilt.x), 1)
+            XCTAssertLessThanOrEqual(abs(tilt.y), 1)
+            peak = max(peak, tilt.x)
+        }
+        XCTAssertGreaterThan(peak, 0.95)
+        XCTAssertLessThan(thrown.x, peak, "by now it has begun to treat the new pose as level")
+    }
 }
 
 private func outputs(_ step: NavStep) -> [SensoryOutput] {
@@ -397,4 +443,5 @@ private func flacComment(title: String, artist: String, album: String, pictureBy
     data.append(UInt8(block.count & 0xFF))
     data.append(block)
     return data
+
 }

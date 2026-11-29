@@ -10,13 +10,15 @@ Choose **Library → Add audio files** on a phone, or **Add audio files** on des
 
 Turn the wheel with your finger or mouse. MENU goes back, the clear center selects, and the lower key plays or pauses. On Now Playing, the center toggles seek mode. Turning the ring seeks in two-second steps. Previous restarts the track after three seconds of playback. On a keyboard, arrows move, Enter selects, Escape goes back, and Space plays or pauses. Album covers and menu rows also accept direct taps.
 
-Open **MENU → Settings** to change the shell, wheel tint, LCD accent, clicks, or haptics. Browser haptics depend on the device. The native iOS app uses UIKit for the center press and the selection tick.
+Open **MENU → Settings** to change the shell, wheel tint, LCD accent, clicks, or haptics. Browser haptics depend on the device. The native iOS app drives the Taptic Engine through Core Haptics: a tick for each wheel detent that lightens as you turn faster, and a press and release for the center. Settings › Haptic strength sets how hard they land: Light, Medium or Strong.
 
 ## Run on an iPhone
 
 1. On a Mac, open **iOS/1Pod.xcodeproj** in Xcode, or regenerate it from **iOS/project.yml** with XcodeGen.
-2. Choose the **1Pod** target. The bundle identifier is `org.newp3.player`. For a physical iPhone, select your development team in Signing & Capabilities.
+2. Choose the **1Pod** target. The bundle identifier is `app.1pod.player`. For a physical iPhone, select your development team in Signing & Capabilities.
 3. Run the app. It is a native SwiftUI player. Demo audio is copied from `Assets/Audio`. Your imports go to Application Support.
+
+On the phone the whole screen is the player. Settings has the housing in clear plastic or anodized metal, each in six colors. The main menu also has Playlists built from what you play, Search across your songs, Podcasts, and Extras with a camera, a clock and a game. Podcasts and the optional Online lookup for covers and artist details are the only parts that use the network.
 
 The deployment target is iOS 17. Local agents should start at `AGENTS.md` and `HANDOFF.md`. `ARCHITECTURE.md` explains the module split. The browser player stays in `Source/`.
 
@@ -25,7 +27,7 @@ The deployment target is iOS 17. Local agents should start at `AGENTS.md` and `H
 - MP3, FLAC and AAC in M4A were verified using original audio samples. Other accepted extensions include WAV, AIFF, AAC, Ogg and Opus. Playback depends on the browser or platform decoder and the actual codec in the container.
 - The preview reads common MP3 ID3v2.3/2.4 and FLAC Vorbis metadata and embedded artwork within the first 4 MiB. Missing tags use the filename and folder. M4A and MP4A indexing walks MP4 atoms, including metadata after the audio payload. Album artist and disc/track numbers are used for grouping and sorting.
 - Selected files are copied into IndexedDB when storage is available. If a write fails, a notice identifies session-only imports. Clearing site data removes stored copies. Your source files remain under your control.
-- The duplicate check compares relative path, byte length and modification time. Different encodes and renamed files can coexist. The source includes no network requests, analytics, sign-in, streaming catalog or Apple Music integration.
+- The duplicate check compares relative path, byte length and modification time. Different encodes and renamed files can coexist. The browser player makes no network requests. Neither player has analytics, sign-in, a streaming catalog or Apple Music integration.
 
 ## Contents
 

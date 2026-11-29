@@ -29,19 +29,9 @@ enum Tokens {
     static let glacier = TokenRGB(r: 146.0 / 255, g: 187.0 / 255, b: 170.0 / 255)
 }
 
-/// Lengths and fractions measured from the player master `5:337` (400×671),
-/// the three portrait screens, and the three landscape screens.
-/// `Scripts/check-native-design.py` reads these names and compares them with the SVG exports.
-/// `landscapeWheelTrailing` is a fraction of the landscape width.
+/// LCD interior lengths from the player master `5:337`, whose screen is 326×242.
+/// `Scripts/check-native-design.py` reads these names and compares them with the SVG export.
 enum Measured {
-    static let sideMargin: Double = 8
-    static let masterWidth: Double = 400
-    static let masterHeight: Double = 671
-    static let navHeight: Double = 52
-    static let finishHeight: Double = 44
-    static let finishWidth: Double = 100
-    static let finishTrailing: Double = 8
-    static let shellAboveIndicator: Double = 90
     static let lcdX: Double = 37.3
     static let lcdY: Double = 36.1001
     static let lcdW: Double = 326
@@ -54,181 +44,177 @@ enum Measured {
     static let progressY: Double = 231.1
     static let progressW: Double = 299
     static let progressH: Double = 9
-    static let wheelX: Double = 0.1835
-    static let wheelY: Double = 0.5078
-    static let wheelW: Double = 0.6297
-    static let cornerRatio: Double = 0.092
     static let minHit: Double = 44
-    static let playerTabWidth: Double = 69
-    static let libraryTabWidth: Double = 79
-    static let tabTrailing: Double = 6
-    static let tabGap: Double = 1
-    static let underlineWidth: Double = 47
-    static let underlineHeight: Double = 2
-    static let markSide: Double = 24
-    static let landscapeWheelTop: Double = 75
-    static let landscapeBezelTop: Double = 70
-    static let landscapeWheelGapBelow: Double = 86
-    static let landscapeWheelTrailing: Double = 0.1054
-    static let landscapeBezelLeading: Double = 80
-    static let landscapeBezelExtra: Double = 10
-    static let landscapeBezelAspect: Double = 1.333
-    static let landscapeBezelInset: Double = 5
-    static let libraryCover: Double = 122
-    static let libraryRow: Double = 58
-    static let referenceWidth: Double = 440
+    /// A menu row on the 242-tall master screen. The click wheel is the control; rows are not sized as touch targets.
+    static let menuRow: Double = 27
+    /// Black kept on each side of the housing, so it has room to tip toward the eye without being cut by the screen.
+    static let sideInset: Double = 10
 }
 
+/// Pixel landmarks in the `Faceplate` photograph, 1024×1536.
+/// The shell edges are where the picture stops being transparent, so its center is the housing's center.
+enum Art {
+    static let width: Double = 1024
+    static let height: Double = 1536
+    static let shellLeft: Double = 60
+    static let shellRight: Double = 964
+    static let shellTop: Double = 10
+    static let shellBottom: Double = 1523
+    static let shellCorner: Double = 72
+    static let glassX: Double = 146
+    static let glassY: Double = 93
+    static let glassW: Double = 731
+    static let glassH: Double = 541
+    static let wheelX: Double = 511
+    static let wheelY: Double = 1067
+    static let wheelR: Double = 283
+    static let capR: Double = 100
+    /// The opening in the housing that the circuit board shows through.
+    static let boardX: Double = 114
+    static let boardY: Double = 802
+    static let boardW: Double = 797
+    static let boardH: Double = 660
+}
+
+/// Pixel landmarks in the `Classic` photograph, 1690×2810: a silver sixth-generation player
+/// seen front on. Photograph by Michał Sulik, CC BY 3.0, cropped. See CREDITS.md.
+enum Classic {
+    static let width: Double = 1690
+    static let height: Double = 2810
+    static let bodyLeft: Double = 43
+    static let bodyRight: Double = 1644
+    static let bodyTop: Double = 45
+    static let bodyBottom: Double = 2764
+    static let bodyCorner: Double = 122
+    /// The black glass over the display.
+    static let windowX: Double = 158
+    static let windowY: Double = 159
+    static let windowW: Double = 1370
+    static let windowH: Double = 1054
+    static let windowCorner: Double = 24
+    static let wheelX: Double = 843
+    static let wheelY: Double = 1967
+    static let wheelR: Double = 499
+    static let capR: Double = 181
+    /// How much of the window's width the lit display fills, as on the player itself.
+    static let displayShare: Double = 0.955
+}
+
+/// The photographed player at its own proportions, as wide as the phone allows.
+/// It is never cropped or stretched. What the phone has left over, above and below, stays black,
+/// which on an OLED panel is simply off.
+///
+/// The LCD is placed from the clear housing and stays exactly there in metal. The metal
+/// photograph is then laid around it, so its black window frames the same screen.
 struct DeviceLayout: Equatable {
-    var landscape: Bool
-    var nav: CGRect
-    var playerTab: CGRect
-    var libraryTab: CGRect
-    var faceplate: CGRect
+    var canvas: CGSize
+    var scale: CGFloat
+    var material: ShellMaterial
+    /// Where the whole photograph lands.
+    var art: CGRect
+    /// The housing's outline inside it.
+    var shell: CGRect
     var lcd: CGRect
     var wheel: CGRect
-    var finish: CGRect
-    var library: CGRect
+    var capRadius: CGFloat
+    var cornerRadius: CGFloat
+
+    /// The opening in the clear housing that the circuit board shows through.
+    var boardWindow: CGRect {
+        CGRect(
+            x: art.minX + CGFloat(Art.boardX) * scale,
+            y: art.minY + CGFloat(Art.boardY) * scale,
+            width: CGFloat(Art.boardW) * scale,
+            height: CGFloat(Art.boardH) * scale
+        )
+    }
 
     static func measure(
         canvas: CGSize,
         safeTop: CGFloat,
         safeBottom: CGFloat,
-        safeLeading: CGFloat = 0,
-        safeTrailing: CGFloat = 0
+        material: ShellMaterial = .clear,
+        lowered: Bool = false
     ) -> DeviceLayout {
-        let landscape = canvas.width > canvas.height
-        if landscape {
-            return landscapeLayout(
+        let shellW = CGFloat(Art.shellRight - Art.shellLeft)
+        let shellH = CGFloat(Art.shellBottom - Art.shellTop)
+        let top = max(safeTop, 8)
+        let bottom = max(safeBottom, 8)
+        let room = CGSize(
+            width: max(1, canvas.width - CGFloat(Measured.sideInset) * 2),
+            height: max(1, canvas.height - top - bottom)
+        )
+        let scale = min(room.width / shellW, room.height / shellH)
+        // Centered between the insets, or resting on the bottom one to bring the wheel lower.
+        let slack = room.height - shellH * scale
+        let shell = CGRect(
+            x: (canvas.width - shellW * scale) / 2,
+            y: top + (lowered ? slack : slack / 2),
+            width: shellW * scale,
+            height: shellH * scale
+        )
+        let art = CGRect(
+            x: shell.minX - CGFloat(Art.shellLeft) * scale,
+            y: shell.minY - CGFloat(Art.shellTop) * scale,
+            width: CGFloat(Art.width) * scale,
+            height: CGFloat(Art.height) * scale
+        )
+        let lcd = CGRect(
+            x: art.minX + CGFloat(Art.glassX) * scale,
+            y: art.minY + CGFloat(Art.glassY) * scale,
+            width: CGFloat(Art.glassW) * scale,
+            height: CGFloat(Art.glassH) * scale
+        ).snapped()
+        guard material == .metal else {
+            let radius = CGFloat(Art.wheelR) * scale
+            let center = CGPoint(x: art.minX + CGFloat(Art.wheelX) * scale, y: art.minY + CGFloat(Art.wheelY) * scale)
+            return DeviceLayout(
                 canvas: canvas,
-                safeTop: safeTop,
-                safeBottom: safeBottom,
-                safeLeading: safeLeading,
-                safeTrailing: safeTrailing
+                scale: scale,
+                material: .clear,
+                art: art,
+                shell: shell,
+                lcd: lcd,
+                wheel: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2),
+                capRadius: CGFloat(Art.capR) * scale,
+                cornerRadius: CGFloat(Art.shellCorner) * scale
             )
         }
-        return portraitLayout(canvas: canvas, safeTop: safeTop, safeBottom: safeBottom)
-    }
-
-    private static func portraitLayout(canvas: CGSize, safeTop: CGFloat, safeBottom: CGFloat) -> DeviceLayout {
-        let margin = CGFloat(Measured.sideMargin)
-        let nav = CGRect(x: 0, y: safeTop, width: canvas.width, height: CGFloat(Measured.navHeight))
-        let tabs = tabFrames(nav: nav)
-        var faceW = canvas.width - margin * 2
-        var faceH = faceW * CGFloat(Measured.masterHeight / Measured.masterWidth)
-        let faceBottom = canvas.height - safeBottom - CGFloat(Measured.shellAboveIndicator)
-        var faceY = faceBottom - faceH
-        let minY = nav.maxY + 12
-        if faceY < minY {
-            faceH = max(0, faceBottom - minY)
-            faceW = faceH * CGFloat(Measured.masterWidth / Measured.masterHeight)
-            faceY = minY
-        }
-        let face = CGRect(x: (canvas.width - faceW) / 2, y: faceY, width: faceW, height: faceH)
-        let scaleX = face.width / CGFloat(Measured.masterWidth)
-        let scaleY = face.height / CGFloat(Measured.masterHeight)
-        let lcd = CGRect(
-            x: face.minX + CGFloat(Measured.lcdX) * scaleX,
-            y: face.minY + CGFloat(Measured.lcdY) * scaleY,
-            width: CGFloat(Measured.lcdW) * scaleX,
-            height: CGFloat(Measured.lcdH) * scaleY
+        // The same LCD, centered in the black window of the metal photograph.
+        let metal = lcd.width / CGFloat(Classic.displayShare * Classic.windowW)
+        let window = CGSize(width: CGFloat(Classic.windowW) * metal, height: CGFloat(Classic.windowH) * metal)
+        let classic = CGRect(
+            x: lcd.midX - window.width / 2 - CGFloat(Classic.windowX) * metal,
+            y: lcd.midY - window.height / 2 - CGFloat(Classic.windowY) * metal,
+            width: CGFloat(Classic.width) * metal,
+            height: CGFloat(Classic.height) * metal
         )
-        let wheelSide = face.width * CGFloat(Measured.wheelW)
-        let wheel = CGRect(
-            x: face.minX + face.width * CGFloat(Measured.wheelX),
-            y: face.minY + face.height * CGFloat(Measured.wheelY),
-            width: wheelSide,
-            height: wheelSide
-        )
-        let finish = CGRect(
-            x: canvas.width - CGFloat(Measured.finishTrailing) - CGFloat(Measured.finishWidth),
-            y: face.maxY,
-            width: CGFloat(Measured.finishWidth),
-            height: CGFloat(Measured.finishHeight)
-        )
-        let library = CGRect(x: 0, y: nav.maxY, width: canvas.width, height: max(0, canvas.height - safeBottom - nav.maxY))
+        let radius = CGFloat(Classic.wheelR) * metal
+        let center = CGPoint(x: classic.minX + CGFloat(Classic.wheelX) * metal, y: classic.minY + CGFloat(Classic.wheelY) * metal)
         return DeviceLayout(
-            landscape: false,
-            nav: nav,
-            playerTab: tabs.player,
-            libraryTab: tabs.library,
-            faceplate: face,
+            canvas: canvas,
+            scale: metal,
+            material: .metal,
+            art: classic,
+            shell: CGRect(
+                x: classic.minX + CGFloat(Classic.bodyLeft) * metal,
+                y: classic.minY + CGFloat(Classic.bodyTop) * metal,
+                width: CGFloat(Classic.bodyRight - Classic.bodyLeft) * metal,
+                height: CGFloat(Classic.bodyBottom - Classic.bodyTop) * metal
+            ),
             lcd: lcd,
-            wheel: wheel,
-            finish: finish,
-            library: library
+            wheel: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2),
+            capRadius: CGFloat(Classic.capR) * metal,
+            cornerRadius: CGFloat(Classic.bodyCorner) * metal
         )
     }
+}
 
-    private static func landscapeLayout(
-        canvas: CGSize,
-        safeTop: CGFloat,
-        safeBottom: CGFloat,
-        safeLeading: CGFloat,
-        safeTrailing: CGFloat
-    ) -> DeviceLayout {
-        let nav = CGRect(x: 0, y: safeTop, width: canvas.width, height: CGFloat(Measured.navHeight))
-        let tabs = tabFrames(nav: nav)
-        let indicatorTop = canvas.height - safeBottom
-        let wheelTop = safeTop + CGFloat(Measured.landscapeWheelTop)
-        let wheelBottom = indicatorTop - CGFloat(Measured.landscapeWheelGapBelow)
-        let diameter = max(CGFloat(Measured.minHit), wheelBottom - wheelTop)
-        let trailing = max(canvas.width * CGFloat(Measured.landscapeWheelTrailing), safeTrailing + 8)
-        let wheel = CGRect(
-            x: canvas.width - trailing - diameter,
-            y: wheelTop,
-            width: diameter,
-            height: diameter
-        )
-        let bezelH = diameter + CGFloat(Measured.landscapeBezelExtra)
-        var bezelW = bezelH * CGFloat(Measured.landscapeBezelAspect)
-        let bezelX = max(CGFloat(Measured.landscapeBezelLeading), safeLeading + 8)
-        let gap: CGFloat = 16
-        if bezelX + bezelW > wheel.minX - gap {
-            bezelW = max(0, wheel.minX - gap - bezelX)
-        }
-        let bezel = CGRect(
-            x: bezelX,
-            y: safeTop + CGFloat(Measured.landscapeBezelTop),
-            width: bezelW,
-            height: bezelH
-        )
-        let inset = CGFloat(Measured.landscapeBezelInset)
-        let lcd = bezel.insetBy(dx: inset, dy: inset)
-        let face = CGRect(x: 0, y: nav.maxY, width: canvas.width, height: max(0, indicatorTop - nav.maxY))
-        let finish = CGRect(
-            x: canvas.width - CGFloat(Measured.finishTrailing) - CGFloat(Measured.finishWidth),
-            y: indicatorTop - CGFloat(Measured.finishHeight) - 8,
-            width: CGFloat(Measured.finishWidth),
-            height: CGFloat(Measured.finishHeight)
-        )
-        return DeviceLayout(
-            landscape: true,
-            nav: nav,
-            playerTab: tabs.player,
-            libraryTab: tabs.library,
-            faceplate: face,
-            lcd: lcd,
-            wheel: wheel,
-            finish: finish,
-            library: face
-        )
-    }
-
-    private static func tabFrames(nav: CGRect) -> (player: CGRect, library: CGRect) {
-        let library = CGRect(
-            x: nav.maxX - CGFloat(Measured.tabTrailing) - CGFloat(Measured.libraryTabWidth),
-            y: nav.minY,
-            width: CGFloat(Measured.libraryTabWidth),
-            height: nav.height
-        )
-        let player = CGRect(
-            x: library.minX - CGFloat(Measured.tabGap) - CGFloat(Measured.playerTabWidth),
-            y: nav.minY,
-            width: CGFloat(Measured.playerTabWidth),
-            height: nav.height
-        )
-        return (player, library)
+private extension CGRect {
+    /// Whole points, so the LCD pixel grid lands on device pixels.
+    func snapped() -> CGRect {
+        let x = minX.rounded(), y = minY.rounded()
+        return CGRect(x: x, y: y, width: (maxX - x).rounded(), height: (maxY - y).rounded())
     }
 }
 
@@ -259,19 +245,15 @@ enum Theme {
     static let board = Color(red: 0.09, green: 0.08, blue: 0.10)
     static let copper = Color(red: 0.72, green: 0.45, blue: 0.28)
 
-    static func shell(_ finish: ShellFinish) -> Color {
+    /// What the silver photograph is multiplied by to give each anodized color. Silver is left alone.
+    static func anodize(_ finish: ShellFinish) -> Color {
         switch finish {
-        case .violet: return violet
-        case .smoke: return smoke
-        case .glacier: return glacier
-        }
-    }
-
-    static func shellFill(_ finish: ShellFinish) -> Color {
-        switch finish {
-        case .violet: return violet.opacity(0.16)
-        case .smoke: return smoke.opacity(0.22)
-        case .glacier: return glacier.opacity(0.18)
+        case .violet: return Color(red: 0.78, green: 0.66, blue: 1.0)
+        case .smoke: return Color(red: 0.33, green: 0.33, blue: 0.35)
+        case .glacier: return Color(red: 0.62, green: 0.95, blue: 0.86)
+        case .cobalt: return Color(red: 0.36, green: 0.58, blue: 1.0)
+        case .ember: return Color(red: 1.0, green: 0.58, blue: 0.34)
+        case .bone: return Color(red: 1.0, green: 1.0, blue: 1.0)
         }
     }
 
@@ -300,17 +282,11 @@ enum Theme {
     }
 }
 
-/// Circle with three rectangular cutouts. Geometry is the 48×48 brand master `3:30`.
-struct EqualizerMark: Shape {
-    func path(in rect: CGRect) -> Path {
-        let sx = rect.width / 48
-        let sy = rect.height / 48
-        var path = Path()
-        path.addEllipse(in: CGRect(x: 2.625 * sx, y: 2.625 * sy, width: 42.75 * sx, height: 42.75 * sy))
-        path.addRect(CGRect(x: 13.875 * sx, y: 21.75 * sy, width: 4.5 * sx, height: 12 * sy))
-        path.addRect(CGRect(x: 21.75 * sx, y: 14.25 * sy, width: 4.5 * sx, height: 19.5 * sy))
-        path.addRect(CGRect(x: 29.625 * sx, y: 18 * sy, width: 4.5 * sx, height: 15.75 * sy))
-        return path
+extension Font {
+    /// The player's typeface: Source Sans 3, the open successor to the Myriad these players were set in.
+    /// It runs a little small for its point size next to the system face, so it is set slightly larger.
+    static func lcd(_ size: CGFloat, strong: Bool = true) -> Font {
+        .custom(strong ? "SourceSans3-Bold" : "SourceSans3-Semibold", size: size * 1.09)
     }
 }
 
