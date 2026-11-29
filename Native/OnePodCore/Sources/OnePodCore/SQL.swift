@@ -47,14 +47,16 @@ final class SQL {
             var row: [Column] = []
             var index: Int32 = 0
             while index < count {
-                switch sqlite3_column_type(statement, index) {
-                case SQLITE_NULL:
-                    row.append(.null)
-                case SQLITE_INTEGER:
-                    row.append(.integer(sqlite3_column_int64(statement, index)))
-                default:
-                    row.append(.text(Self.text(statement, index)))
-                }
+            switch sqlite3_column_type(statement, index) {
+            case SQLITE_NULL:
+                row.append(.null)
+            case SQLITE_INTEGER:
+                row.append(.integer(sqlite3_column_int64(statement, index)))
+            case SQLITE_BLOB:
+                row.append(.blob(Self.blob(statement, index)))
+            default:
+                row.append(.text(Self.text(statement, index)))
+            }
                 index += 1
             }
             rows.append(row)
@@ -76,6 +78,10 @@ final class SQL {
                 rc = sqlite3_bind_int64(statement, index, value)
             case .text(let value):
                 rc = sqlite3_bind_text(statement, index, value, -1, transient)
+            case .blob(let value):
+                rc = value.withUnsafeBytes { raw in
+                    sqlite3_bind_blob(statement, index, raw.baseAddress, Int32(raw.count), transient)
+                }
             }
             if rc != SQLITE_OK {
                 sqlite3_finalize(statement)
@@ -95,6 +101,12 @@ final class SQL {
         return String(cString: UnsafePointer<CChar>(OpaquePointer(pointer)))
     }
 
+    private static func blob(_ statement: OpaquePointer, _ index: Int32) -> Data {
+        let count = Int(sqlite3_column_bytes(statement, index))
+        guard count > 0, let pointer = sqlite3_column_blob(statement, index) else { return Data() }
+        return Data(bytes: pointer, count: count)
+    }
+
     private var transient: sqlite3_destructor_type {
         unsafeBitCast(-1, to: sqlite3_destructor_type.self)
     }
@@ -104,12 +116,14 @@ enum Bind {
     case null
     case integer(Int64)
     case text(String)
+    case blob(Data)
 }
 
 enum Column {
     case null
     case integer(Int64)
     case text(String)
+    case blob(Data)
 
     var int: Int64 {
         if case .integer(let value) = self { return value }
@@ -124,5 +138,10 @@ enum Column {
     var optionalString: String? {
         if case .text(let value) = self { return value }
         return nil
+    }
+
+    var blob: Data {
+        if case .blob(let value) = self { return value }
+        return Data()
     }
 }

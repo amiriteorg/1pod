@@ -71,6 +71,7 @@ final class AppModel {
             onRouteLost: { [weak self] in Task { @MainActor in self?.remotePause() } }
         )
         publishNowPlaying()
+        refreshLinks()
     }
 
     func send(_ command: NavCommand) {
@@ -108,25 +109,89 @@ final class AppModel {
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("1Pod-import", isDirectory: true)
         var staged: [ImportSource] = []
         var temps: [URL] = []
+        var stagingFailures: [ImportItemResult] = []
         for url in urls {
-            let access = url.startAccessingSecurityScopedResource()
-            defer { if access { url.stopAccessingSecurityScopedResource() } }
-            var isDirectory: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { continue }
-            let files = isDirectory.boolValue ? audioFiles(in: url) : [url]
-            for file in files {
-                let modified = ((try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate?.timeIntervalSince1970 ?? 0) * 1000
-                let relative = isDirectory.boolValue ? libraryRelativePath(root: url, file: file) : file.lastPathComponent
-                guard let copy = try? stageCopy(of: file, into: scratch) else { continue }
-                temps.append(copy)
-                staged.append(ImportSource(relativePath: relative, modifiedAtMillis: Int64(modified), fileURL: copy))
+            let batch = withScopedAccess(
+                start: { url.startAccessingSecurityScopedResource() },
+                stop: { url.stopAccessingSecurityScopedResource() }
+            ) {
+                self.stage(url, scratch: scratch)
+            }
+            if let batch {
+                staged.append(contentsOf: batch.sources)
+                temps.append(contentsOf: batch.temps)
+                stagingFailures.append(contentsOf: batch.failures)
+            } else {
+                stagingFailures.append(.failed(filename: url.lastPathComponent, reason: .unreadable))
+                _ = try? store.markNeedsReconnect(displayPath: url.path)
             }
         }
-        let report = (try? store.import(staged)) ?? ImportReport(results: [])
+        let imported = (try? store.import(staged)) ?? ImportReport(results: [])
         temps.forEach { try? FileManager.default.removeItem(at: $0) }
         owned = (try? store.ownedTracks()) ?? owned
-        notice = importNotice(report)
-        send(.importFinished(added: report.added.count))
+        notice = importSummary(stagingFailures: stagingFailures, imported: imported)
+        send(.importFinished(added: imported.added.count))
+    }
+
+    private func stage(_ url: URL, scratch: URL) -> (sources: [ImportSource], temps: [URL], failures: [ImportItemResult]) {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
+            return ([], [], [.failed(filename: url.lastPathComponent, reason: .unreadable)])
+        }
+        if isDirectory.boolValue, let bookmark = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
+            _ = try? store.linkFolder(displayPath: url.path, bookmark: bookmark)
+        }
+        let files = isDirectory.boolValue ? audioFiles(in: url) : [url]
+        var sources: [ImportSource] = []
+        var copies: [URL] = []
+        var failures: [ImportItemResult] = []
+        for file in files {
+            let modified = ((try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate?.timeIntervalSince1970 ?? 0) * 1000
+            let relative = isDirectory.boolValue ? libraryRelativePath(root: url, file: file) : file.lastPathComponent
+            do {
+                let copy = try stageCopy(of: file, into: scratch)
+                copies.append(copy)
+                sources.append(ImportSource(relativePath: relative, modifiedAtMillis: Int64(modified), fileURL: copy))
+            } catch {
+                failures.append(stagingFailure(filename: file.lastPathComponent, error: error))
+            }
+        }
+        return (sources, copies, failures)
+    }
+
+    private func importSummary(stagingFailures: [ImportItemResult], imported: ImportReport) -> String {
+        var text = importNotice(ImportReport(results: stagingFailures + imported.results))
+        if let reconnect = try? store.reconnectNotice() {
+            text = text == "No audio files selected." ? reconnect : "\(text) · \(reconnect)"
+        }
+        return text
+    }
+
+    private func refreshLinks() {
+        for folder in (try? store.linkedFolders()) ?? [] {
+            var stale = false
+            guard let url = try? URL(resolvingBookmarkData: folder.bookmark, options: [], relativeTo: nil, bookmarkDataIsStale: &stale) else {
+                _ = try? store.applyProbe(id: folder.id, probe: nil)
+                continue
+            }
+            let granted = withScopedAccess(
+                start: { url.startAccessingSecurityScopedResource() },
+                stop: { url.stopAccessingSecurityScopedResource() }
+            ) { () -> Bool in
+                if stale, let bookmark = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
+                    _ = try? store.linkFolder(displayPath: folder.displayPath, bookmark: bookmark)
+                } else {
+                    _ = try? store.applyProbe(id: folder.id, probe: LinkProbe(readable: true, stale: stale))
+                }
+                return true
+            }
+            if granted == nil {
+                _ = try? store.applyProbe(id: folder.id, probe: LinkProbe(readable: false, stale: stale))
+            }
+        }
+        if let reconnect = try? store.reconnectNotice() {
+            notice = reconnect
+        }
     }
 
     func fileURL(_ track: Track) -> URL? {

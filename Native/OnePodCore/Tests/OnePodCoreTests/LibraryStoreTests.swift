@@ -299,6 +299,66 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertEqual(try again.ownedTracks().map(\.relativePath), ["orbit.flac"])
     }
 
+    func testLinkedFolderKeepsItsIDAndAsksToReconnect() throws {
+        let root = try Fixture.makeRoot()
+        let store = try LibraryStore(root: root)
+        XCTAssertThrowsError(try store.linkFolder(displayPath: " ", bookmark: Data("x".utf8))) { error in
+            XCTAssertEqual(error as? LinkError, .empty)
+        }
+        let linked = try store.linkFolder(displayPath: "/Music/Night", bookmark: Data("bookmark-1".utf8))
+        XCTAssertEqual(linked.status, .connected)
+        let again = try store.linkFolder(displayPath: "/Music/Night", bookmark: Data("bookmark-2".utf8))
+        XCTAssertEqual(again.id, linked.id)
+        XCTAssertEqual(again.bookmark, Data("bookmark-2".utf8))
+        XCTAssertEqual(try store.linkedFolders().count, 1)
+        XCTAssertNil(try store.reconnectNotice())
+        let lost = try store.applyProbe(id: linked.id, probe: nil)
+        XCTAssertEqual(lost.folder.status, .needsReconnect)
+        XCTAssertFalse(lost.refreshBookmark)
+        XCTAssertEqual(try store.reconnectNotice(), "Reconnect Night")
+        XCTAssertEqual(try store.markNeedsReconnect(displayPath: "/Music/Night")?.id, linked.id)
+        let stale = try store.applyProbe(id: linked.id, probe: LinkProbe(readable: true, stale: true))
+        XCTAssertEqual(stale.folder.status, .connected)
+        XCTAssertTrue(stale.refreshBookmark)
+        let restored = try store.linkFolder(displayPath: "/Music/Night", bookmark: Data("bookmark-3".utf8))
+        XCTAssertEqual(restored.id, linked.id)
+        XCTAssertEqual(restored.status, .connected)
+        store.close()
+        let reopened = try LibraryStore(root: root)
+        let folders = try reopened.linkedFolders()
+        XCTAssertEqual(folders.map(\.id), [linked.id])
+        XCTAssertEqual(folders.map(\.bookmark), [Data("bookmark-3".utf8)])
+        XCTAssertEqual(folders.map(\.status), [.connected])
+    }
+
+    func testScopedAccessStopsOnlyAfterAGrant() throws {
+        var calls: [String] = []
+        let value = withScopedAccess(start: { calls.append("start"); return true }, stop: { calls.append("stop") }) {
+            calls.append("body")
+            return 1
+        }
+        XCTAssertEqual(value, 1)
+        XCTAssertEqual(calls, ["start", "body", "stop"])
+        calls.removeAll()
+        let denied: Int? = withScopedAccess(start: { calls.append("start"); return false }, stop: { calls.append("stop") }) { 1 }
+        XCTAssertNil(denied)
+        XCTAssertEqual(calls, ["start"])
+        calls.removeAll()
+        XCTAssertThrowsError(try withScopedAccess(start: { calls.append("start"); return true }, stop: { calls.append("stop") }) { () -> Int in
+            throw ImportFailureReason.unreadable
+        })
+        XCTAssertEqual(calls, ["start", "stop"])
+        let failure = stagingFailure(filename: "orbit.flac", error: POSIXError(.ENOSPC))
+        let report = ImportReport(results: [.added(TrackID(rawValue: "kept")!), failure])
+        XCTAssertEqual(report.added.map(\.rawValue), ["kept"])
+        XCTAssertEqual(report.failures.map(\.filename), ["orbit.flac"])
+        XCTAssertEqual(report.failures.map(\.reason), [.noSpace])
+        XCTAssertTrue(importNotice(report).contains("storage full for orbit.flac"))
+        let full = NSError(domain: NSPOSIXErrorDomain, code: Int(POSIXError.ENOSPC.rawValue))
+        XCTAssertEqual(importFailure(for: full), .noSpace)
+        XCTAssertEqual(importFailure(for: POSIXError(.EIO)), .unreadable)
+    }
+
     private static func mint() -> TrackID {
         TrackID(rawValue: "id-\(UUID().uuidString.lowercased())")!
     }
