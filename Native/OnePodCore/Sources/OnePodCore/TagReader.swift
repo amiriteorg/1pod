@@ -1,0 +1,248 @@
+import Foundation
+
+public struct AudioTags: Equatable, Sendable {
+    public var title: String?
+    public var artist: String?
+    public var album: String?
+    public var albumArtist: String?
+    public var disc: Int?
+    public var trackNumber: Int?
+
+    public init(
+        title: String? = nil,
+        artist: String? = nil,
+        album: String? = nil,
+        albumArtist: String? = nil,
+        disc: Int? = nil,
+        trackNumber: Int? = nil
+    ) {
+        self.title = title
+        self.artist = artist
+        self.album = album
+        self.albumArtist = albumArtist
+        self.disc = disc
+        self.trackNumber = trackNumber
+    }
+}
+
+public func sniffFormat(header: Data, filename: String) -> AudioFormat? {
+    if header.count >= 4 {
+        if header.starts(with: Data("fLaC".utf8)) { return .flac }
+        if header.starts(with: Data("ID3".utf8)) { return .mp3 }
+        if header.starts(with: Data("OggS".utf8)) { return .ogg }
+        if header.starts(with: Data("RIFF".utf8)), header.count >= 12, header[8..<12].elementsEqual(Data("WAVE".utf8)) {
+            return .wav
+        }
+        if header.starts(with: Data("FORM".utf8)), header.count >= 12 {
+            let kind = header[8..<12]
+            if kind.elementsEqual(Data("AIFF".utf8)) || kind.elementsEqual(Data("AIFC".utf8)) { return .aiff }
+        }
+        if header.count >= 8, header[4..<8].elementsEqual(Data("ftyp".utf8)) { return .m4a }
+        if header.count >= 2, header[0] == 0xFF, (header[1] & 0xE0) == 0xE0 { return .mp3 }
+    }
+    return AudioFormat.from(extension: (filename as NSString).pathExtension)
+}
+
+public func readTags(prefix: Data) -> AudioTags {
+    let bounded = prefix.prefix(4 * 1024 * 1024)
+    let bytes = [UInt8](bounded)
+    if bytes.count >= 8, ascii(bytes, 4, 8) == "ftyp" { return AudioTags() }
+    if bytes.count >= 4, ascii(bytes, 0, 4) == "fLaC" { return readFLAC(bytes) }
+    if bytes.count >= 10, ascii(bytes, 0, 3) == "ID3", bytes[3] == 3 || bytes[3] == 4, (bytes[5] & 0xC0) == 0 {
+        return readID3(bytes)
+    }
+    return AudioTags()
+}
+
+public struct DescribedTrack: Equatable, Sendable {
+    public var title: String
+    public var artist: String
+    public var album: String
+    public var albumArtist: String
+    public var disc: Int
+    public var trackNumber: Int
+    public var folder: String
+}
+
+public func describeTrack(relativePath: String, tags: AudioTags) -> DescribedTrack {
+    let filename = (relativePath as NSString).lastPathComponent
+    let stem = (filename as NSString).deletingPathExtension
+    let folder: String
+    if relativePath.contains("/") {
+        folder = (relativePath as NSString).deletingLastPathComponent
+    } else {
+        folder = "Loose files"
+    }
+    let album: String
+    if let tagged = tags.album, !tagged.isEmpty {
+        album = tagged
+    } else if folder == "Loose files" {
+        album = "Loose files"
+    } else {
+        album = (folder as NSString).lastPathComponent
+    }
+    return DescribedTrack(
+        title: nonEmpty(tags.title) ?? stem,
+        artist: nonEmpty(tags.artist) ?? "Unknown artist",
+        album: album,
+        albumArtist: nonEmpty(tags.albumArtist) ?? "",
+        disc: tags.disc ?? 1,
+        trackNumber: tags.trackNumber ?? 0,
+        folder: folder
+    )
+}
+
+public func groupAlbums(_ tracks: [Track]) -> [Album] {
+    var buckets: [AlbumKey: [Track]] = [:]
+    var order: [AlbumKey] = []
+    for track in tracks {
+        let key = AlbumKey(artist: track.groupingArtist, title: track.album)
+        if buckets[key] == nil {
+            order.append(key)
+            buckets[key] = []
+        }
+        buckets[key, default: []].append(track)
+    }
+    let albums = order.map { key -> Album in
+        let songs = (buckets[key] ?? []).sorted { lhs, rhs in
+            if lhs.disc != rhs.disc { return lhs.disc < rhs.disc }
+            if lhs.trackNumber != rhs.trackNumber { return lhs.trackNumber < rhs.trackNumber }
+            return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+        }
+        return Album(key: key, title: key.title, artist: key.artist, tracks: songs)
+    }
+    return albums.sorted { lhs, rhs in
+        if lhs.artist != rhs.artist {
+            return lhs.artist.localizedStandardCompare(rhs.artist) == .orderedAscending
+        }
+        return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+    }
+}
+
+private func nonEmpty(_ value: String?) -> String? {
+    guard let value else { return nil }
+    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty ? nil : trimmed
+}
+
+private func ascii(_ bytes: [UInt8], _ start: Int, _ end: Int) -> String {
+    guard start >= 0, end <= bytes.count, start < end else { return "" }
+    return String(bytes: bytes[start..<end], encoding: .ascii) ?? ""
+}
+
+private func leadingInt(_ value: String) -> Int? {
+    let digits = value.prefix { $0.isNumber }
+    return Int(digits)
+}
+
+private func readID3(_ bytes: [UInt8]) -> AudioTags {
+    var tags = AudioTags()
+    let version = bytes[3]
+    let tagEnd = min(bytes.count, 10 + synchsafe(bytes, 6))
+    let names: [String: WritableKeyPath<AudioTags, String?>] = [
+        "TIT2": \.title,
+        "TPE1": \.artist,
+        "TALB": \.album,
+        "TPE2": \.albumArtist,
+    ]
+    var position = 10
+    while position + 10 <= tagEnd {
+        let id = ascii(bytes, position, position + 4)
+        let length = version == 4 ? synchsafe(bytes, position + 4) : uint32(bytes, position + 4)
+        let start = position + 10
+        let end = start + length
+        if id.count != 4 || !id.allSatisfy({ $0.isLetter || $0.isNumber }) || length < 1 || end > tagEnd {
+            break
+        }
+        if let key = names[id] {
+            tags[keyPath: key] = decodeID3Text(bytes, start, end)
+        } else if id == "TRCK" {
+            tags.trackNumber = leadingInt(decodeID3Text(bytes, start, end))
+        } else if id == "TPOS" {
+            tags.disc = leadingInt(decodeID3Text(bytes, start, end))
+        }
+        position = end
+    }
+    return tags
+}
+
+private func decodeID3Text(_ bytes: [UInt8], _ start: Int, _ end: Int) -> String {
+    guard start < end else { return "" }
+    let encoding = bytes[start]
+    let payload = Data(bytes[(start + 1)..<end])
+    let text: String
+    switch encoding {
+    case 0:
+        text = String(data: payload, encoding: .isoLatin1) ?? ""
+    case 1:
+        text = String(data: payload, encoding: .utf16) ?? ""
+    case 2:
+        text = String(data: payload, encoding: .utf16BigEndian) ?? ""
+    case 3:
+        text = String(data: payload, encoding: .utf8) ?? ""
+    default:
+        text = ""
+    }
+    return text.replacingOccurrences(of: "\0", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+private func readFLAC(_ bytes: [UInt8]) -> AudioTags {
+    var tags = AudioTags()
+    var position = 4
+    while position + 4 <= bytes.count {
+        let header = bytes[position]
+        let type = header & 0x7F
+        let size = (Int(bytes[position + 1]) << 16) | (Int(bytes[position + 2]) << 8) | Int(bytes[position + 3])
+        let start = position + 4
+        let end = start + size
+        if end > bytes.count { break }
+        if type == 4, size >= 8 {
+            let vendorLength = int32LE(bytes, start)
+            var cursor = start + 4 + vendorLength
+            if cursor + 4 <= end {
+                let count = int32LE(bytes, cursor)
+                cursor += 4
+                var index = 0
+                while index < count, cursor + 4 <= end {
+                    let length = int32LE(bytes, cursor)
+                    cursor += 4
+                    if cursor + length > end { break }
+                    let row = String(bytes: bytes[cursor..<(cursor + length)], encoding: .utf8) ?? ""
+                    cursor += length
+                    if let eq = row.firstIndex(of: "=") {
+                        let key = row[..<eq].lowercased()
+                        let value = String(row[row.index(after: eq)...])
+                        switch key {
+                        case "title": tags.title = value
+                        case "artist": tags.artist = value
+                        case "album": tags.album = value
+                        case "albumartist": tags.albumArtist = value
+                        case "discnumber": tags.disc = leadingInt(value)
+                        case "tracknumber": tags.trackNumber = leadingInt(value)
+                        default: break
+                        }
+                    }
+                    index += 1
+                }
+            }
+        }
+        position = end
+        if header & 0x80 != 0 { break }
+    }
+    return tags
+}
+
+private func synchsafe(_ bytes: [UInt8], _ index: Int) -> Int {
+    guard index + 4 <= bytes.count else { return 0 }
+    return bytes[index..<index + 4].reduce(0) { ($0 << 7) | Int($1 & 0x7F) }
+}
+
+private func uint32(_ bytes: [UInt8], _ index: Int) -> Int {
+    guard index + 4 <= bytes.count else { return 0 }
+    return (Int(bytes[index]) << 24) | (Int(bytes[index + 1]) << 16) | (Int(bytes[index + 2]) << 8) | Int(bytes[index + 3])
+}
+
+private func int32LE(_ bytes: [UInt8], _ index: Int) -> Int {
+    guard index + 4 <= bytes.count else { return 0 }
+    return Int(bytes[index]) | (Int(bytes[index + 1]) << 8) | (Int(bytes[index + 2]) << 16) | (Int(bytes[index + 3]) << 24)
+}
