@@ -1,0 +1,39 @@
+# 1Pod privacy policy
+
+Last updated 30 November 2026.
+
+1Pod does not collect any data. There is no account, no advertising, no analytics and no tracking. We do not run a server that the app talks to, so there is nothing of yours for us to hold.
+
+## What stays on your iPhone
+
+- The audio files you import, and the index 1Pod builds from them.
+- Your settings, play counts, ratings and the place you stopped in a track.
+- Photos you take with the Camera under Extras. They are saved inside 1Pod, not to your photo library.
+- The podcasts you follow and the episodes you download.
+- If you connect a Nextcloud server: its address, your user name and an app password, kept in the iPhone's keychain. The app password comes from your server's own sign-in page. 1Pod never sees your real password, and you can revoke the app password on your server at any time.
+
+Deleting the app deletes all of it.
+
+## When 1Pod uses the network
+
+Only when you use one of these features. The request goes straight from your iPhone to the service. It does not pass through us.
+
+| Feature | What is sent | Where it goes |
+| --- | --- | --- |
+| Podcast search | The words you search for | Apple's iTunes Search service |
+| Opening a podcast, downloading an episode | A request for the feed, the cover and the audio file | The podcast's own host |
+| Online lookup, which is off until you turn it on in Settings | The artist and album names of music that has no cover, or the artist you ask about | MusicBrainz and the Cover Art Archive |
+| Nextcloud, if you connect one | Requests for your folders and files, with your app password | Your own Nextcloud server, over HTTPS only |
+
+Like any service you connect to, these can see your IP address, and they have their own privacy policies. 1Pod sends them no identifier, and nothing about you or your device beyond what the request needs.
+
+Playing your own files uses no network at all.
+
+## Permissions
+
+- **Camera**, only if you open Camera under Extras. Nothing from it leaves your iPhone.
+- **Files**, for the audio files or folder you pick to import.
+
+## Contact
+
+Questions about this policy: privacy@1pod.app
