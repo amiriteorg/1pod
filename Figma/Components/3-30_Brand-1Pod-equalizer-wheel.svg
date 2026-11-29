@@ -1,0 +1,15 @@
+<svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+<rect width="48" height="48" fill="#F5F5F5"/>
+<g id="Brand / 1Pod equalizer wheel" clip-path="url(#clip0_2_2)">
+<g id="Equalizer wheel">
+<g id="Group">
+<path id="Vector" d="M24 2.625C18.331 2.625 12.8942 4.877 8.88559 8.88559C4.877 12.8942 2.625 18.331 2.625 24C2.625 29.669 4.877 35.1058 8.88559 39.1144C12.8942 43.123 18.331 45.375 24 45.375C29.669 45.375 35.1058 43.123 39.1144 39.1144C43.123 35.1058 45.375 29.669 45.375 24C45.375 18.331 43.123 12.8942 39.1144 8.88559C35.1058 4.877 29.669 2.625 24 2.625ZM13.875 21.75H18.375V33.75H13.875V21.75ZM21.75 14.25H26.25V33.75H21.75V14.25ZM29.625 18H34.125V33.75H29.625V18Z" fill-rule="evenodd" clip-rule="evenodd" fill="#25232A"/>
+</g>
+</g>
+</g>
+<defs>
+<clipPath id="clip0_2_2">
+<rect width="48" height="48" fill="white"/>
+</clipPath>
+</defs>
+</svg>

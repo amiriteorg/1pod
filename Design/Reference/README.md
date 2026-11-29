@@ -1,0 +1,1 @@
+This is the user-supplied photograph used to guide the transparent violet housing, dark wheel, exposed center switch and pale LCD. It is included as design context. Third-party rights in the reference photograph are separate from the software license.
