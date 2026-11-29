@@ -11,7 +11,7 @@ final class AppModel {
     private let haptics = UIKitHaptics()
     private let system = SystemAudio()
     private let audioDirectory: URL
-    private var resumeAfterInterruption = false
+    private var session = PlaybackSession()
 
     var navigation: NavigationState
     var owned: [Track]
@@ -57,19 +57,9 @@ final class AppModel {
         engine.onEnded = { [weak self] in
             Task { @MainActor in self?.trackEnded() }
         }
-        system.install(
-            onPlay: { [weak self] in Task { @MainActor in self?.remotePlay() } },
-            onPause: { [weak self] in Task { @MainActor in self?.remotePause() } },
-            onToggle: { [weak self] in Task { @MainActor in self?.send(.playPause) } },
-            onNext: { [weak self] in Task { @MainActor in self?.apply(.skip(1)) } },
-            onPrevious: { [weak self] in Task { @MainActor in self?.apply(.skip(-1)) } },
-            onSeek: { [weak self] time in Task { @MainActor in self?.seekAbsolute(time) } },
-            onInterruptBegan: { [weak self] in Task { @MainActor in self?.interruptBegan() } },
-            onInterruptEnded: { [weak self] shouldResume in
-                Task { @MainActor in self?.interruptEnded(shouldResume: shouldResume) }
-            },
-            onRouteLost: { [weak self] in Task { @MainActor in self?.remotePause() } }
-        )
+        system.install { [weak self] command in
+            Task { @MainActor in self?.handleSession(command) }
+        }
         publishNowPlaying()
         refreshLinks()
     }
@@ -222,21 +212,48 @@ final class AppModel {
             playback.seek(by: by)
         }
         persistPlayback()
+        syncSession()
+    }
+
+    private func handleSession(_ command: SessionCommand) {
+        switch session.handle(command) {
+        case .play:
+            remotePlay()
+        case .pause:
+            remotePause()
+        case .toggle:
+            send(.playPause)
+            syncSession()
+        case .next:
+            apply(.skip(1))
+        case .previous:
+            apply(.skip(-1))
+        case .seek(let time):
+            seekAbsolute(time)
+        case .none:
+            syncSession()
+            publishNowPlaying()
+        }
     }
 
     private func remotePlay() {
-        if playback.engine.isPlaying { return }
+        if playback.engine.isPlaying {
+            syncSession()
+            return
+        }
         if let track = playback.track ?? currentTrack, let url = fileURL(track) {
             try? playback.play(track, url: url, collection: track.collection)
             navigation.selectedTrackID = track.id
         }
         persistPlayback()
+        syncSession()
         publishNowPlaying()
     }
 
     private func remotePause() {
         playback.pause()
         persistPlayback()
+        syncSession()
         publishNowPlaying()
     }
 
@@ -246,23 +263,16 @@ final class AppModel {
         publishNowPlaying()
     }
 
-    private func interruptBegan() {
-        resumeAfterInterruption = playback.engine.isPlaying
-        playback.pause()
-        persistPlayback()
-        publishNowPlaying()
-    }
-
-    private func interruptEnded(shouldResume: Bool) {
-        if shouldResume, resumeAfterInterruption { remotePlay() }
-        resumeAfterInterruption = false
-    }
-
     private func trackEnded() {
         try? playback.advanceAfterEnd(tracks: tracks, url: { self.fileURL($0) })
         navigation.selectedTrackID = playback.track?.id ?? navigation.selectedTrackID
         persistPlayback()
+        syncSession()
         publishNowPlaying()
+    }
+
+    private func syncSession() {
+        session.notePlayback(isPlaying: playback.engine.isPlaying)
     }
 
     private func persistPlayback() {

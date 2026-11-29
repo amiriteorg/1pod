@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Rebuild the library fixtures. The bytes in this folder are the test input."""
 import struct, zlib
 from pathlib import Path
 

@@ -23,6 +23,7 @@ public final class PlaybackController {
 
     public func play(_ track: Track, url: URL, collection: CollectionKind) throws {
         guard track.available else { return }
+        guard url.isFileURL else { throw PlaybackRefusal.notLocal }
         if self.track?.id != track.id || engine.loadedURL != url {
             try engine.load(url)
         }
@@ -119,5 +120,124 @@ public final class PlaybackController {
             position: position,
             wasPlaying: wasPlaying
         )
+    }
+}
+
+public enum PlaybackRefusal: Error, Equatable {
+    case notLocal
+}
+
+public enum OutputRoute: String, Equatable, Sendable {
+    case speaker
+    case receiver
+    case wired
+    case bluetooth
+    case other
+}
+
+public func outputRoute(portType: String) -> OutputRoute {
+    switch portType {
+    case "Speaker":
+        return .speaker
+    case "Receiver":
+        return .receiver
+    case "Headphones", "LineOut", "USBAudio", "HDMI", "CarAudio":
+        return .wired
+    case "BluetoothA2DPOutput", "BluetoothHFP", "BluetoothLE":
+        return .bluetooth
+    default:
+        return .other
+    }
+}
+
+public enum RouteChangeReason: Equatable, Sendable {
+    case oldDeviceUnavailable
+    case other
+}
+
+public func routeCommand(reason: RouteChangeReason, previousPort: String?, currentPort: String?) -> SessionCommand {
+    if reason == .oldDeviceUnavailable {
+        let previous = previousPort.map(outputRoute(portType:)) ?? .other
+        return .routeDeviceRemoved(previous)
+    }
+    let current = currentPort.map(outputRoute(portType:)) ?? .other
+    return .routeChanged(current)
+}
+
+public enum SessionCommand: Equatable, Sendable {
+    case remotePlay
+    case remotePause
+    case remoteToggle
+    case remoteNext
+    case remotePrevious
+    case remoteSeek(TimeInterval)
+    case interruptionBegan
+    case interruptionEnded(shouldResume: Bool)
+    case routeChanged(OutputRoute)
+    case routeDeviceRemoved(OutputRoute)
+}
+
+public enum SessionAction: Equatable, Sendable {
+    case play
+    case pause
+    case toggle
+    case next
+    case previous
+    case seek(TimeInterval)
+    case none
+}
+
+public struct PlaybackSession: Equatable, Sendable {
+    public var route: OutputRoute
+    public private(set) var playing: Bool
+    public private(set) var resumeAfterInterruption: Bool
+
+    public init(route: OutputRoute = .speaker, playing: Bool = false) {
+        self.route = route
+        self.playing = playing
+        self.resumeAfterInterruption = false
+    }
+
+    public mutating func notePlayback(isPlaying: Bool) {
+        playing = isPlaying
+    }
+
+    public mutating func handle(_ command: SessionCommand) -> SessionAction {
+        switch command {
+        case .remotePlay:
+            playing = true
+            return .play
+        case .remotePause:
+            playing = false
+            return .pause
+        case .remoteToggle:
+            playing.toggle()
+            return .toggle
+        case .remoteNext:
+            return .next
+        case .remotePrevious:
+            return .previous
+        case .remoteSeek(let time):
+            return .seek(time)
+        case .interruptionBegan:
+            resumeAfterInterruption = playing
+            playing = false
+            return .pause
+        case .interruptionEnded(let shouldResume):
+            let resume = shouldResume && resumeAfterInterruption
+            resumeAfterInterruption = false
+            if resume {
+                playing = true
+                return .play
+            }
+            return .none
+        case .routeChanged(let route):
+            self.route = route
+            return .none
+        case .routeDeviceRemoved:
+            route = .speaker
+            playing = false
+            return .pause
+        }
     }
 }
