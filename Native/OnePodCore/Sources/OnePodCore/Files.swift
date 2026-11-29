@@ -92,10 +92,7 @@ public func audioFiles(in directory: URL) -> [URL] {
     var files: [URL] = []
     for case let url as URL in enumerator {
         let values = try? url.resourceValues(forKeys: keys)
-        if values?.isSymbolicLink == true {
-            enumerator.skipDescendants()
-            continue
-        }
+        if values?.isSymbolicLink == true { continue }
         if values?.isRegularFile == true, AudioFormat.from(extension: url.pathExtension) != nil {
             files.append(url)
         }

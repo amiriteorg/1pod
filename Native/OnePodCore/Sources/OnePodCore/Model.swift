@@ -29,12 +29,87 @@ public enum ShellFinish: String, Codable, Sendable, CaseIterable {
     case violet
     case smoke
     case glacier
+    case cobalt
+    case ember
+    case bone
 
     public var title: String {
         switch self {
         case .violet: return "Atomic violet"
         case .smoke: return "Clear smoke"
         case .glacier: return "Glacier"
+        case .cobalt: return "Cobalt"
+        case .ember: return "Ember"
+        case .bone: return "Bone"
+        }
+    }
+}
+
+/// What the housing is made of: clear dyed plastic that shows the parts inside,
+/// or an anodized aluminum face on a polished steel back.
+public enum ShellMaterial: String, Codable, Sendable, CaseIterable {
+    case clear
+    case metal
+
+    public var title: String {
+        switch self {
+        case .clear: return "Transparent"
+        case .metal: return "Metal"
+        }
+    }
+}
+
+extension ShellFinish {
+    /// The same six finishes read as dyes in plastic and as anodized colors in metal.
+    public func title(in material: ShellMaterial) -> String {
+        guard material == .metal else { return title }
+        switch self {
+        case .violet: return "Violet"
+        case .smoke: return "Black"
+        case .glacier: return "Green"
+        case .cobalt: return "Blue"
+        case .ember: return "Orange"
+        case .bone: return "Silver"
+        }
+    }
+}
+
+/// Dimming of the case and the screen for dark rooms.
+public enum DimMode: String, Codable, Sendable, CaseIterable {
+    case off
+    case on
+    /// Follows the phone: dim when its own screen brightness is turned low.
+    case auto
+
+    public var title: String {
+        switch self {
+        case .off: return "Off"
+        case .on: return "On"
+        case .auto: return "Auto"
+        }
+    }
+}
+
+/// How hard the wheel's detents and presses land.
+public enum HapticStrength: String, Codable, Sendable, CaseIterable {
+    case light
+    case medium
+    case strong
+
+    public var title: String {
+        switch self {
+        case .light: return "Light"
+        case .medium: return "Medium"
+        case .strong: return "Strong"
+        }
+    }
+
+    /// What every haptic's intensity is multiplied by.
+    public var scale: Double {
+        switch self {
+        case .light: return 0.5
+        case .medium: return 0.78
+        case .strong: return 1.0
         }
     }
 }
@@ -73,23 +148,41 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
     public var lcd: LCDAccent
     public var haptics: Bool
     public var clicks: Bool
+    public var material: ShellMaterial
+    /// Off until the listener turns it on. When on, album and artist names are sent to an
+    /// open music database to find missing covers and artist details.
+    public var lookup: Bool
+    public var dim: DimMode
+    public var hapticStrength: HapticStrength
+    /// Sits the player at the bottom of the screen instead of the middle, to bring the wheel under the thumb.
+    public var lowered: Bool
 
     public init(
         shell: ShellFinish = .violet,
         wheel: WheelTint = .original,
         lcd: LCDAccent = .blue,
         haptics: Bool = true,
-        clicks: Bool = false
+        clicks: Bool = false,
+        material: ShellMaterial = .clear,
+        lookup: Bool = false,
+        dim: DimMode = .off,
+        lowered: Bool = false,
+        hapticStrength: HapticStrength = .medium
     ) {
         self.shell = shell
         self.wheel = wheel
         self.lcd = lcd
         self.haptics = haptics
         self.clicks = clicks
+        self.material = material
+        self.lookup = lookup
+        self.dim = dim
+        self.lowered = lowered
+        self.hapticStrength = hapticStrength
     }
 
     private enum CodingKeys: String, CodingKey {
-        case shell, wheel, lcd, haptics, clicks
+        case shell, wheel, lcd, haptics, clicks, material, lookup, dim, lowered, hapticStrength
     }
 
     public init(from decoder: Decoder) throws {
@@ -99,6 +192,11 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         lcd = try box.decodeIfPresent(LCDAccent.self, forKey: .lcd) ?? .blue
         haptics = try box.decodeIfPresent(Bool.self, forKey: .haptics) ?? true
         clicks = try box.decodeIfPresent(Bool.self, forKey: .clicks) ?? false
+        material = try box.decodeIfPresent(ShellMaterial.self, forKey: .material) ?? .clear
+        lookup = try box.decodeIfPresent(Bool.self, forKey: .lookup) ?? false
+        dim = try box.decodeIfPresent(DimMode.self, forKey: .dim) ?? .off
+        lowered = try box.decodeIfPresent(Bool.self, forKey: .lowered) ?? false
+        hapticStrength = try box.decodeIfPresent(HapticStrength.self, forKey: .hapticStrength) ?? .medium
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -108,6 +206,11 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         try box.encode(lcd, forKey: .lcd)
         try box.encode(haptics, forKey: .haptics)
         try box.encode(clicks, forKey: .clicks)
+        try box.encode(material, forKey: .material)
+        try box.encode(lookup, forKey: .lookup)
+        try box.encode(dim, forKey: .dim)
+        try box.encode(lowered, forKey: .lowered)
+        try box.encode(hapticStrength, forKey: .hapticStrength)
     }
 }
 

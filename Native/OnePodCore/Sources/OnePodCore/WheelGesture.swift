@@ -297,3 +297,53 @@ private func distanceSquared(_ target: WheelTarget, x: Double, y: Double) -> Dou
     let dy = y - (target.y + target.height / 2)
     return dx * dx + dy * dy
 }
+
+/// Turns raw gravity readings into the small tilt that moves the light across the player.
+///
+/// However the phone is being held counts as level: the filter follows that resting pose
+/// slowly and reports only how far the phone has moved off it. A held angle therefore
+/// settles back to zero instead of leaving the player skewed, hand tremor is smoothed out,
+/// and a sharp turn cannot push the result past one in either direction.
+public struct TiltFilter: Equatable, Sendable {
+    public private(set) var x = 0.0
+    public private(set) var y = 0.0
+    private var restX = 0.0
+    private var restY = 0.0
+    private var primed = false
+
+    /// Share of the gap to the resting pose closed per sample. About three seconds at 60 a second.
+    static let settle = 0.006
+    /// Tilt per g off the resting pose. Full deflection takes roughly 25 degrees.
+    static let gain = 2.4
+    /// Share of the gap to the target closed per sample. About a sixth of a second at 60 a second.
+    static let follow = 0.10
+    /// Movement off the resting pose smaller than this, in g, is hand tremor and is ignored. About one degree.
+    static let tremor = 0.02
+
+    public init() {}
+
+    /// What is left of a movement once the tremor band is taken off it.
+    private static func past(_ movement: Double) -> Double {
+        movement > 0 ? max(0, movement - tremor) : min(0, movement + tremor)
+    }
+
+    @discardableResult
+    public mutating func feed(gravityX: Double, gravityY: Double) -> (x: Double, y: Double) {
+        // A reading that is not a number is dropped. Taken in, it would poison the resting
+        // pose and the tilt would never move again.
+        guard gravityX.isFinite, gravityY.isFinite, abs(gravityX) < 16, abs(gravityY) < 16 else { return (x, y) }
+        guard primed else {
+            primed = true
+            restX = gravityX
+            restY = gravityY
+            return (0, 0)
+        }
+        restX += (gravityX - restX) * Self.settle
+        restY += (gravityY - restY) * Self.settle
+        let targetX = min(1, max(-1, Self.past(gravityX - restX) * Self.gain))
+        let targetY = min(1, max(-1, Self.past(gravityY - restY) * Self.gain))
+        x += (targetX - x) * Self.follow
+        y += (targetY - y) * Self.follow
+        return (x, y)
+    }
+}
