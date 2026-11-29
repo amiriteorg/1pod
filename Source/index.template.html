@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="light"><meta name="theme-color" content="#eae8e3"><title>1Pod · Local music player</title><style>/*__CSS__*/</style></head>
+<body data-mobile="player">
+<header class="bar"><div class="word"><img class="brandIcon" src="__ICON__" alt="">1Pod</div><div class="bar-right">Local music player <i></i> <span>Open source</span></div><nav class="mobile-tabs" aria-label="Views"><button id="playerTab" aria-pressed="true">Player</button><button id="libraryTab" aria-pressed="false">Library</button></nav></header>
+<main>
+<section class="desk" aria-label="Collection">
+<div class="desk-top"><span class="eyebrow">MUSIC LIBRARY</span><button id="changeLibrary" class="text-control">My collection</button></div>
+<h1 id="collectionTitle">Demo collection</h1>
+<div class="summary" id="summary"></div>
+<div class="covers" id="covers"></div>
+<div class="table-head"><span>TRACKS</span><span>FORMAT</span></div>
+<div id="deskTracks"></div>
+<div class="import-bar"><button id="addFiles" class="primary">＋ Add audio files</button><button id="addFolder" class="secondary">Add folder</button></div>
+<p class="source-help">Browse On My iPhone, iCloud Drive, or Nextcloud in Files. Pick an album folder to keep a local listening copy.</p>
+<div id="notice" role="status" aria-live="polite"></div>
+</section>
+<section class="stage" aria-label="1Pod portable player">
+<div class="device" id="device" data-theme="violet">
+<div class="texture upper-shell" aria-hidden="true"></div><div class="texture" aria-hidden="true"></div>
+<div class="lcd" id="lcd" aria-label="Player display"><div id="screenHead"></div><div id="screenBody"></div></div>
+<div class="wheel" id="wheel" role="group" aria-label="Click wheel">
+<button id="menu" class="wheel-key menu" aria-label="Menu or back">MENU</button>
+<button id="prev" class="wheel-key prev" aria-label="Previous track or item"><svg viewBox="0 0 24 14"><path d="M1 1h2v12H1zm3 6 9-6v12zm10 0 9-6v12z"/></svg></button>
+<button id="next" class="wheel-key next" aria-label="Next track or item"><svg viewBox="0 0 24 14"><path d="M1 1l9 6-9 6zm10 0 9 6-9 6zm10 0h2v12h-2z"/></svg></button>
+<button id="play" class="wheel-key play" aria-label="Play or pause"><svg viewBox="0 0 24 14"><path d="M1 1l9 6-9 6zm13 0h3v12h-3zm6 0h3v12h-3z"/></svg></button>
+<button id="select" class="wheel-key center" aria-label="Select or switch seek mode"></button>
+</div></div>
+<div class="stage-foot"><i id="themeDot"></i><span id="caseLabel">Atomic violet</span><button id="finish" class="text-control">Change shell</button></div>
+</section></main>
+<footer><span>1Pod <b>/</b> PERSONAL AUDIO</span><button id="controls" class="text-control">Controls &amp; storage</button></footer>
+<input hidden type="file" id="files" multiple accept=".mp3,.flac,.mp4a,.m4a,.aac,.wav,.aif,.aiff,.ogg,.opus,.alac,audio/*"><input hidden type="file" id="folders" webkitdirectory multiple>
+<dialog id="help"><h2>Player controls</h2><p>Trace a circle around the black ring to move through a list. Press the clear center to select. On Now Playing, the center toggles seeking and turning the wheel moves through the track.</p><p>MENU goes back. The lower key plays or pauses. Previous and Next change tracks on Now Playing and move the highlight in a menu. Tap a screen row to open it directly.</p><p>On a keyboard use the arrow keys, Enter, Escape, and Space. Use the Collection view for larger direct controls.</p><h3>Your files</h3><p>Choose files or a folder to build your personal collection. Files stay in this browser. Browser storage availability varies, and clearing site data removes stored copies. Keep your originals. The demo collection contains three original listening samples.</p><button id="closeHelp" class="primary">Done</button></dialog>
+<audio id="audio" preload="metadata"></audio><script>const ASSETS=__ASSETS__;</script><script>/*__TAGS__*/</script><script>/*__JS__*/</script></body></html>
