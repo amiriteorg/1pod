@@ -37,6 +37,268 @@ final class WheelAndTagTests: XCTestCase {
         XCTAssertGreaterThan(gesture.distance, WheelGesture.dragThreshold)
     }
 
+    func testSessionRevolutionAndWrapThenLiftAddsNoControl() {
+        var session = WheelSession()
+        var angle = -Double.pi
+        _ = session.send(.down(WheelPoint(angle: angle, unitRadius: 0.4)), diameter: 320)
+        var total = 0
+        for _ in 0..<WheelGesture.stops {
+            angle += WheelGesture.step
+            if angle > .pi { angle -= 2 * .pi }
+            total += session.send(.move(WheelPoint(angle: angle, unitRadius: 0.4)), diameter: 320).steps
+        }
+        XCTAssertEqual(total, 24)
+        let lift = session.send(.up(WheelPoint(angle: angle, unitRadius: 0.4)), diameter: 320)
+        XCTAssertEqual(lift.steps, 0)
+        XCTAssertNil(lift.action)
+        XCTAssertFalse(lift.centerDown)
+
+        var wrapped = WheelSession()
+        _ = wrapped.send(.down(WheelPoint(angle: 3.1, unitRadius: 0.4)), diameter: 320)
+        XCTAssertEqual(wrapped.send(.move(WheelPoint(angle: -3.1, unitRadius: 0.4)), diameter: 320).steps, 0)
+        let across = wrapped.send(.move(WheelPoint(angle: -3.1 + WheelGesture.step, unitRadius: 0.4)), diameter: 320)
+        XCTAssertEqual(across.steps, 1)
+        XCTAssertNil(wrapped.send(.up(WheelPoint(angle: -3.1 + WheelGesture.step, unitRadius: 0.4)), diameter: 320).action)
+    }
+
+    func testReversalHalfwayThenLiftDoesNotSkip() {
+        var session = WheelSession()
+        let origin = WheelPoint(angle: 0, unitRadius: 0.4)
+        _ = session.send(.down(origin), diameter: 320)
+        XCTAssertEqual(session.send(.move(WheelPoint(angle: WheelGesture.step / 2, unitRadius: 0.4)), diameter: 320).steps, 0)
+        XCTAssertEqual(session.send(.move(origin), diameter: 320).steps, 0)
+        let lift = session.send(.up(origin), diameter: 320)
+        XCTAssertEqual(lift.steps, 0)
+        XCTAssertNil(lift.action)
+    }
+
+    func testRapidSpinThenLiftStopsWhereTheFingerStops() {
+        var clockwise = WheelSession()
+        _ = clockwise.send(.down(WheelPoint(angle: 0, unitRadius: 0.4)), diameter: 320)
+        let forward = clockwise.send(.move(WheelPoint(angle: WheelGesture.step * 10.4, unitRadius: 0.4)), diameter: 320)
+        XCTAssertEqual(forward.steps, 10)
+        let forwardLift = clockwise.send(.up(WheelPoint(angle: WheelGesture.step * 10.4, unitRadius: 0.4)), diameter: 320)
+        XCTAssertEqual(forwardLift.steps, 0)
+        XCTAssertNil(forwardLift.action)
+
+        var backward = WheelSession()
+        _ = backward.send(.down(WheelPoint(angle: 0, unitRadius: 0.4)), diameter: 320)
+        XCTAssertEqual(backward.send(.move(WheelPoint(angle: -WheelGesture.step * 10.4, unitRadius: 0.4)), diameter: 320).steps, -10)
+
+        var partial = WheelSession()
+        _ = partial.send(.down(WheelPoint(angle: 0, unitRadius: 0.4)), diameter: 320)
+        XCTAssertEqual(partial.send(.move(WheelPoint(angle: WheelGesture.step * 1.4, unitRadius: 0.4)), diameter: 320).steps, 1)
+        let partialLift = partial.send(.up(WheelPoint(angle: WheelGesture.step * 1.4, unitRadius: 0.4)), diameter: 320)
+        XCTAssertEqual(partialLift.steps, 0)
+        XCTAssertNil(partialLift.action)
+
+        var jump = WheelSession()
+        _ = jump.send(.down(WheelPoint(angle: 3.0, unitRadius: 0.42)), diameter: 320)
+        let landed = wrapAngle(3.0 + WheelGesture.step * 5)
+        XCTAssertEqual(jump.send(.move(WheelPoint(angle: landed, unitRadius: 0.42)), diameter: 320).steps, 5)
+        XCTAssertNil(jump.send(.up(WheelPoint(angle: landed, unitRadius: 0.42)), diameter: 320).action)
+    }
+
+    func testLiftAfterDragDoesNotSelectOrSkip() {
+        for angle in [0.0, Double.pi, -.pi / 2, Double.pi / 2] {
+            var session = WheelSession()
+            let origin = WheelPoint(angle: angle, unitRadius: 0.34)
+            _ = session.send(.down(origin), diameter: 320)
+            let moved = session.send(.move(WheelPoint(angle: angle + 0.4, unitRadius: 0.34)), diameter: 320)
+            XCTAssertGreaterThan(moved.steps, 0)
+            let lift = session.send(.up(origin), diameter: 320)
+            XCTAssertNil(lift.action)
+            XCTAssertEqual(lift.steps, 0)
+        }
+    }
+
+    func testTapReachesEveryControlAndASmallWobbleStillTaps() {
+        let taps = [
+            (WheelPoint(angle: -.pi / 2, unitRadius: 0.34), WheelControl.menu),
+            (WheelPoint(angle: .pi, unitRadius: 0.34), WheelControl.previous),
+            (WheelPoint(angle: 0, unitRadius: 0.34), WheelControl.next),
+            (WheelPoint(angle: .pi / 2, unitRadius: 0.34), WheelControl.play),
+            (WheelPoint(angle: 0.4, unitRadius: 0.05), WheelControl.select),
+        ]
+        for (point, expected) in taps {
+            var session = WheelSession()
+            let down = session.send(.down(point), diameter: 320)
+            XCTAssertNil(down.action)
+            XCTAssertEqual(down.steps, 0)
+            XCTAssertEqual(down.centerDown, expected == .select)
+            let up = session.send(.up(point), diameter: 320)
+            XCTAssertEqual(up.action, expected)
+            XCTAssertFalse(up.centerDown)
+            XCTAssertEqual(up.steps, 0)
+        }
+
+        var wobble = WheelSession()
+        let next = WheelPoint(angle: 0, unitRadius: 0.34)
+        _ = wobble.send(.down(next), diameter: 320)
+        _ = wobble.send(.move(WheelPoint(angle: 0.05, unitRadius: 0.34)), diameter: 320)
+        _ = wobble.send(.move(next), diameter: 320)
+        XCTAssertEqual(wobble.send(.up(next), diameter: 320).action, .next)
+    }
+
+    func testCenterCapIsDownOnlyWhileTheFingerStaysOnIt() {
+        var press = WheelSession()
+        let center = WheelPoint(angle: 0.2, unitRadius: 0.05)
+        XCTAssertTrue(press.send(.down(center), diameter: 320).centerDown)
+        XCTAssertTrue(press.send(.move(WheelPoint(angle: 1.2, unitRadius: 0.1)), diameter: 320).centerDown)
+        let released = press.send(.up(center), diameter: 320)
+        XCTAssertFalse(released.centerDown)
+        XCTAssertEqual(released.action, .select)
+
+        var slide = WheelSession()
+        XCTAssertTrue(slide.send(.down(center), diameter: 320).centerDown)
+        let left = slide.send(.move(WheelPoint(angle: -.pi / 2, unitRadius: 0.30)), diameter: 320)
+        XCTAssertFalse(left.centerDown)
+        XCTAssertEqual(left.steps, 0)
+        let spun = slide.send(.move(WheelPoint(angle: -.pi / 2 + WheelGesture.step * 2, unitRadius: 0.40)), diameter: 320)
+        XCTAssertEqual(spun.steps, 2)
+        var backward = WheelSession()
+        _ = backward.send(.down(WheelPoint(angle: .pi / 2, unitRadius: 0.4)), diameter: 320)
+        XCTAssertEqual(
+            backward.send(.move(WheelPoint(angle: .pi / 2 - WheelGesture.step * 2, unitRadius: 0.4)), diameter: 320).steps,
+            -2
+        )
+        XCTAssertFalse(spun.centerDown)
+        let lift = slide.send(.up(WheelPoint(angle: -.pi / 2 + WheelGesture.step * 2, unitRadius: 0.40)), diameter: 320)
+        XCTAssertNil(lift.action)
+        XCTAssertFalse(lift.centerDown)
+
+        var ring = WheelSession()
+        XCTAssertFalse(ring.send(.down(WheelPoint(angle: 0, unitRadius: 0.4)), diameter: 320).centerDown)
+    }
+
+    func testKeyboardAndLabelsReachEveryCoreAction() {
+        let commands = Dictionary(uniqueKeysWithValues: WheelKey.allCases.map { ($0, command(for: $0)) })
+        XCTAssertEqual(commands[.up], .steps(-1))
+        XCTAssertEqual(commands[.down], .steps(1))
+        XCTAssertEqual(commands[.left], .control(.previous))
+        XCTAssertEqual(commands[.right], .control(.next))
+        XCTAssertEqual(commands[.escape], .control(.menu))
+        XCTAssertEqual(commands[.enter], .control(.select))
+        XCTAssertEqual(commands[.space], .control(.play))
+        for control in WheelControl.allCases {
+            XCTAssertTrue(commands.values.contains(.control(control)))
+            XCTAssertFalse(accessibilityLabel(for: control).isEmpty)
+        }
+        XCTAssertEqual(accessibilityLabel(for: .select), "Select or switch seek mode")
+        XCTAssertEqual(accessibilityLabel(for: .menu), "Menu or back")
+        XCTAssertEqual(accessibilityLabel(for: .previous), "Previous track or item")
+        XCTAssertEqual(accessibilityLabel(for: .next), "Next track or item")
+        XCTAssertEqual(accessibilityLabel(for: .play), "Play or pause")
+        XCTAssertEqual(accessibilityLabel(for: .up), "Move up")
+        XCTAssertEqual(accessibilityLabel(for: .down), "Move down")
+        XCTAssertEqual(Set(WheelControl.allCases.map { accessibilityLabel(for: $0) }).count, WheelControl.allCases.count)
+    }
+
+    func testBoundaryMoveIsSilentAndSelectionDiffersFromCenterImpact() {
+        let track = sampleTrack(id: "a")
+        let both = PlayerSettings(haptics: true, clicks: true)
+        let rows = menuRows(page: .home(index: 0), tracks: [track], collection: .demo, settings: both)
+        let top = NavigationState(surface: .player, page: .home(index: 0), collection: .demo, selectedTrackID: track.id, settings: both)
+        let above = reduce(top, .wheel(-1), tracks: [track])
+        XCTAssertEqual(above.state.page, .home(index: 0))
+        XCTAssertEqual(outputs(above), [])
+
+        let moved = reduce(top, .wheel(1), tracks: [track])
+        XCTAssertEqual(moved.state.page, .home(index: 1))
+        XCTAssertEqual(outputs(moved), [.selectionTick, .click])
+        XCTAssertFalse(outputs(moved).contains(.centerImpact))
+
+        let bottom = NavigationState(
+            surface: .player,
+            page: .home(index: rows.count - 1),
+            collection: .demo,
+            selectedTrackID: track.id,
+            settings: both
+        )
+        let below = reduce(bottom, .wheel(1), tracks: [track])
+        XCTAssertEqual(below.state.page.index, rows.count - 1)
+        XCTAssertEqual(outputs(below), [])
+
+        let shelf = NavigationState(surface: .player, page: .shelf(index: 0), collection: .demo, selectedTrackID: track.id, settings: both)
+        let stuckShelf = reduce(shelf, .wheel(1), tracks: [track])
+        XCTAssertEqual(stuckShelf.state.page, .shelf(index: 0))
+        XCTAssertEqual(outputs(stuckShelf), [])
+
+        let selected = reduce(moved.state, .select, tracks: [track])
+        XCTAssertEqual(outputs(selected), [.centerImpact, .click])
+        XCTAssertFalse(outputs(selected).contains(.selectionTick))
+    }
+
+    func testSoundAndHapticsStayIndependentWhileTransportContinues() {
+        let track = sampleTrack(id: "a")
+        let quiet = PlayerSettings(haptics: false, clicks: false)
+        let playing = NavigationState(
+            surface: .player,
+            page: .nowPlaying(seekMode: false),
+            collection: .demo,
+            selectedTrackID: track.id,
+            settings: quiet
+        )
+        let seek = reduce(playing, .wheel(3), tracks: [track])
+        XCTAssertEqual(seek.state.page, .nowPlaying(seekMode: true))
+        XCTAssertEqual(seek.effect.transport, .seek(by: 6))
+        XCTAssertEqual(outputs(seek), [])
+        let toggled = reduce(seek.state, .playPause, tracks: [track])
+        XCTAssertEqual(toggled.effect.transport, .toggle)
+        XCTAssertEqual(outputs(toggled), [])
+        let skipped = reduce(playing, .next, tracks: [track])
+        XCTAssertEqual(skipped.effect.transport, .skip(1))
+        XCTAssertEqual(outputs(skipped), [])
+        let restarted = reduce(playing, .previous, tracks: [track])
+        XCTAssertEqual(restarted.effect.transport, .skip(-1))
+        XCTAssertEqual(outputs(restarted), [])
+
+        let soundOnly = NavigationState(
+            surface: .player,
+            page: .home(index: 0),
+            collection: .demo,
+            selectedTrackID: track.id,
+            settings: PlayerSettings(haptics: false, clicks: true)
+        )
+        XCTAssertEqual(outputs(reduce(soundOnly, .wheel(1), tracks: [track])), [.click])
+        XCTAssertEqual(outputs(reduce(soundOnly, .select, tracks: [track])), [.click])
+
+        let hapticOnly = NavigationState(
+            surface: .player,
+            page: .home(index: 0),
+            collection: .demo,
+            selectedTrackID: track.id,
+            settings: PlayerSettings(haptics: true, clicks: false)
+        )
+        XCTAssertEqual(outputs(reduce(hapticOnly, .wheel(1), tracks: [track])), [.selectionTick])
+        XCTAssertEqual(outputs(reduce(hapticOnly, .select, tracks: [track])), [.centerImpact])
+    }
+
+    func testFiveTargetsStayReachableAtTheThreePhoneFrameCaps() {
+        let phones = [(440.0, 956.0), (402.0, 874.0), (390.0, 844.0)]
+        for (width, height) in phones {
+            let diameters = [min(320, height * 0.42, width), min(width * 0.72, 320), 168.0]
+            for diameter in diameters {
+                let targets = wheelTargets(diameter: diameter)
+                XCTAssertEqual(targets.map(\.control), WheelControl.allCases)
+                XCTAssertGreaterThanOrEqual(diameter, 44)
+                for target in targets {
+                    XCTAssertGreaterThanOrEqual(target.width, 44, "\(diameter)")
+                    XCTAssertGreaterThanOrEqual(target.height, 44, "\(diameter)")
+                    XCTAssertGreaterThanOrEqual(target.x, 0)
+                    XCTAssertGreaterThanOrEqual(target.y, 0)
+                    XCTAssertLessThanOrEqual(target.x + target.width, diameter + 1e-6)
+                    XCTAssertLessThanOrEqual(target.y + target.height, diameter + 1e-6)
+                }
+                XCTAssertEqual(control(at: WheelPoint(angle: -.pi / 2, unitRadius: 0.34), diameter: diameter), .menu)
+                XCTAssertEqual(control(at: WheelPoint(angle: .pi, unitRadius: 0.34), diameter: diameter), .previous)
+                XCTAssertEqual(control(at: WheelPoint(angle: 0, unitRadius: 0.34), diameter: diameter), .next)
+                XCTAssertEqual(control(at: WheelPoint(angle: .pi / 2, unitRadius: 0.34), diameter: diameter), .play)
+                XCTAssertEqual(control(at: WheelPoint(angle: 0, unitRadius: 0.02), diameter: diameter), .select)
+            }
+        }
+    }
+
     func testTaggedMP3AndFLACAndDamagedBytes() {
         let mp3 = id3(title: "Glass Hours", artist: "Sora Vale", album: "Crosslight", disc: "2/3", track: "4/12")
         let tags = readTags(prefix: mp3)
@@ -76,6 +338,17 @@ final class WheelAndTagTests: XCTestCase {
         XCTAssertEqual(albums.count, 1)
         XCTAssertEqual(albums[0].tracks.map(\.id.rawValue), ["a", "b", "c"])
     }
+}
+
+private func outputs(_ step: NavStep) -> [SensoryOutput] {
+    sensoryOutputs(haptic: step.effect.feedback.haptic, click: step.effect.feedback.click)
+}
+
+private func wrapAngle(_ angle: Double) -> Double {
+    var value = angle
+    while value > .pi { value -= 2 * .pi }
+    while value <= -.pi { value += 2 * .pi }
+    return value
 }
 
 private func id3(title: String, artist: String, album: String, disc: String, track: String) -> Data {
