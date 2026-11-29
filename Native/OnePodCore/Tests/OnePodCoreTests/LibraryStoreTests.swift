@@ -236,8 +236,80 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertEqual(album.tracks.map(\.relativePath), ["Two Sides/disc1.mp3", "Two Sides/disc2.mp3"])
     }
 
+    func testArtworkCacheKeepsThePictureAndDropsTheOldest() throws {
+        let root = try Fixture.makeRoot()
+        let budget = ArtworkBudget(totalBytes: 100)
+        let store = try LibraryStore(root: root, files: POSIXFileStaging(root: root), mintID: LibraryStoreTests.mint, artworkBudget: budget)
+        let small = try XCTUnwrap(EmbeddedArtwork(mime: "image/png", bytes: Data(repeating: 7, count: 60)))
+        let first = try XCTUnwrap(TrackID(rawValue: "art-a"))
+        let second = try XCTUnwrap(TrackID(rawValue: "art-b"))
+        XCTAssertTrue(try store.storeArtwork(small, for: first, addedAtMillis: 1))
+        XCTAssertTrue(try store.storeArtwork(small, for: second, addedAtMillis: 2))
+        XCTAssertNil(try store.artwork(for: first))
+        XCTAssertEqual(try store.artwork(for: second)?.bytes.count, 60)
+        let larger = try XCTUnwrap(EmbeddedArtwork(mime: "image/png", bytes: Data(repeating: 8, count: 80)))
+        let third = try XCTUnwrap(TrackID(rawValue: "art-c"))
+        XCTAssertTrue(try store.storeArtwork(larger, for: third, addedAtMillis: 3))
+        XCTAssertNil(try store.artwork(for: second))
+        let over = try XCTUnwrap(EmbeddedArtwork(mime: "image/png", bytes: Data(repeating: 9, count: 101)))
+        XCTAssertFalse(try store.storeArtwork(over, for: try XCTUnwrap(TrackID(rawValue: "art-d")), addedAtMillis: 4))
+        XCTAssertEqual(try store.artwork(for: third)?.bytes, larger.bytes)
+
+        let flac = libraryFixture("embedded-art.flac")
+        let cover = try Data(contentsOf: libraryFixture("cover.png"))
+        let imported = try store.import([
+            ImportSource(relativePath: "Art/embedded-art.flac", modifiedAtMillis: 9, fileURL: flac),
+        ])
+        let id = try XCTUnwrap(imported.added.first)
+        XCTAssertEqual(try store.artwork(for: id)?.bytes, cover)
+        XCTAssertEqual(try store.artwork(for: id)?.mime, "image/png")
+        XCTAssertNil(try store.artwork(for: third))
+        let stray = root.appendingPathComponent("art", isDirectory: true).appendingPathComponent("not-a-track")
+        try Data(repeating: 1, count: 10).write(to: stray)
+        store.close()
+        let reopened = try LibraryStore(root: root, files: POSIXFileStaging(root: root), mintID: LibraryStoreTests.mint, artworkBudget: budget)
+        XCTAssertEqual(try reopened.artwork(for: id)?.bytes, cover)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stray.path))
+        XCTAssertLessThanOrEqual(artDirectoryBytes(root), budget.totalBytes)
+        let track = try XCTUnwrap(reopened.ownedTracks().first { $0.id == id })
+        XCTAssertEqual(track.relativePath, "Art/embedded-art.flac")
+        XCTAssertEqual(track.format, .flac)
+    }
+
+    func testReopenClearsAPartialImportAndFinishesACommittedOne() throws {
+        let root = try Fixture.makeRoot()
+        let store = try LibraryStore(root: root)
+        let file = source("orbit.flac", file: "orbit.flac", modified: 7)
+        XCTAssertThrowsError(try store.importSources([file], crashAt: .afterPartial))
+        store.close()
+        let cleared = try LibraryStore(root: root)
+        XCTAssertEqual(try cleared.ownedTracks().count, 0)
+        let incoming = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("incoming").path)
+        XCTAssertTrue(incoming.isEmpty)
+        XCTAssertThrowsError(try cleared.importSources([file], crashAt: .afterInsert))
+        cleared.close()
+        let recovered = try LibraryStore(root: root)
+        let tracks = try recovered.ownedTracks()
+        XCTAssertEqual(tracks.count, 1)
+        XCTAssertEqual(tracks[0].relativePath, "orbit.flac")
+        XCTAssertEqual(try Data(contentsOf: recovered.fileURL(for: tracks[0].id)), try Data(contentsOf: file.fileURL))
+        recovered.close()
+        let again = try LibraryStore(root: root)
+        XCTAssertEqual(try again.ownedTracks().map(\.id), tracks.map(\.id))
+        XCTAssertEqual(try again.ownedTracks().map(\.relativePath), ["orbit.flac"])
+    }
+
     private static func mint() -> TrackID {
         TrackID(rawValue: "id-\(UUID().uuidString.lowercased())")!
+    }
+}
+
+private func artDirectoryBytes(_ root: URL) -> Int64 {
+    let directory = root.appendingPathComponent("art", isDirectory: true)
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+    return names.reduce(0) { sum, name in
+        let size = (try? directory.appendingPathComponent(name).resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+        return sum + Int64(size)
     }
 }
 
