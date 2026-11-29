@@ -39,15 +39,75 @@ public enum ShellFinish: String, Codable, Sendable, CaseIterable {
     }
 }
 
+public enum WheelTint: String, Codable, Sendable, CaseIterable {
+    case original
+    case carbon
+    case plum
+
+    public var title: String {
+        switch self {
+        case .original: return "Original black"
+        case .carbon: return "Carbon"
+        case .plum: return "Plum"
+        }
+    }
+}
+
+public enum LCDAccent: String, Codable, Sendable, CaseIterable {
+    case blue
+    case violet
+    case green
+
+    public var title: String {
+        switch self {
+        case .blue: return "Blue"
+        case .violet: return "Violet"
+        case .green: return "Green"
+        }
+    }
+}
+
 public struct PlayerSettings: Equatable, Codable, Sendable {
     public var shell: ShellFinish
+    public var wheel: WheelTint
+    public var lcd: LCDAccent
     public var haptics: Bool
     public var clicks: Bool
 
-    public init(shell: ShellFinish = .violet, haptics: Bool = true, clicks: Bool = false) {
+    public init(
+        shell: ShellFinish = .violet,
+        wheel: WheelTint = .original,
+        lcd: LCDAccent = .blue,
+        haptics: Bool = true,
+        clicks: Bool = false
+    ) {
         self.shell = shell
+        self.wheel = wheel
+        self.lcd = lcd
         self.haptics = haptics
         self.clicks = clicks
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case shell, wheel, lcd, haptics, clicks
+    }
+
+    public init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        shell = try box.decodeIfPresent(ShellFinish.self, forKey: .shell) ?? .violet
+        wheel = try box.decodeIfPresent(WheelTint.self, forKey: .wheel) ?? .original
+        lcd = try box.decodeIfPresent(LCDAccent.self, forKey: .lcd) ?? .blue
+        haptics = try box.decodeIfPresent(Bool.self, forKey: .haptics) ?? true
+        clicks = try box.decodeIfPresent(Bool.self, forKey: .clicks) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var box = encoder.container(keyedBy: CodingKeys.self)
+        try box.encode(shell, forKey: .shell)
+        try box.encode(wheel, forKey: .wheel)
+        try box.encode(lcd, forKey: .lcd)
+        try box.encode(haptics, forKey: .haptics)
+        try box.encode(clicks, forKey: .clicks)
     }
 }
 

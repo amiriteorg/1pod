@@ -5,19 +5,10 @@ import OnePodCore
 final class SystemAudio {
     private var installed = false
 
-    func install(
-        onPlay: @escaping () -> Void,
-        onPause: @escaping () -> Void,
-        onToggle: @escaping () -> Void,
-        onNext: @escaping () -> Void,
-        onPrevious: @escaping () -> Void,
-        onSeek: @escaping (TimeInterval) -> Void,
-        onInterruptBegan: @escaping () -> Void,
-        onInterruptEnded: @escaping (Bool) -> Void,
-        onRouteLost: @escaping () -> Void
-    ) {
+    func install(onCommand: @escaping (SessionCommand) -> Void) {
         guard !installed else { return }
         installed = true
+        Self.activatePlayback()
         let center = MPRemoteCommandCenter.shared()
         center.playCommand.isEnabled = true
         center.pauseCommand.isEnabled = true
@@ -25,14 +16,14 @@ final class SystemAudio {
         center.nextTrackCommand.isEnabled = true
         center.previousTrackCommand.isEnabled = true
         center.changePlaybackPositionCommand.isEnabled = true
-        center.playCommand.addTarget { _ in onPlay(); return .success }
-        center.pauseCommand.addTarget { _ in onPause(); return .success }
-        center.togglePlayPauseCommand.addTarget { _ in onToggle(); return .success }
-        center.nextTrackCommand.addTarget { _ in onNext(); return .success }
-        center.previousTrackCommand.addTarget { _ in onPrevious(); return .success }
+        center.playCommand.addTarget { _ in onCommand(.remotePlay); return .success }
+        center.pauseCommand.addTarget { _ in onCommand(.remotePause); return .success }
+        center.togglePlayPauseCommand.addTarget { _ in onCommand(.remoteToggle); return .success }
+        center.nextTrackCommand.addTarget { _ in onCommand(.remoteNext); return .success }
+        center.previousTrackCommand.addTarget { _ in onCommand(.remotePrevious); return .success }
         center.changePlaybackPositionCommand.addTarget { event in
             guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
-            onSeek(event.positionTime)
+            onCommand(.remoteSeek(event.positionTime))
             return .success
         }
         let session = AVAudioSession.sharedInstance()
@@ -41,25 +32,21 @@ final class SystemAudio {
             object: session,
             queue: .main
         ) { note in
-            let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
-            if type == AVAudioSession.InterruptionType.began.rawValue {
-                onInterruptBegan()
-                return
-            }
-            let options = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
-            let shouldResume = AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume)
-            onInterruptEnded(shouldResume)
+            onCommand(interruptionCommand(note.userInfo))
         }
         NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification,
             object: session,
             queue: .main
         ) { note in
-            let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
-            if reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
-                onRouteLost()
-            }
+            onCommand(routeChangeCommand(note.userInfo))
         }
+    }
+
+    static func activatePlayback() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default)
+        try? session.setActive(true)
     }
 
     func update(_ info: NowPlayingInfo) {
@@ -75,4 +62,25 @@ final class SystemAudio {
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = payload
     }
+}
+
+private func interruptionCommand(_ userInfo: [AnyHashable: Any]?) -> SessionCommand {
+    let type = userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+    if type == AVAudioSession.InterruptionType.began.rawValue {
+        return .interruptionBegan
+    }
+    let options = userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+    let shouldResume = AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume)
+    return .interruptionEnded(shouldResume: shouldResume)
+}
+
+private func routeChangeCommand(_ userInfo: [AnyHashable: Any]?) -> SessionCommand {
+    let reasonValue = userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+    let reason: RouteChangeReason = reasonValue == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
+        ? .oldDeviceUnavailable
+        : .other
+    let previous = (userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription)?
+        .outputs.first?.portType.rawValue
+    let current = AVAudioSession.sharedInstance().currentRoute.outputs.first?.portType.rawValue
+    return routeCommand(reason: reason, previousPort: previous, currentPort: current)
 }

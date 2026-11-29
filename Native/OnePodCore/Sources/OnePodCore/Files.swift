@@ -116,6 +116,29 @@ public func libraryRelativePath(root: URL, file: URL) -> String {
     return pieces.joined(separator: "/")
 }
 
+public func importFailure(for error: Error) -> ImportFailureReason {
+    if let reason = error as? ImportFailureReason { return reason }
+    if let posix = error as? POSIXError, posix.code == .ENOSPC { return .noSpace }
+    let nsError = error as NSError
+    if nsError.domain == NSPOSIXErrorDomain, nsError.code == Int(POSIXError.ENOSPC.rawValue) { return .noSpace }
+    return .unreadable
+}
+
+public func stagingFailure(filename: String, error: Error) -> ImportItemResult {
+    .failed(filename: filename, reason: importFailure(for: error))
+}
+
+@discardableResult
+public func withScopedAccess<T>(
+    start: () -> Bool,
+    stop: () -> Void,
+    body: () throws -> T
+) rethrows -> T? {
+    guard start() else { return nil }
+    defer { stop() }
+    return try body()
+}
+
 struct ThrowingStaging: FileStaging {
     let base: POSIXFileStaging
     var failWrites: Bool

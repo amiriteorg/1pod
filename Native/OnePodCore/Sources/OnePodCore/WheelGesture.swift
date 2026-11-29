@@ -25,10 +25,275 @@ public struct WheelGesture: Equatable, Sendable {
         remainder += diff
         distance += abs(diff)
         if distance > Self.dragThreshold { moved = true }
-        let steps = Int(remainder / Self.step)
+        let steps = Self.wholeSteps(remainder)
         if steps != 0 {
             remainder -= Double(steps) * Self.step
         }
         return steps
     }
+
+    private static func wholeSteps(_ remainder: Double) -> Int {
+        let ratio = remainder / step
+        let nearest = ratio.rounded(.toNearestOrAwayFromZero)
+        if abs(ratio - nearest) < 1e-9 { return Int(nearest) }
+        return Int(ratio)
+    }
+}
+
+public struct WheelPoint: Equatable, Sendable {
+    public var angle: Double
+    public var unitRadius: Double
+
+    public init(angle: Double, unitRadius: Double) {
+        self.angle = angle
+        self.unitRadius = unitRadius
+    }
+}
+
+public enum WheelControl: Equatable, Hashable, Sendable, CaseIterable {
+    case menu
+    case previous
+    case next
+    case play
+    case select
+}
+
+public enum WheelEvent: Equatable, Sendable {
+    case down(WheelPoint)
+    case move(WheelPoint)
+    case up(WheelPoint)
+}
+
+public struct WheelEffect: Equatable, Sendable {
+    public var steps: Int
+    public var action: WheelControl?
+    public var centerDown: Bool
+
+    public init(steps: Int, action: WheelControl?, centerDown: Bool) {
+        self.steps = steps
+        self.action = action
+        self.centerDown = centerDown
+    }
+}
+
+public struct WheelSession: Equatable, Sendable {
+    public static let centerUnitRadius = 0.18
+
+    private var hold: Hold?
+
+    private struct Hold: Equatable {
+        var gesture: WheelGesture?
+        var origin: WheelControl?
+        var dragged: Bool
+        var onRing: Bool
+    }
+
+    public init() {}
+
+    public mutating func send(_ event: WheelEvent, diameter: Double) -> WheelEffect {
+        switch event {
+        case .down(let point):
+            return begin(point, diameter: diameter)
+        case .move(let point):
+            guard hold != nil else { return WheelEffect(steps: 0, action: nil, centerDown: false) }
+            return advance(point)
+        case .up(let point):
+            return finish(point, diameter: diameter)
+        }
+    }
+
+    private mutating func begin(_ point: WheelPoint, diameter: Double) -> WheelEffect {
+        let onRing = point.unitRadius >= Self.centerUnitRadius
+        hold = Hold(
+            gesture: onRing ? WheelGesture(angle: point.angle) : nil,
+            origin: control(at: point, diameter: diameter),
+            dragged: false,
+            onRing: onRing
+        )
+        return WheelEffect(steps: 0, action: nil, centerDown: !onRing)
+    }
+
+    private mutating func advance(_ point: WheelPoint) -> WheelEffect {
+        guard var current = hold else {
+            return WheelEffect(steps: 0, action: nil, centerDown: false)
+        }
+        if !current.onRing {
+            if point.unitRadius < Self.centerUnitRadius {
+                hold = current
+                return WheelEffect(steps: 0, action: nil, centerDown: true)
+            }
+            current.onRing = true
+            current.dragged = true
+            current.gesture = WheelGesture(angle: point.angle)
+            hold = current
+            return WheelEffect(steps: 0, action: nil, centerDown: false)
+        }
+        guard var gesture = current.gesture else {
+            current.gesture = WheelGesture(angle: point.angle)
+            hold = current
+            return WheelEffect(steps: 0, action: nil, centerDown: false)
+        }
+        let steps = gesture.rotate(to: point.angle)
+        if gesture.moved { current.dragged = true }
+        current.gesture = gesture
+        hold = current
+        return WheelEffect(steps: steps, action: nil, centerDown: false)
+    }
+
+    private mutating func finish(_ point: WheelPoint, diameter: Double) -> WheelEffect {
+        let current = hold
+        hold = nil
+        guard let current, !current.dragged else {
+            return WheelEffect(steps: 0, action: nil, centerDown: false)
+        }
+        let released = control(at: point, diameter: diameter)
+        let action = current.origin == released ? released : nil
+        return WheelEffect(steps: 0, action: action, centerDown: false)
+    }
+}
+
+public enum WheelKey: Equatable, Hashable, Sendable, CaseIterable {
+    case up
+    case down
+    case left
+    case right
+    case escape
+    case enter
+    case space
+}
+
+public enum WheelCommand: Equatable, Sendable {
+    case steps(Int)
+    case control(WheelControl)
+}
+
+public func command(for key: WheelKey) -> WheelCommand {
+    switch key {
+    case .up: return .steps(-1)
+    case .down: return .steps(1)
+    case .left: return .control(.previous)
+    case .right: return .control(.next)
+    case .escape: return .control(.menu)
+    case .enter: return .control(.select)
+    case .space: return .control(.play)
+    }
+}
+
+public func accessibilityLabel(for control: WheelControl) -> String {
+    switch control {
+    case .menu: return "Menu or back"
+    case .previous: return "Previous track or item"
+    case .next: return "Next track or item"
+    case .play: return "Play or pause"
+    case .select: return "Select or switch seek mode"
+    }
+}
+
+public func accessibilityLabel(for key: WheelKey) -> String {
+    switch command(for: key) {
+    case .control(let control):
+        return accessibilityLabel(for: control)
+    case .steps(let steps):
+        return steps < 0 ? "Move up" : "Move down"
+    }
+}
+
+public enum SensoryOutput: Equatable, Sendable {
+    case selectionTick
+    case centerImpact
+    case click
+}
+
+public func sensoryOutputs(haptic: HapticCue?, click: Bool) -> [SensoryOutput] {
+    var outputs: [SensoryOutput] = []
+    switch haptic {
+    case .selection:
+        outputs.append(.selectionTick)
+    case .centerPress:
+        outputs.append(.centerImpact)
+    case nil:
+        break
+    }
+    if click { outputs.append(.click) }
+    return outputs
+}
+
+public struct WheelTarget: Equatable, Sendable {
+    public var control: WheelControl
+    public var x: Double
+    public var y: Double
+    public var width: Double
+    public var height: Double
+
+    public init(control: WheelControl, x: Double, y: Double, width: Double, height: Double) {
+        self.control = control
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+    }
+}
+
+public func wheelTargets(diameter: Double) -> [WheelTarget] {
+    let specs: [(WheelControl, Double, Double, Double, Double)] = [
+        (.menu, 0.31, 0.00, 0.38, 0.26),
+        (.previous, 0.00, 0.36, 0.25, 0.28),
+        (.next, 0.75, 0.36, 0.25, 0.28),
+        (.play, 0.31, 0.74, 0.38, 0.26),
+        (.select, 0.32, 0.32, 0.36, 0.36),
+    ]
+    return specs.map { control, x, y, width, height in
+        fittedTarget(
+            control: control,
+            x: x * diameter,
+            y: y * diameter,
+            width: width * diameter,
+            height: height * diameter,
+            diameter: diameter
+        )
+    }
+}
+
+public func control(at point: WheelPoint, diameter: Double) -> WheelControl? {
+    guard diameter > 0 else { return nil }
+    if point.unitRadius < WheelSession.centerUnitRadius { return .select }
+    let x = diameter * (0.5 + cos(point.angle) * point.unitRadius)
+    let y = diameter * (0.5 + sin(point.angle) * point.unitRadius)
+    let hits = wheelTargets(diameter: diameter).filter { target in
+        target.control != .select
+            && x >= target.x
+            && y >= target.y
+            && x < target.x + target.width
+            && y < target.y + target.height
+    }
+    return hits.min { lhs, rhs in
+        distanceSquared(lhs, x: x, y: y) < distanceSquared(rhs, x: x, y: y)
+    }?.control
+}
+
+private func fittedTarget(
+    control: WheelControl,
+    x: Double,
+    y: Double,
+    width: Double,
+    height: Double,
+    diameter: Double
+) -> WheelTarget {
+    var width = max(width, 44)
+    var height = max(height, 44)
+    var x = x
+    var y = y
+    if width > diameter { width = max(diameter, 0) }
+    if height > diameter { height = max(diameter, 0) }
+    if x + width > diameter { x = max(0, diameter - width) }
+    if y + height > diameter { y = max(0, diameter - height) }
+    if x < 0 { x = 0 }
+    if y < 0 { y = 0 }
+    return WheelTarget(control: control, x: x, y: y, width: width, height: height)
+}
+
+private func distanceSquared(_ target: WheelTarget, x: Double, y: Double) -> Double {
+    let dx = x - (target.x + target.width / 2)
+    let dy = y - (target.y + target.height / 2)
+    return dx * dx + dy * dy
 }

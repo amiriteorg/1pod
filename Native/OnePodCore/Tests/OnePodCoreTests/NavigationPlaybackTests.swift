@@ -123,4 +123,63 @@ final class NavigationPlaybackTests: XCTestCase {
         XCTAssertEqual(info.rate, 0)
         XCTAssertEqual(saved.trackID, orbit.id)
     }
+
+    func testLibrarySongPlaysAndSettingsCyclesTheShellControls() {
+        let first = sampleTrack(id: "owned-1", title: "Glass Hours")
+        let second = sampleTrack(id: "owned-2", title: "Cold Inlet")
+        let library = NavigationState(
+            surface: .library,
+            page: .home(index: 0),
+            collection: .owned,
+            selectedTrackID: nil
+        )
+        let played = reduce(library, .play(first.id), tracks: [first, second])
+        XCTAssertEqual(played.state.surface, .player)
+        XCTAssertEqual(played.state.page, .nowPlaying(seekMode: false))
+        XCTAssertEqual(played.state.selectedTrackID, first.id)
+        XCTAssertEqual(played.effect.transport, .play(first.id))
+        XCTAssertEqual(played.state.backStack, [.home(index: 0)])
+
+        let again = reduce(played.state, .play(second.id), tracks: [first, second])
+        XCTAssertEqual(again.state.page, .nowPlaying(seekMode: false))
+        XCTAssertEqual(again.state.backStack, played.state.backStack)
+        XCTAssertEqual(again.state.selectedTrackID, second.id)
+        XCTAssertEqual(again.effect.transport, .play(second.id))
+
+        let opened = reduce(again.state, .openSettings, tracks: [first, second])
+        XCTAssertEqual(opened.state.surface, .player)
+        XCTAssertEqual(opened.state.page, .settings(index: 0))
+        let rows = menuRows(
+            page: opened.state.page,
+            tracks: [first, second],
+            collection: .owned,
+            settings: opened.state.settings
+        )
+        XCTAssertEqual(rows.map(\.title), ["Shell", "LCD accent", "Wheel tint", "Click sound", "Haptics"])
+
+        var wheelRow = opened.state
+        wheelRow.page = .settings(index: 2)
+        let carbon = reduce(wheelRow, .select, tracks: [first, second])
+        XCTAssertEqual(carbon.state.settings.wheel, .carbon)
+        XCTAssertEqual(carbon.state.page, .settings(index: 2))
+
+        var lcdRow = carbon.state
+        lcdRow.page = .settings(index: 1)
+        let violet = reduce(lcdRow, .select, tracks: [first, second])
+        XCTAssertEqual(violet.state.settings.lcd, .violet)
+        XCTAssertEqual(violet.state.settings.wheel, .carbon)
+
+        let seek = reduce(
+            NavigationState(
+                surface: .player,
+                page: .nowPlaying(seekMode: false),
+                collection: .owned,
+                selectedTrackID: second.id,
+                settings: violet.state.settings
+            ),
+            .wheel(1),
+            tracks: [first, second]
+        )
+        XCTAssertEqual(seek.effect.transport, .seek(by: 2))
+    }
 }

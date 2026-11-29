@@ -11,7 +11,7 @@ final class AppModel {
     private let haptics = UIKitHaptics()
     private let system = SystemAudio()
     private let audioDirectory: URL
-    private var resumeAfterInterruption = false
+    private var session = PlaybackSession()
 
     var navigation: NavigationState
     var owned: [Track]
@@ -57,20 +57,11 @@ final class AppModel {
         engine.onEnded = { [weak self] in
             Task { @MainActor in self?.trackEnded() }
         }
-        system.install(
-            onPlay: { [weak self] in Task { @MainActor in self?.remotePlay() } },
-            onPause: { [weak self] in Task { @MainActor in self?.remotePause() } },
-            onToggle: { [weak self] in Task { @MainActor in self?.send(.playPause) } },
-            onNext: { [weak self] in Task { @MainActor in self?.apply(.skip(1)) } },
-            onPrevious: { [weak self] in Task { @MainActor in self?.apply(.skip(-1)) } },
-            onSeek: { [weak self] time in Task { @MainActor in self?.seekAbsolute(time) } },
-            onInterruptBegan: { [weak self] in Task { @MainActor in self?.interruptBegan() } },
-            onInterruptEnded: { [weak self] shouldResume in
-                Task { @MainActor in self?.interruptEnded(shouldResume: shouldResume) }
-            },
-            onRouteLost: { [weak self] in Task { @MainActor in self?.remotePause() } }
-        )
+        system.install { [weak self] command in
+            Task { @MainActor in self?.handleSession(command) }
+        }
         publishNowPlaying()
+        refreshLinks()
     }
 
     func send(_ command: NavCommand) {
@@ -108,25 +99,89 @@ final class AppModel {
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("1Pod-import", isDirectory: true)
         var staged: [ImportSource] = []
         var temps: [URL] = []
+        var stagingFailures: [ImportItemResult] = []
         for url in urls {
-            let access = url.startAccessingSecurityScopedResource()
-            defer { if access { url.stopAccessingSecurityScopedResource() } }
-            var isDirectory: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { continue }
-            let files = isDirectory.boolValue ? audioFiles(in: url) : [url]
-            for file in files {
-                let modified = ((try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate?.timeIntervalSince1970 ?? 0) * 1000
-                let relative = isDirectory.boolValue ? libraryRelativePath(root: url, file: file) : file.lastPathComponent
-                guard let copy = try? stageCopy(of: file, into: scratch) else { continue }
-                temps.append(copy)
-                staged.append(ImportSource(relativePath: relative, modifiedAtMillis: Int64(modified), fileURL: copy))
+            let batch = withScopedAccess(
+                start: { url.startAccessingSecurityScopedResource() },
+                stop: { url.stopAccessingSecurityScopedResource() }
+            ) {
+                self.stage(url, scratch: scratch)
+            }
+            if let batch {
+                staged.append(contentsOf: batch.sources)
+                temps.append(contentsOf: batch.temps)
+                stagingFailures.append(contentsOf: batch.failures)
+            } else {
+                stagingFailures.append(.failed(filename: url.lastPathComponent, reason: .unreadable))
+                _ = try? store.markNeedsReconnect(displayPath: url.path)
             }
         }
-        let report = (try? store.import(staged)) ?? ImportReport(results: [])
+        let imported = (try? store.import(staged)) ?? ImportReport(results: [])
         temps.forEach { try? FileManager.default.removeItem(at: $0) }
         owned = (try? store.ownedTracks()) ?? owned
-        notice = importNotice(report)
-        send(.importFinished(added: report.added.count))
+        notice = importSummary(stagingFailures: stagingFailures, imported: imported)
+        send(.importFinished(added: imported.added.count))
+    }
+
+    private func stage(_ url: URL, scratch: URL) -> (sources: [ImportSource], temps: [URL], failures: [ImportItemResult]) {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
+            return ([], [], [.failed(filename: url.lastPathComponent, reason: .unreadable)])
+        }
+        if isDirectory.boolValue, let bookmark = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
+            _ = try? store.linkFolder(displayPath: url.path, bookmark: bookmark)
+        }
+        let files = isDirectory.boolValue ? audioFiles(in: url) : [url]
+        var sources: [ImportSource] = []
+        var copies: [URL] = []
+        var failures: [ImportItemResult] = []
+        for file in files {
+            let modified = ((try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate?.timeIntervalSince1970 ?? 0) * 1000
+            let relative = isDirectory.boolValue ? libraryRelativePath(root: url, file: file) : file.lastPathComponent
+            do {
+                let copy = try stageCopy(of: file, into: scratch)
+                copies.append(copy)
+                sources.append(ImportSource(relativePath: relative, modifiedAtMillis: Int64(modified), fileURL: copy))
+            } catch {
+                failures.append(stagingFailure(filename: file.lastPathComponent, error: error))
+            }
+        }
+        return (sources, copies, failures)
+    }
+
+    private func importSummary(stagingFailures: [ImportItemResult], imported: ImportReport) -> String {
+        var text = importNotice(ImportReport(results: stagingFailures + imported.results))
+        if let reconnect = try? store.reconnectNotice() {
+            text = text == "No audio files selected." ? reconnect : "\(text) · \(reconnect)"
+        }
+        return text
+    }
+
+    private func refreshLinks() {
+        for folder in (try? store.linkedFolders()) ?? [] {
+            var stale = false
+            guard let url = try? URL(resolvingBookmarkData: folder.bookmark, options: [], relativeTo: nil, bookmarkDataIsStale: &stale) else {
+                _ = try? store.applyProbe(id: folder.id, probe: nil)
+                continue
+            }
+            let granted = withScopedAccess(
+                start: { url.startAccessingSecurityScopedResource() },
+                stop: { url.stopAccessingSecurityScopedResource() }
+            ) { () -> Bool in
+                if stale, let bookmark = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
+                    _ = try? store.linkFolder(displayPath: folder.displayPath, bookmark: bookmark)
+                } else {
+                    _ = try? store.applyProbe(id: folder.id, probe: LinkProbe(readable: true, stale: stale))
+                }
+                return true
+            }
+            if granted == nil {
+                _ = try? store.applyProbe(id: folder.id, probe: LinkProbe(readable: false, stale: stale))
+            }
+        }
+        if let reconnect = try? store.reconnectNotice() {
+            notice = reconnect
+        }
     }
 
     func fileURL(_ track: Track) -> URL? {
@@ -157,21 +212,48 @@ final class AppModel {
             playback.seek(by: by)
         }
         persistPlayback()
+        syncSession()
+    }
+
+    private func handleSession(_ command: SessionCommand) {
+        switch session.handle(command) {
+        case .play:
+            remotePlay()
+        case .pause:
+            remotePause()
+        case .toggle:
+            send(.playPause)
+            syncSession()
+        case .next:
+            apply(.skip(1))
+        case .previous:
+            apply(.skip(-1))
+        case .seek(let time):
+            seekAbsolute(time)
+        case .none:
+            syncSession()
+            publishNowPlaying()
+        }
     }
 
     private func remotePlay() {
-        if playback.engine.isPlaying { return }
+        if playback.engine.isPlaying {
+            syncSession()
+            return
+        }
         if let track = playback.track ?? currentTrack, let url = fileURL(track) {
             try? playback.play(track, url: url, collection: track.collection)
             navigation.selectedTrackID = track.id
         }
         persistPlayback()
+        syncSession()
         publishNowPlaying()
     }
 
     private func remotePause() {
         playback.pause()
         persistPlayback()
+        syncSession()
         publishNowPlaying()
     }
 
@@ -181,23 +263,16 @@ final class AppModel {
         publishNowPlaying()
     }
 
-    private func interruptBegan() {
-        resumeAfterInterruption = playback.engine.isPlaying
-        playback.pause()
-        persistPlayback()
-        publishNowPlaying()
-    }
-
-    private func interruptEnded(shouldResume: Bool) {
-        if shouldResume, resumeAfterInterruption { remotePlay() }
-        resumeAfterInterruption = false
-    }
-
     private func trackEnded() {
         try? playback.advanceAfterEnd(tracks: tracks, url: { self.fileURL($0) })
         navigation.selectedTrackID = playback.track?.id ?? navigation.selectedTrackID
         persistPlayback()
+        syncSession()
         publishNowPlaying()
+    }
+
+    private func syncSession() {
+        session.notePlayback(isPlaying: playback.engine.isPlaying)
     }
 
     private func persistPlayback() {

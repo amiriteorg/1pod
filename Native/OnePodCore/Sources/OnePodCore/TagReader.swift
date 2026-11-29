@@ -1,5 +1,20 @@
 import Foundation
 
+public struct EmbeddedArtwork: Equatable, Sendable {
+    public static let maxBytes = 3_000_000
+    public var mime: String
+    public var bytes: Data
+
+    public init?(mime: String, bytes: Data) {
+        let normalized = mime.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard bytes.count < Self.maxBytes, Self.allowed.contains(normalized) else { return nil }
+        self.mime = normalized
+        self.bytes = bytes
+    }
+
+    private static let allowed: Set<String> = ["image/jpeg", "image/png", "image/webp", "image/gif"]
+}
+
 public struct AudioTags: Equatable, Sendable {
     public var title: String?
     public var artist: String?
@@ -7,6 +22,7 @@ public struct AudioTags: Equatable, Sendable {
     public var albumArtist: String?
     public var disc: Int?
     public var trackNumber: Int?
+    public var artwork: EmbeddedArtwork?
 
     public init(
         title: String? = nil,
@@ -14,7 +30,8 @@ public struct AudioTags: Equatable, Sendable {
         album: String? = nil,
         albumArtist: String? = nil,
         disc: Int? = nil,
-        trackNumber: Int? = nil
+        trackNumber: Int? = nil,
+        artwork: EmbeddedArtwork? = nil
     ) {
         self.title = title
         self.artist = artist
@@ -22,6 +39,7 @@ public struct AudioTags: Equatable, Sendable {
         self.albumArtist = albumArtist
         self.disc = disc
         self.trackNumber = trackNumber
+        self.artwork = artwork
     }
 }
 
@@ -160,6 +178,8 @@ private func readID3(_ bytes: [UInt8]) -> AudioTags {
             tags.trackNumber = leadingInt(decodeID3Text(bytes, start, end))
         } else if id == "TPOS" {
             tags.disc = leadingInt(decodeID3Text(bytes, start, end))
+        } else if id == "APIC", let picture = decodeAPIC(bytes, start, end) {
+            tags.artwork = picture
         }
         position = end
     }
@@ -196,6 +216,9 @@ private func readFLAC(_ bytes: [UInt8]) -> AudioTags {
         let start = position + 4
         let end = start + size
         if end > bytes.count { break }
+        if type == 6, let picture = decodeFLACPicture(bytes, start, end) {
+            tags.artwork = picture
+        }
         if type == 4, size >= 8 {
             let vendorLength = int32LE(bytes, start)
             var cursor = start + 4 + vendorLength
@@ -230,6 +253,46 @@ private func readFLAC(_ bytes: [UInt8]) -> AudioTags {
         if header & 0x80 != 0 { break }
     }
     return tags
+}
+
+private func decodeAPIC(_ bytes: [UInt8], _ start: Int, _ end: Int) -> EmbeddedArtwork? {
+    guard start < end else { return nil }
+    let encoding = bytes[start]
+    var cursor = start + 1
+    while cursor < end, bytes[cursor] != 0 { cursor += 1 }
+    let mime = ascii(bytes, start + 1, cursor)
+    cursor += 2
+    guard cursor <= end else { return nil }
+    if encoding == 1 || encoding == 2 {
+        while cursor + 1 < end, bytes[cursor] != 0 || bytes[cursor + 1] != 0 {
+            cursor += 2
+        }
+        let imageStart = cursor + 2
+        guard imageStart <= end else { return nil }
+        return EmbeddedArtwork(mime: mime, bytes: Data(bytes[imageStart..<end]))
+    }
+    while cursor < end, bytes[cursor] != 0 { cursor += 1 }
+    let imageStart = cursor + 1
+    guard imageStart <= end else { return nil }
+    return EmbeddedArtwork(mime: mime, bytes: Data(bytes[imageStart..<end]))
+}
+
+private func decodeFLACPicture(_ bytes: [UInt8], _ start: Int, _ end: Int) -> EmbeddedArtwork? {
+    guard start + 8 <= end else { return nil }
+    let mimeLength = uint32(bytes, start + 4)
+    guard mimeLength <= end - (start + 8) else { return nil }
+    let mime = ascii(bytes, start + 8, start + 8 + mimeLength)
+    var cursor = start + 8 + mimeLength
+    guard cursor + 4 <= end else { return nil }
+    let descriptionLength = uint32(bytes, cursor)
+    guard descriptionLength <= end - (cursor + 4) else { return nil }
+    cursor += 4 + descriptionLength
+    guard cursor + 20 <= end else { return nil }
+    cursor += 16
+    let length = uint32(bytes, cursor)
+    let imageStart = cursor + 4
+    guard length <= end - imageStart else { return nil }
+    return EmbeddedArtwork(mime: mime, bytes: Data(bytes[imageStart..<(imageStart + length)]))
 }
 
 private func synchsafe(_ bytes: [UInt8], _ index: Int) -> Int {
