@@ -18,7 +18,7 @@ Open **MENU → Settings** to change the shell, wheel tint, LCD accent, clicks, 
 2. Choose the **1Pod** target. The bundle identifier is `org.newp3.player`. For a physical iPhone, select your development team in Signing & Capabilities.
 3. Run the app. It is a native SwiftUI player. Demo audio is copied from `Assets/Audio`. Your imports go to Application Support.
 
-The deployment target is iOS 17. See `ARCHITECTURE.md` for the module split and the checks that still need a Mac or a device. The browser player is a separate target and stays in `Source/`.
+The deployment target is iOS 17. Local agents should start at `AGENTS.md` and `HANDOFF.md`. `ARCHITECTURE.md` explains the module split. The browser player stays in `Source/`.
 
 ## Collection and formats
 

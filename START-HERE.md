@@ -7,10 +7,11 @@ Open 1Pod-Player.html for the working player. The three original demo recordings
 | Browse every Figma screen offline | Figma/index.html |
 | Edit shared Figma components, typography, and prototype interactions | [Live design](https://www.figma.com/design/h161nsNBGvU3IMRAhXZznD/?node-id=7-3) |
 | Reuse an individual screen or master | Figma/Screens and Figma/Components contain SVG exports linked to original node IDs in inventory.json |
-| Run the existing iOS application | Open iOS/1Pod.xcodeproj on a Mac with Xcode |
+| Run the iOS application | HANDOFF.md, then open iOS/1Pod.xcodeproj on a Mac with Xcode |
 | Change the browser player | Edit Source and run python3 Source/build.py |
+| Continue as a coding agent | AGENTS.md for ownership and commands, HANDOFF.md for what is verified |
 | Assign implementation work | Start with Agent-prompts/01-Lead.md, then use the focused briefs |
-| Understand release scope and platform choices | Design/Product-and-iOS.md and README.md |
+| Understand release scope and platform choices | Design/Product-and-iOS.md, README.md, and ARCHITECTURE.md |
 | Reuse artwork, faceplate and sounds | Assets |
 
 The Figma folder contains portable exports and a prototype map. The live file retains the component relationships, editable text and variables. A native .fig binary could not be exported in this environment. For an archival native copy, use File → Save local copy inside the linked editor.
