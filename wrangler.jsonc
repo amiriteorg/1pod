@@ -1,0 +1,18 @@
+// Serves Site/ at 1pod.app from Cloudflare. Static files only: there is no Worker script.
+// Deploy from the repository root:  CLOUDFLARE_ACCOUNT_ID=<account id> npx wrangler deploy
+// The account id is read from the environment on purpose. It does not belong in the repository.
+{
+  "name": "1pod-site",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    "directory": "./Site",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "404-page"
+  },
+  "routes": [
+    { "pattern": "1pod.app", "custom_domain": true },
+    { "pattern": "www.1pod.app", "custom_domain": true }
+  ]
+}

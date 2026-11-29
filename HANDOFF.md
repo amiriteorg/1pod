@@ -29,6 +29,8 @@ Later on 2026-11-30, for the build after 20261130.0023: the package suite is 61 
 
 In the Simulator, on the same iPhone 17 Pro: Settings › Haptic strength steps Medium, Strong, Light. A Waveform episode downloaded by an earlier build, which used to read "Unknown artist", shows its episode title, MKBHD and the show's name on Now Playing, with the show's cover. Touching a search result opens it. Before this it typed a letter whenever the key strip had the wheel.
 
+1pod.app is live since 2026-11-30, served by Cloudflare from `Site/` as the Worker `1pod-site` with static assets only. `/`, `/privacy`, `/support` and `/credits` answer 200, an unknown address answers 404 with the site's own page, and the served pages hold no script and no reference to another site. The source and mirror links are left out of the menu until the repositories are public. `hello@1pod.app` and `privacy@1pod.app` do not receive mail yet.
+
 ## Not verified
 
 None of these have been run.

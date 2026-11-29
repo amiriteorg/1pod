@@ -34,6 +34,10 @@ Playing your own files uses no network at all.
 - **Camera**, only if you open Camera under Extras. Nothing from it leaves your iPhone.
 - **Files**, for the audio files or folder you pick to import.
 
+## This website
+
+1pod.app is a few static pages. It sets no cookies, runs no scripts and no analytics, and loads nothing from other sites. It is served by Cloudflare, which, like any host, receives your IP address and the page you asked for in order to deliver it.
+
 ## Contact
 
 Questions about this policy: privacy@1pod.app
