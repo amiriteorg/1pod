@@ -7,17 +7,25 @@ final class UIKitHaptics {
     private let selection = UISelectionFeedbackGenerator()
 
     func perform(_ cue: HapticCue) {
-        switch cue {
-        case .selection:
-            selection.selectionChanged()
-            selection.prepare()
-        case .centerPress:
-            press.impactOccurred(intensity: 0.72)
-            press.prepare()
-        }
+        render(sensoryOutputs(haptic: cue, click: false))
     }
 
     func click() {
-        AudioServicesPlaySystemSound(1104)
+        render(sensoryOutputs(haptic: nil, click: true))
+    }
+
+    private func render(_ outputs: [SensoryOutput]) {
+        for output in outputs {
+            switch output {
+            case .selectionTick:
+                selection.selectionChanged()
+                selection.prepare()
+            case .centerImpact:
+                press.impactOccurred(intensity: 0.72)
+                press.prepare()
+            case .click:
+                AudioServicesPlaySystemSound(1104)
+            }
+        }
     }
 }
