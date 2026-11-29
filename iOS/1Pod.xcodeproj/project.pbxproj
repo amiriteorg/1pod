@@ -1,29 +1,106 @@
 // !$*UTF8*$!
 {
- archiveVersion = 1;
- classes = {};
- objectVersion = 56;
- objects = {
-  A00000000000000000000001 = {isa = PBXProject; attributes = {LastSwiftUpdateCheck = 1600; LastUpgradeCheck = 1600;}; buildConfigurationList = A00000000000000000000031; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base); mainGroup = A00000000000000000000002; productRefGroup = A00000000000000000000003; projectDirPath = ""; projectRoot = ""; targets = (A00000000000000000000010);};
-  A00000000000000000000002 = {isa = PBXGroup; children = (A00000000000000000000004,A00000000000000000000008,A00000000000000000000003); sourceTree = "<group>";};
-  A00000000000000000000003 = {isa = PBXGroup; children = (A00000000000000000000009); name = Products; sourceTree = "<group>";};
-  A00000000000000000000004 = {isa = PBXGroup; children = (A00000000000000000000005,A00000000000000000000006); path = 1Pod; sourceTree = "<group>";};
-  A00000000000000000000005 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerApp.swift; sourceTree = "<group>";};
-  A00000000000000000000006 = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>";};
-  A00000000000000000000008 = {isa = PBXFileReference; lastKnownFileType = text.html; path = "../1Pod-Player.html"; sourceTree = SOURCE_ROOT;};
-  A00000000000000000000009 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = 1Pod.app; sourceTree = BUILT_PRODUCTS_DIR;};
-  A00000000000000000000010 = {isa = PBXNativeTarget; buildConfigurationList = A00000000000000000000032; buildPhases = (A00000000000000000000011,A00000000000000000000012,A00000000000000000000013); buildRules = (); dependencies = (); name = 1Pod; productName = 1Pod; productReference = A00000000000000000000009; productType = "com.apple.product-type.application";};
-  A00000000000000000000011 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A00000000000000000000021); runOnlyForDeploymentPostprocessing = 0;};
-  A00000000000000000000012 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;};
-  A00000000000000000000013 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A00000000000000000000022,A00000000000000000000023); runOnlyForDeploymentPostprocessing = 0;};
-  A00000000000000000000021 = {isa = PBXBuildFile; fileRef = A00000000000000000000005;};
-  A00000000000000000000022 = {isa = PBXBuildFile; fileRef = A00000000000000000000006;};
-  A00000000000000000000023 = {isa = PBXBuildFile; fileRef = A00000000000000000000008;};
-  A00000000000000000000031 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000041,A00000000000000000000042); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
-  A00000000000000000000032 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000043,A00000000000000000000044); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
-  A00000000000000000000041 = {isa = XCBuildConfiguration; buildSettings = {SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0; CLANG_ENABLE_MODULES = YES; SWIFT_VERSION = 5.0; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; DEBUG_INFORMATION_FORMAT = dwarf;}; name = Debug;};
-  A00000000000000000000042 = {isa = XCBuildConfiguration; buildSettings = {SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0; CLANG_ENABLE_MODULES = YES; SWIFT_VERSION = 5.0; SWIFT_COMPILATION_MODE = wholemodule; DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";}; name = Release;};
-  A00000000000000000000043 = {isa = XCBuildConfiguration; buildSettings = {ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_KEY_CFBundleDisplayName = 1Pod; INFOPLIST_KEY_UILaunchScreen_Generation = YES; INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES; INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"; MARKETING_VERSION = 0.1; CURRENT_PROJECT_VERSION = 1; PRODUCT_BUNDLE_IDENTIFIER = org.newp3.player; PRODUCT_NAME = 1Pod; TARGETED_DEVICE_FAMILY = 1; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";}; name = Debug;};
-  A00000000000000000000044 = {isa = XCBuildConfiguration; buildSettings = {ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_KEY_CFBundleDisplayName = 1Pod; INFOPLIST_KEY_UILaunchScreen_Generation = YES; INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES; INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"; MARKETING_VERSION = 0.1; CURRENT_PROJECT_VERSION = 1; PRODUCT_BUNDLE_IDENTIFIER = org.newp3.player; PRODUCT_NAME = 1Pod; TARGETED_DEVICE_FAMILY = 1; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";}; name = Release;};
- }; rootObject = A00000000000000000000001;
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+/* Begin PBXBuildFile section */
+		B10000000000000000000200 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000100 /* AppModel.swift */; };
+		B10000000000000000000201 /* AVPlayerEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000101 /* AVPlayerEngine.swift */; };
+		B10000000000000000000202 /* DeviceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000102 /* DeviceView.swift */; };
+		B10000000000000000000203 /* Haptics.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000103 /* Haptics.swift */; };
+		B10000000000000000000204 /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000104 /* LibraryView.swift */; };
+		B10000000000000000000205 /* OnePodApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000105 /* OnePodApp.swift */; };
+		B10000000000000000000206 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000106 /* RootView.swift */; };
+		B10000000000000000000207 /* SystemAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000107 /* SystemAudio.swift */; };
+		B10000000000000000000208 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000108 /* Theme.swift */; };
+		B10000000000000000000209 /* WheelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000109 /* WheelView.swift */; };
+		B10000000000000000000011 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000010 /* Assets.xcassets */; };
+		B10000000000000000000400 /* glass.mp3 in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000300 /* glass.mp3 */; };
+		B10000000000000000000401 /* orbit.flac in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000301 /* orbit.flac */; };
+		B10000000000000000000402 /* drift.m4a in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000302 /* drift.m4a */; };
+		B10000000000000000000016 /* OnePodCore in Frameworks */ = {isa = PBXBuildFile; productRef = B10000000000000000000015 /* OnePodCore */; };
+/* End PBXBuildFile section */
+/* Begin PBXFileReference section */
+		B10000000000000000000013 /* 1Pod.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = 1Pod.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B10000000000000000000012 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		B10000000000000000000010 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		B10000000000000000000100 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
+		B10000000000000000000101 /* AVPlayerEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AVPlayerEngine.swift; sourceTree = "<group>"; };
+		B10000000000000000000102 /* DeviceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceView.swift; sourceTree = "<group>"; };
+		B10000000000000000000103 /* Haptics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Haptics.swift; sourceTree = "<group>"; };
+		B10000000000000000000104 /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
+		B10000000000000000000105 /* OnePodApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnePodApp.swift; sourceTree = "<group>"; };
+		B10000000000000000000106 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
+		B10000000000000000000107 /* SystemAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemAudio.swift; sourceTree = "<group>"; };
+		B10000000000000000000108 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+		B10000000000000000000109 /* WheelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WheelView.swift; sourceTree = "<group>"; };
+		B10000000000000000000300 /* glass.mp3 */ = {isa = PBXFileReference; lastKnownFileType = audio.mp3; name = glass.mp3; path = "../Assets/Audio/glass.mp3"; sourceTree = SOURCE_ROOT; };
+		B10000000000000000000301 /* orbit.flac */ = {isa = PBXFileReference; lastKnownFileType = file; name = orbit.flac; path = "../Assets/Audio/orbit.flac"; sourceTree = SOURCE_ROOT; };
+		B10000000000000000000302 /* drift.m4a */ = {isa = PBXFileReference; lastKnownFileType = audio.mp4; name = drift.m4a; path = "../Assets/Audio/drift.m4a"; sourceTree = SOURCE_ROOT; };
+/* End PBXFileReference section */
+/* Begin PBXFrameworksBuildPhase section */
+		B10000000000000000000008 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (B10000000000000000000016 /* OnePodCore in Frameworks */,); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXFrameworksBuildPhase section */
+/* Begin PBXGroup section */
+		B10000000000000000000002 /* 1Pod */ = {isa = PBXGroup; children = (B10000000000000000000100 /* AppModel.swift */, B10000000000000000000101 /* AVPlayerEngine.swift */, B10000000000000000000102 /* DeviceView.swift */, B10000000000000000000103 /* Haptics.swift */, B10000000000000000000104 /* LibraryView.swift */, B10000000000000000000105 /* OnePodApp.swift */, B10000000000000000000106 /* RootView.swift */, B10000000000000000000107 /* SystemAudio.swift */, B10000000000000000000108 /* Theme.swift */, B10000000000000000000109 /* WheelView.swift */, B10000000000000000000012 /* Info.plist */, B10000000000000000000010 /* Assets.xcassets */,); path = 1Pod; sourceTree = "<group>"; };
+		B10000000000000000000003 /* Audio */ = {isa = PBXGroup; children = (B10000000000000000000300 /* glass.mp3 */, B10000000000000000000301 /* orbit.flac */, B10000000000000000000302 /* drift.m4a */,); name = Audio; sourceTree = "<group>"; };
+		B10000000000000000000004 /* Products */ = {isa = PBXGroup; children = (B10000000000000000000013 /* 1Pod.app */,); name = Products; sourceTree = "<group>"; };
+		B10000000000000000000001 = {isa = PBXGroup; children = (B10000000000000000000002 /* 1Pod */, B10000000000000000000003 /* Audio */, B10000000000000000000004 /* Products */,); sourceTree = "<group>"; };
+/* End PBXGroup section */
+/* Begin PBXNativeTarget section */
+		B10000000000000000000006 /* 1Pod */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B10000000000000000000021 /* Build configuration list for PBXNativeTarget "1Pod" */;
+			buildPhases = (B10000000000000000000007 /* Sources */, B10000000000000000000008 /* Frameworks */, B10000000000000000000009 /* Resources */,);
+			buildRules = ();
+			dependencies = ();
+			name = 1Pod;
+			packageProductDependencies = (B10000000000000000000015 /* OnePodCore */,);
+			productName = 1Pod;
+			productReference = B10000000000000000000013 /* 1Pod.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+/* Begin PBXProject section */
+		B10000000000000000000005 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {LastSwiftUpdateCheck = 1600; LastUpgradeCheck = 1600; };
+			buildConfigurationList = B10000000000000000000020 /* Build configuration list for PBXProject "1Pod" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (en, Base,);
+			mainGroup = B10000000000000000000001;
+			packageReferences = (B10000000000000000000014 /* XCLocalSwiftPackageReference "../Native/OnePodCore" */,);
+			productRefGroup = B10000000000000000000004 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (B10000000000000000000006 /* 1Pod */,);
+		};
+/* End PBXProject section */
+/* Begin PBXResourcesBuildPhase section */
+		B10000000000000000000009 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (B10000000000000000000011 /* Assets.xcassets in Resources */, B10000000000000000000400 /* glass.mp3 in Resources */, B10000000000000000000401 /* orbit.flac in Resources */, B10000000000000000000402 /* drift.m4a in Resources */,); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXResourcesBuildPhase section */
+/* Begin PBXSourcesBuildPhase section */
+		B10000000000000000000007 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (B10000000000000000000200 /* AppModel.swift in Sources */, B10000000000000000000201 /* AVPlayerEngine.swift in Sources */, B10000000000000000000202 /* DeviceView.swift in Sources */, B10000000000000000000203 /* Haptics.swift in Sources */, B10000000000000000000204 /* LibraryView.swift in Sources */, B10000000000000000000205 /* OnePodApp.swift in Sources */, B10000000000000000000206 /* RootView.swift in Sources */, B10000000000000000000207 /* SystemAudio.swift in Sources */, B10000000000000000000208 /* Theme.swift in Sources */, B10000000000000000000209 /* WheelView.swift in Sources */,); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXSourcesBuildPhase section */
+/* Begin XCBuildConfiguration section */
+		B10000000000000000000022 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0; CLANG_ENABLE_MODULES = YES; SWIFT_VERSION = 5.0; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; DEBUG_INFORMATION_FORMAT = dwarf; }; name = Debug; };
+		B10000000000000000000023 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0; CLANG_ENABLE_MODULES = YES; SWIFT_VERSION = 5.0; SWIFT_COMPILATION_MODE = wholemodule; DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym"; }; name = Release; };
+		B10000000000000000000024 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = "1Pod/Info.plist"; INFOPLIST_KEY_CFBundleDisplayName = 1Pod; INFOPLIST_KEY_UILaunchScreen_Generation = YES; INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES; INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"; MARKETING_VERSION = 0.1; CURRENT_PROJECT_VERSION = 1; PRODUCT_BUNDLE_IDENTIFIER = org.newp3.player; PRODUCT_NAME = 1Pod; TARGETED_DEVICE_FAMILY = 1; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks"; SWIFT_EMIT_LOC_STRINGS = YES;}; name = Debug; };
+		B10000000000000000000025 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = "1Pod/Info.plist"; INFOPLIST_KEY_CFBundleDisplayName = 1Pod; INFOPLIST_KEY_UILaunchScreen_Generation = YES; INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES; INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"; MARKETING_VERSION = 0.1; CURRENT_PROJECT_VERSION = 1; PRODUCT_BUNDLE_IDENTIFIER = org.newp3.player; PRODUCT_NAME = 1Pod; TARGETED_DEVICE_FAMILY = 1; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks"; SWIFT_EMIT_LOC_STRINGS = YES;}; name = Release; };
+/* End XCBuildConfiguration section */
+/* Begin XCConfigurationList section */
+		B10000000000000000000020 /* Build configuration list for PBXProject "1Pod" */ = {isa = XCConfigurationList; buildConfigurations = (B10000000000000000000022 /* Debug */, B10000000000000000000023 /* Release */,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		B10000000000000000000021 /* Build configuration list for PBXNativeTarget "1Pod" */ = {isa = XCConfigurationList; buildConfigurations = (B10000000000000000000024 /* Debug */, B10000000000000000000025 /* Release */,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+/* End XCConfigurationList section */
+/* Begin XCLocalSwiftPackageReference section */
+		B10000000000000000000014 /* XCLocalSwiftPackageReference "../Native/OnePodCore" */ = {isa = XCLocalSwiftPackageReference; relativePath = "../Native/OnePodCore"; };
+/* End XCLocalSwiftPackageReference section */
+/* Begin XCSwiftPackageProductDependency section */
+		B10000000000000000000015 /* OnePodCore */ = {isa = XCSwiftPackageProductDependency; package = B10000000000000000000014 /* XCLocalSwiftPackageReference "../Native/OnePodCore" */; productName = OnePodCore; };
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = B10000000000000000000005 /* Project object */;
 }

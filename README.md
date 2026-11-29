@@ -10,15 +10,15 @@ Choose **Library → Add audio files** on a phone, or **Add audio files** on des
 
 Turn the wheel with your finger or mouse. MENU goes back, the clear center selects, and the lower key plays or pauses. On Now Playing, the center toggles seek mode. Turning the ring seeks in two-second steps. Previous restarts the track after three seconds of playback. On a keyboard, arrows move, Enter selects, Escape goes back, and Space plays or pauses. Album covers and menu rows also accept direct taps.
 
-Open **MENU → Settings** to change the shell, wheel tint, LCD accent, clicks, or haptics. Browser haptics depend on the device. The iOS wrapper routes wheel ticks to UIKit.
+Open **MENU → Settings** to change the shell, wheel tint, LCD accent, clicks, or haptics. Browser haptics depend on the device. The native iOS app uses UIKit for the center press and the selection tick.
 
 ## Run on an iPhone
 
-1. Extract the whole kit on a Mac and open **iOS/1Pod.xcodeproj** in Xcode. The project copies the HTML from the kit root.
-2. Choose the **1Pod** target and select a simulator. For a physical iPhone, select your development team in Signing & Capabilities and, if needed, change the bundle identifier.
-3. Run the app. All artwork, scripts and demo audio are bundled.
+1. On a Mac, open **iOS/1Pod.xcodeproj** in Xcode, or regenerate it from **iOS/project.yml** with XcodeGen.
+2. Choose the **1Pod** target. The bundle identifier is `org.newp3.player`. For a physical iPhone, select your development team in Signing & Capabilities.
+3. Run the app. It is a native SwiftUI player. Demo audio is copied from `Assets/Audio`. Your imports go to Application Support.
 
-The wrapper combines SwiftUI, WKWebView and UIKit feedback. Its deployment target is iOS 17. The browser player was exercised in Chromium. The Xcode project has not been compiled or run on physical iPhones in this environment.
+The deployment target is iOS 17. See `ARCHITECTURE.md` for the module split and the checks that still need a Mac or a device. The browser player is a separate target and stays in `Source/`.
 
 ## Collection and formats
 
@@ -37,7 +37,7 @@ The wrapper combines SwiftUI, WKWebView and UIKit feedback. Its deployment targe
 | Design/Product-and-iOS.md | Interaction design, phone sizing, release scope and engineering handoff |
 | Assets | Source faceplate, mark, app icon, album sleeves and original audio samples |
 | Source | UI, playback, metadata parsing and single-file builder |
-| iOS | Xcode project and native haptic bridge |
+| iOS | Native SwiftUI app and Xcode project |
 | LICENSE | MIT license |
 
 ## Rebuild
