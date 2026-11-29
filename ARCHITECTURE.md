@@ -22,7 +22,7 @@ The navigation state is a `Page` plus a back stack, the active collection, and t
 
 - `AVPlayerEngine` plays a file URL.
 - `SystemAudio` sets `AVAudioSession` category `.playback`, maps `MPRemoteCommandCenter`, and writes `MPNowPlayingInfoCenter`.
-- `UIKitHaptics` maps `HapticCue.selection` to selection feedback and `HapticCue.centerPress` to a medium impact.
+- `Haptics` plays each `HapticCue` through Core Haptics. Every event's intensity is multiplied by `PlayerSettings.hapticStrength.scale`, which is 0.5, 0.78 or 1.
 - The document picker copies the security-scoped file into a temporary file, then `LibraryStore` commits that temporary file into Application Support.
 
 A second shape would have put SwiftData and `AVAudioEngine` in the app target, or would have kept loading `1Pod-Player.html`. SwiftData and `AVAudioEngine` cannot run on this machine. The HTML shell is the previous product target, and `iOS/1Pod` no longer loads it. A later gapless engine can implement `PlaybackEngine` and replace `AVPlayerEngine` in `AppModel`. The current end-of-track behavior starts the next track, or pauses on the last track. That handoff is not a gapless measurement.
@@ -34,6 +34,38 @@ The files `glass.mp3` and `orbit.flac` contain an encoder string and no title. A
 `Theme.glacier` uses `#92bbaa` from the browser theme list. `design-tokens.json` has violet and smoke and no glacier token. The gold center is a stand-in until the design pass replaces it.
 
 SQLite is the public-domain amalgamation 3.47.2, compiled as the `CSQLite` target. The running app does not open a network connection.
+
+## The player on screen
+
+`DeviceLayout` in `Theme.swift` places the 1024×1536 clear housing photograph at one scale, as wide as the phone allows, and reads the LCD and wheel frames back from the same pixel landmarks (`Art`). Nothing is cropped or stretched. The rest of the screen is black. Settings › Position can rest the player on the bottom inset instead of centering it.
+
+The metal housing is a second photograph, a silver sixth-generation player seen front on (`Classic`, credited in `CREDITS.md`). The LCD does not move between the two. The metal photograph is scaled and placed so its black window sits around that same LCD, and the wheel frame is read from the metal landmarks.
+
+`Materials.swift` builds the housing. The player is one rigid body: `Tilted` turns everything together by a few degrees, and no part is ever offset on its own. An earlier version slid the wheel, its cap and the board by different amounts to fake depth, and on a real phone the wheel visibly came loose from the case. Depth now comes from shading that stays put, the frame's shadow on the board and the wheel's shadow, and from the light moving across the surface. `Scripts/check-native-design.py` fails if a part gets its own tilt offset again.
+
+In metal the housing is the photograph passed through `classicFinish`, which evens out the studio light, dyes the aluminum for the other colors, and turns the pale wheel dark for the black one. `Shaders.metal` also holds `lcdPanel` for the screen, `shellPlastic` for the dye, and `deviceLight` for gloss, glare and the wheel's sheen.
+
+`Light` feeds gravity through `TiltFilter` in the package. Whatever pose the phone is held in counts as level, tremor under about a degree is ignored, and a held tilt settles back over a few seconds. Without a motion sensor the light drifts a little.
+
+Night dim lays black over the whole player and lowers the backlight a little. The LCD and the wheel legends are set in Source Sans 3 (`Font.lcd`).
+
+`LCDScreens.swift` draws every list from `AppModel.rows(for:)` and slides between pages by comparing `Page.screen`. Pages whose rows are not tracks (podcasts, playlists, search, artist details, Extras) are still pages in the reducer, so MENU and the back stack work the same way. `AppModel.handleAppPages` reads the wheel for them.
+
+## Search, playlists, and lookup
+
+`Smart.swift` is pure. `SongIndex` folds every track's words once and ranks a query by where it lands, allowing one wrong letter. `smartPlaylist` builds each list from the tracks and a `PlayHistory`. Today's Mix is seeded by the day, so it holds until midnight. The history is `history.json` next to the library. It counts a track once it ends or is skipped past its midpoint, and it holds the star rating. On Now Playing the center steps from progress to seek to stars, and `AppModel.handleRating` reads the wheel while the stars are up.
+
+`Podcasts.swift` in the package parses the directory reply and RSS. `iOS/1Pod/Podcasts.swift` fetches and downloads. A finished episode goes through `LibraryStore.import` under `Podcasts/<show>/`, so playback, the checkpoint and recovery are the same code as for any owned file.
+
+A downloaded episode is an owned file, but `AppModel.tracks` leaves episodes out, so they are listed only under Podcasts. Playing one queues the show's other downloaded episodes.
+
+Podcast files rarely carry tags, so the reader calls them "Unknown artist". `episodeTrack` in the package renames one: the title from the feed, the show's author as the artist, the show as the album. `PodcastLibrary` keeps each show's name and author and each downloaded episode's title in `podcasts.json`, because a feed drops old episodes. `AppModel` applies the names every time it reads the owned tracks. The catalog on disk is not changed.
+
+`reduce` ignores `.play` for an id that is not in the tracks it is given. A playlist, a show's episodes and Nextcloud files are not in `AppModel.tracks`, so `AppModel.send` adds the list about to be played before it calls `reduce`.
+
+`Nextcloud.swift` in the package builds addresses and parses the sign-in replies and WebDAV listings. `iOS/1Pod/Nextcloud.swift` holds `CloudLibrary`: the browser sign-in, the keychain entry, listings, and fetching. A file played from the server is fetched into Caches first and played from there, so `PlaybackController` still only ever plays local files. It is a transient track, not part of the library. "Add this folder" fetches every audio file under a folder and passes each through `LibraryStore.import`, after which they are owned files like any others.
+
+`Library.swift` holds `Lookup`. Covers come from the file first. With Online lookup on, a missing cover is searched on MusicBrainz and fetched from the Cover Art Archive into `Covers/`. Only a match scored 90 or more is used.
 
 ## File ownership
 

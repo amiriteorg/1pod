@@ -1,6 +1,6 @@
 # 1Pod
 
-1Pod is a local click-wheel player for files the listener already owns. The iPhone app is native SwiftUI. The browser player in `Source/` is the desktop target. There is no account, catalog, or analytics.
+1Pod is a local click-wheel player for files the listener already owns. The iPhone app is native SwiftUI, and on the phone the screen is the player: the photographed housing at its own proportions, a live LCD, and the wheel, on a black screen. The browser player in `Source/` is the desktop target. There is no account, catalog, or analytics.
 
 Read `HANDOFF.md` before you change playback or the shell. It lists what has been run and what still needs a Mac.
 
@@ -9,7 +9,7 @@ Read `HANDOFF.md` before you change playback or the shell. It lists what has bee
 | Path | What it is |
 | --- | --- |
 | `Native/OnePodCore` | Swift package. Catalog, import, wheel math, navigation, playback control. No UIKit. |
-| `iOS/` | SwiftUI app, `project.yml`, and `1Pod.xcodeproj`. Bundle id `org.newp3.player`. |
+| `iOS/` | SwiftUI app, `project.yml`, and `1Pod.xcodeproj`. Bundle id `app.1pod.player`. |
 | `Source/` | Browser player. `python3 Source/build.py` writes `1Pod-Player.html`. |
 | `Assets/` | Faceplate, mark, sleeves, and the demo recordings. |
 | `Design/` and `Figma/` | Measurements and exports. Do not rewrite the SVG files. |
@@ -17,6 +17,11 @@ Read `HANDOFF.md` before you change playback or the shell. It lists what has bee
 | `Scripts/verify.sh` | Web rebuild, `swift test`, and a WKWebView search. |
 | `Scripts/check-native-design.py` | Compares layout constants with the Figma exports. |
 | `ARCHITECTURE.md` | Data shapes and why the modules are split this way. |
+| `Scripts/make-app-icon.swift` | Draws the app icons. The icons in the asset catalog are its output. |
+| `Scripts/release.sh` | Runs the checks, archives and uploads to TestFlight. The build number is the date and time. |
+| `Release/` | App Store and TestFlight text, and the privacy policy. |
+| `Site/` | The page for 1pod.app. Static files, no build step. |
+| `CREDITS.md` | Whose photograph and typeface the app uses, and under which licenses. |
 
 ## File ownership
 
@@ -24,7 +29,9 @@ Wheel and interaction owns `Native/OnePodCore/Sources/OnePodCore/WheelGesture.sw
 
 Local library and audio owns `LibraryStore.swift`, `Files.swift`, `SQL.swift`, `TagReader.swift`, `PlaybackController.swift`, `DemoCatalog.swift`, `iOS/1Pod/AVPlayerEngine.swift`, `iOS/1Pod/SystemAudio.swift`, and the import methods on `iOS/1Pod/AppModel.swift`. Tests are `LibraryStoreTests.swift`, `SessionTests.swift`, and the playback cases in `NavigationPlaybackTests.swift`.
 
-Design fidelity owns `iOS/1Pod/Theme.swift`, `DeviceView.swift`, `LibraryView.swift`, and `RootView.swift`.
+Local library and audio also owns `Podcasts.swift`, `Nextcloud.swift` and `Smart.swift` in the package, and `iOS/1Pod/Podcasts.swift`, `iOS/1Pod/Nextcloud.swift` and `iOS/1Pod/Library.swift`. The package files only build addresses and parse replies. The three app files are the only places that may send a request.
+
+Design fidelity owns `iOS/1Pod/Theme.swift`, `DeviceView.swift`, `LCDScreens.swift`, `Materials.swift`, `Shaders.metal`, `Extras.swift`, and `RootView.swift`.
 
 Release verification owns `Scripts/verify.sh`, `Scripts/check-native-design.py`, and new tests. Record the device, OS, and Xcode version next to any hardware result.
 
@@ -73,6 +80,17 @@ Imports copy through a temporary file and rename into Application Support. `reco
 
 The iPhone product is native SwiftUI. Do not put a WKWebView wrapper back around `1Pod-Player.html`. `Scripts/verify.sh` fails if `WKWebView` or `import WebKit` appears under `iOS/1Pod`.
 
-The bundle identifier is `org.newp3.player`. The display name is 1Pod. The deployment target is iOS 17.
+The bundle identifier is `app.1pod.player`, from the project's domain 1pod.app. The display name is 1Pod. The deployment target is iOS 17.
 
-The app is local only. Do not add a network client, analytics, or sign-in. Playback of owned files has to work with the radios off.
+Playback of owned files has to work with the radios off. Do not add analytics, and do not add an account with us. The network is used in three places, and only when the listener asks:
+
+- Podcasts. A search sends the search text to the iTunes directory. Opening a show fetches its feed. Choosing an episode downloads it, and the file is then imported like any other owned file.
+- Online lookup, which is off until it is switched on in Settings. It sends artist and album names to MusicBrainz and fetches covers from the Cover Art Archive, one request a second.
+
+- Nextcloud, if the listener connects their own server. Sign-in is Nextcloud's browser flow, which hands back a revocable app password. It is kept in the keychain, on the device only. HTTPS only: a plain HTTP address is refused. Requests go to that server and nowhere else.
+
+Anything else that would reach the network needs the owner's say first.
+
+The metal housing is someone else's photograph under CC BY 3.0. Keep the credit in `CREDITS.md` and on Settings › About. `Scripts/check-native-design.py` fails without it.
+
+The player is drawn for portrait only. The housing photograph is never cropped or stretched to fit a phone. Whatever the phone has left over stays black. `Scripts/check-native-design.py` fails if that changes.

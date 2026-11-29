@@ -4,46 +4,56 @@
 
 ## Status
 
-The package tests, the browser rebuild, and the design-constant check have been run on Linux. The iOS SDK has not been compiled here. A local agent on a Mac should treat the unverified list below as the release gate from `Agent-prompts/04-Release-verification.md`, then the design pass from `Agent-prompts/05-Design-maintainer.md`.
+The iOS target builds and runs. On the phone the screen is now the whole player, with the photographed housing, a metal housing, an LCD drawn through a shader, podcasts, search, smart playlists and Extras. Everything below was run on 2026-11-29 on macOS 27.2 with Xcode 27.2 (27B52) and Swift 6.4.2. Nothing has been run on a physical iPhone.
 
 ## Verified
 
-These commands passed on the integration branch before it merged, and the fresh-clone check after this handoff is recorded in the pull request.
+- `cd Native/OnePodCore && swift test`: 48 tests, 0 failures.
+- `Scripts/verify.sh` printed `verify_ok`. The browser player rebuilt byte-identical.
+- `python3 Scripts/check-native-design.py` printed that compared values are inside tolerance. It now checks the photographed-model layout at four phone sizes instead of the Figma page layout.
+- `xcodebuild` Debug for the iOS Simulator and Release for `generic/platform=iOS` with signing off: both succeeded.
+- In the Simulator, an iPhone 17 Pro on iOS 27.0, driven by taps on the wheel: launch, menus and the slide between them, demo playback with the elapsed time moving, auto-advance at the end of a track, resume after relaunch, both housings and their colors, night dim, the lower position, star ratings from Now Playing, song search with the system keyboard, Playlists, Extras (Clock, Snake, the camera permission prompt), the About page, and Podcasts against the live directory: search, open a show, download an episode, play it.
 
-- `cd Native/OnePodCore && swift test` reported 41 tests and 0 failures on Swift 6.4.3 during integration.
-- `Scripts/verify.sh` printed `verify_ok`. The browser player SHA at that run was `7ca27dc9058b5848c3901fa438ce5a681daedb038783df483b4b09a0d6cb59b9`.
-- `python3 Scripts/check-native-design.py` reported that compared values were inside the stated tolerances.
-- `swiftc -parse iOS/1Pod/*.swift` exited 0. That parse does not typecheck Apple frameworks.
+On 2026-11-30, build 2: the package suite is 51 tests. In the Simulator the Nextcloud page opens, the sign-in sheet appears and refuses a plain HTTP address, and with only a podcast episode in the owned collection, Songs and Playlists are empty as they should be.
 
-The tests cover durable import of real and fixture audio, restart recovery, duplicate fingerprints, a missing owned file that keeps its id, wheel stops and drag suppression, library to album to Now Playing, and saved shell settings. Demo tracks stay out of the SQLite index.
+The owner ran build 1 on an iPhone 18 Pro Max and reported that the wheel slid against the case as the phone moved. Build 2 makes the player one rigid body. That fix has not been confirmed on the phone yet.
+
+Later on 2026-11-30, for the build after 20261130.0023: the package suite is 61 tests. `EdgeCaseTests.swift` was added to break things on purpose, and it found six defects, all fixed in the same change:
+
+- playing an id that is not in the library moved the menus to Now Playing with nothing to play
+- a feed could name a `file:` address as an episode's audio
+- an empty file was imported as a track
+- Today's Mix crashed on a play count near the top of `Int64`
+- one non-finite motion sample froze the light for good
+- opening a screen that was already open stacked a second copy of it
+
+In the Simulator, on the same iPhone 17 Pro: Settings › Haptic strength steps Medium, Strong, Light. A Waveform episode downloaded by an earlier build, which used to read "Unknown artist", shows its episode title, MKBHD and the show's name on Now Playing, with the show's cover. Touching a search result opens it. Before this it typed a letter whenever the key strip had the wheel.
 
 ## Not verified
 
-None of these have been run on this project.
+None of these have been run.
 
-- iOS SDK build
-- signing
-- Simulator
-- AVPlayer playback of an owned MP3 and of an owned FLAC
-- the audio session
-- the lock screen and Now Playing controls
-- route changes
-- interruptions, including a call
-- haptics
-- the document picker
-- security-scoped bookmarks
-- VoiceOver
-- a hardware keyboard
-- the real device sizes 440 by 956, 402 by 874, and 390 by 844
+- anything on a physical iPhone, including signing
+- haptics, the three haptic strengths, the click sound over music, and device motion driving the light (the Simulator has none of them)
+- the camera feed and saving a photo (the Simulator has no camera)
+- the lock screen and Now Playing controls, route changes, interruptions
+- the document picker, folder import, and security-scoped bookmarks in the new shell
+- Online lookup for covers and artist details against the live services (parsing is unit-tested)
+- Nextcloud against a real server: sign-in, listing, playing a file, adding a folder (addresses and parsing are unit-tested)
+- VoiceOver and a hardware keyboard
+- frame rate of the shader passes on older phones
 
-`python3 Scripts/check-native-design.py` compares numbers in Swift with the Figma exports. It does not look at a running phone.
+## Known gaps
 
-## Next steps
-
-1. Release verification, from `Agent-prompts/04-Release-verification.md`. On a Mac with Xcode, clone a clean tree, rebuild the browser player, and confirm `1Pod-Player.html` does not change. Build the 1Pod scheme. Run it in Simulator and on a device. Cover first launch, folder import, a second import of the same files, force quit, relaunch, a full disk if you can provoke one, and a missing source file. Confirm click sounds do not cut off the music. Walk the navigation in `Figma/prototype.json` in the running app. Use one audio file that is not in `Assets/Audio`. Write down the OS, Xcode version, device, signing approach, and the result. Say when a check could not be run.
-2. Design maintenance, from `Agent-prompts/05-Design-maintainer.md`. After the app runs, check a very long title, an unknown artist, a missing cover, and an empty imported library. Compare one portrait layout at each of the three widths above and one landscape layout. Walk Album Shelf to a song, then Library through the file picker into the personal collection. Keep the 1Pod spelling and the three equalizer cuts in the mark. If a screen has to change, name the node and the exact edit in `Source/style.css` or `Source/player.js`.
-
-Playlists, podcasts, and the extras drawer stay behind those two passes.
+- A file played from Nextcloud is fetched whole before it starts. It is not streamed in pieces.
+- Next and previous in a Nextcloud folder only reach files already fetched. The app fetches one file ahead.
+- The Figma screens in `Figma/` still show the earlier page layout with tabs. They no longer match the iPhone app.
+- Landscape was removed. The player is portrait only.
+- The wheel has 24 steps to a turn. The hardware it imitates had about four times that, with acceleration on long lists.
+- On Now Playing the wheel seeks. On the hardware it set the volume, and the center stepped to seek.
+- Settings › App icon offers eight icons. The default is the boot wordmark. The owner has not settled on the one for launch.
+- A search page's wheel handling lives in `AppModel`, not in the package, so it has no unit test. The touched-result fix was checked in the Simulator only.
+- `Release/TestFlight.md` lists what still has to be done by hand before an upload, and what could stop a review.
 
 ## Mac steps
 
@@ -61,14 +71,12 @@ open iOS/1Pod.xcodeproj
 
 In Xcode, select the 1Pod scheme. For Simulator, pick an iPhone and press Run. The deployment target is iOS 17. Demo audio is bundled from `Assets/Audio`.
 
-For a device, connect the iPhone and trust the computer. Under Signing & Capabilities, choose your team. Leave the bundle identifier as `org.newp3.player`. Press Run. If the checked-in project will not open, install XcodeGen, run `xcodegen generate` inside `iOS/`, and open `iOS/1Pod.xcodeproj` again.
+For a device, connect the iPhone and trust the computer. Under Signing & Capabilities, choose your team. Leave the bundle identifier as `app.1pod.player`. Press Run. If the checked-in project will not open, install XcodeGen, run `xcodegen generate` inside `iOS/`, and open `iOS/1Pod.xcodeproj` again.
 
 ## Known risks
 
-The Xcode project was written to match `iOS/project.yml` and has not been opened in Xcode. A Mac build is the first check that the local package path `../Native/OnePodCore` and the audio resources resolve.
+`AVPlayer`, the audio session, remote commands, haptics, the document picker, security-scoped bookmarks and the camera exist in `iOS/1Pod` and have not been exercised on a device. A green `swift test` does not play audio.
 
-`AVPlayer`, the audio session, remote commands, route changes, interruptions, haptics, the document picker, and security-scoped bookmarks exist in `iOS/1Pod` and have not been exercised on a device. A green `swift test` does not play audio.
+`iOS/1Pod.xcodeproj/project.pbxproj` is written by hand and lists every source file. A new file under `iOS/1Pod` has to be added there, or the project regenerated with `xcodegen generate` from `iOS/`.
 
 The first `swift test` compiles the vendored SQLite amalgamation and takes longer than later runs.
-
-Do not start from pull requests 4, 5, or 6. Their changes are already on `main` through pull request 7.
