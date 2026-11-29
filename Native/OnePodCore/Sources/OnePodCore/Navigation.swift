@@ -145,6 +145,7 @@ public enum NavCommand: Equatable, Sendable {
     case previous
     case next
     case openImport
+    case openSettings
     case openAlbum(AlbumKey)
     case importFinished(added: Int)
     case toggleCollection
@@ -166,6 +167,8 @@ public enum MenuAction: Equatable, Sendable {
     case addFolder
     case toggleCollection
     case cycleShell
+    case cycleWheel
+    case cycleLCD
     case toggleHaptics
     case toggleClicks
 }
@@ -209,8 +212,10 @@ public func menuRows(page: Page, tracks: [Track], collection: CollectionKind, se
     case .settings:
         return [
             MenuRow(title: "Shell", hint: settings.shell.title, action: .cycleShell),
-            MenuRow(title: "Haptics", hint: settings.haptics ? "On" : "Off", action: .toggleHaptics),
+            MenuRow(title: "LCD accent", hint: settings.lcd.title, action: .cycleLCD),
+            MenuRow(title: "Wheel tint", hint: settings.wheel.title, action: .cycleWheel),
             MenuRow(title: "Click sound", hint: settings.clicks ? "On" : "Off", action: .toggleClicks),
+            MenuRow(title: "Haptics", hint: settings.haptics ? "On" : "Off", action: .toggleHaptics),
         ]
     case .importMusic:
         let toggle = collection == .owned ? "Open demo collection" : "Open my collection"
@@ -248,6 +253,13 @@ public func reduce(_ state: NavigationState, _ command: NavCommand, tracks: [Tra
     case .openImport:
         push(&state, .importMusic(index: 0))
         state.surface = .player
+        return NavStep(state: state, effect: .none)
+    case .openSettings:
+        state.surface = .player
+        if case .settings = state.page {
+            return NavStep(state: state, effect: .none)
+        }
+        push(&state, .settings(index: 0))
         return NavStep(state: state, effect: .none)
     case .openAlbum(let key):
         push(&state, .album(key, index: 0))
@@ -376,6 +388,16 @@ private func perform(_ state: inout NavigationState, _ action: MenuAction, track
         let all = ShellFinish.allCases
         let current = all.firstIndex(of: state.settings.shell) ?? 0
         state.settings.shell = all[(current + 1) % all.count]
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
+    case .cycleWheel:
+        let all = WheelTint.allCases
+        let current = all.firstIndex(of: state.settings.wheel) ?? 0
+        state.settings.wheel = all[(current + 1) % all.count]
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
+    case .cycleLCD:
+        let all = LCDAccent.allCases
+        let current = all.firstIndex(of: state.settings.lcd) ?? 0
+        state.settings.lcd = all[(current + 1) % all.count]
         return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
     case .toggleHaptics:
         state.settings.haptics.toggle()
