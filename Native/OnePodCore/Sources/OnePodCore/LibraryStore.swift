@@ -1,24 +1,83 @@
 import Foundation
 
+public struct FolderLinkID: Hashable, Equatable, Sendable {
+    public let rawValue: String
+
+    public init?(rawValue: String) {
+        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 200, !trimmed.contains("/") else { return nil }
+        self.rawValue = trimmed
+    }
+}
+
+public enum FolderLinkStatus: String, Equatable, Sendable {
+    case connected
+    case needsReconnect
+}
+
+public struct LinkedFolder: Equatable, Sendable {
+    public var id: FolderLinkID
+    public var displayPath: String
+    public var bookmark: Data
+    public var status: FolderLinkStatus
+}
+
+public struct LinkProbe: Equatable, Sendable {
+    public var readable: Bool
+    public var stale: Bool
+
+    public init(readable: Bool, stale: Bool) {
+        self.readable = readable
+        self.stale = stale
+    }
+}
+
+public struct LinkAssessment: Equatable, Sendable {
+    public var folder: LinkedFolder
+    public var refreshBookmark: Bool
+}
+
+public enum LinkError: Error, Equatable {
+    case empty
+    case missing
+}
+
+public struct ArtworkBudget: Equatable, Sendable {
+    public var totalBytes: Int64
+    public var maxImageBytes: Int
+
+    public init(totalBytes: Int64, maxImageBytes: Int = EmbeddedArtwork.maxBytes) {
+        self.totalBytes = totalBytes
+        self.maxImageBytes = maxImageBytes
+    }
+
+    public static let standard = ArtworkBudget(totalBytes: 8 * 1024 * 1024)
+}
+
 public final class LibraryStore {
     public let root: URL
     private let sql: SQL
     private let files: FileStaging
     private let mintID: () -> TrackID
+    private let artworkBudget: ArtworkBudget
+    private var artworkClock: Int64 = 0
 
     public convenience init(root: URL) throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: root.appendingPathComponent("incoming", isDirectory: true), withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: root.appendingPathComponent("owned", isDirectory: true), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("art", isDirectory: true), withIntermediateDirectories: true)
         let staging = POSIXFileStaging(root: root)
         try self.init(root: root, files: staging, mintID: LibraryStore.defaultMint)
     }
 
-    init(root: URL, files: FileStaging, mintID: @escaping () -> TrackID) throws {
+    init(root: URL, files: FileStaging, mintID: @escaping () -> TrackID, artworkBudget: ArtworkBudget = .standard) throws {
         self.root = root
         self.files = files
         self.mintID = mintID
+        self.artworkBudget = artworkBudget
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("art", isDirectory: true), withIntermediateDirectories: true)
         self.sql = try SQL(path: root.appendingPathComponent("index.sqlite").path)
         try migrate()
         try recover()
@@ -148,6 +207,105 @@ public final class LibraryStore {
         return CollectionKind(rawValue: text)
     }
 
+    @discardableResult
+    public func storeArtwork(_ artwork: EmbeddedArtwork, for id: TrackID, addedAtMillis: Int64) throws -> Bool {
+        if addedAtMillis > artworkClock { artworkClock = addedAtMillis }
+        let size = Int64(artwork.bytes.count)
+        guard size > 0, size <= artworkBudget.totalBytes, artwork.bytes.count < artworkBudget.maxImageBytes else {
+            return false
+        }
+        var rows = try artworkRows(excluding: id.rawValue)
+        var used = rows.reduce(Int64(0)) { $0 + $1.bytes }
+        while used + size > artworkBudget.totalBytes {
+            guard let oldest = rows.first else { return false }
+            try deleteArtwork(id: oldest.id)
+            used -= oldest.bytes
+            rows.removeFirst()
+        }
+        try writeArtFile(artwork.bytes, id: id.rawValue)
+        try sql.run(
+            """
+            INSERT INTO artwork(track_id, byte_length, mime, added_at) VALUES(?, ?, ?, ?)
+            ON CONFLICT(track_id) DO UPDATE SET
+              byte_length = excluded.byte_length,
+              mime = excluded.mime,
+              added_at = excluded.added_at
+            """,
+            [.text(id.rawValue), .integer(size), .text(artwork.mime), .integer(addedAtMillis)]
+        )
+        return true
+    }
+
+    public func linkFolder(displayPath: String, bookmark: Data) throws -> LinkedFolder {
+        let path = displayPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !path.isEmpty, !bookmark.isEmpty else { throw LinkError.empty }
+        let existing = try sql.query("SELECT id FROM links WHERE display_path = ?", [.text(path)])
+        let id: FolderLinkID
+        if let found = existing.first.flatMap({ FolderLinkID(rawValue: $0[0].string) }) {
+            id = found
+        } else if let minted = FolderLinkID(rawValue: UUID().uuidString.lowercased()) {
+            id = minted
+        } else {
+            throw LibraryError.corruptIndex
+        }
+        try sql.run(
+            """
+            INSERT INTO links(id, display_path, bookmark, status) VALUES(?, ?, ?, 'connected')
+            ON CONFLICT(display_path) DO UPDATE SET bookmark = excluded.bookmark, status = 'connected'
+            """,
+            [.text(id.rawValue), .text(path), .blob(bookmark)]
+        )
+        return LinkedFolder(id: id, displayPath: path, bookmark: bookmark, status: .connected)
+    }
+
+    public func linkedFolders() throws -> [LinkedFolder] {
+        let rows = try sql.query("SELECT id, display_path, bookmark, status FROM links ORDER BY display_path")
+        return try rows.map { row in
+            guard let id = FolderLinkID(rawValue: row[0].string) else { throw LibraryError.corruptIndex }
+            return LinkedFolder(
+                id: id,
+                displayPath: row[1].string,
+                bookmark: row[2].blob,
+                status: FolderLinkStatus(rawValue: row[3].string) ?? .needsReconnect
+            )
+        }
+    }
+
+    public func applyProbe(id: FolderLinkID, probe: LinkProbe?) throws -> LinkAssessment {
+        let rows = try sql.query("SELECT display_path, bookmark FROM links WHERE id = ?", [.text(id.rawValue)])
+        guard let row = rows.first else { throw LinkError.missing }
+        let readable = probe?.readable == true
+        let status: FolderLinkStatus = readable ? .connected : .needsReconnect
+        try sql.run("UPDATE links SET status = ? WHERE id = ?", [.text(status.rawValue), .text(id.rawValue)])
+        return LinkAssessment(
+            folder: LinkedFolder(id: id, displayPath: row[0].string, bookmark: row[1].blob, status: status),
+            refreshBookmark: readable && probe?.stale == true
+        )
+    }
+
+    @discardableResult
+    public func markNeedsReconnect(displayPath: String) throws -> LinkedFolder? {
+        let rows = try sql.query("SELECT id FROM links WHERE display_path = ?", [.text(displayPath)])
+        guard let id = rows.first.flatMap({ FolderLinkID(rawValue: $0[0].string) }) else { return nil }
+        return try applyProbe(id: id, probe: nil).folder
+    }
+
+    public func reconnectNotice() throws -> String? {
+        let names = try linkedFolders()
+            .filter { $0.status == .needsReconnect }
+            .map { ($0.displayPath as NSString).lastPathComponent }
+        guard !names.isEmpty else { return nil }
+        return "Reconnect " + names.joined(separator: ", ")
+    }
+
+    public func artwork(for id: TrackID) throws -> EmbeddedArtwork? {
+        let rows = try sql.query("SELECT mime, byte_length FROM artwork WHERE track_id = ?", [.text(id.rawValue)])
+        guard let row = rows.first, row[0].string != "none", row[1].int > 0 else { return nil }
+        let url = artURL(rowID: id.rawValue)
+        guard let data = try? Data(contentsOf: url), Int64(data.count) == row[1].int else { return nil }
+        return EmbeddedArtwork(mime: row[0].string, bytes: data)
+    }
+
     func recover() throws {
         let pending = try sql.query("SELECT id, stored_name, pending_partial FROM tracks WHERE pending_partial IS NOT NULL")
         var referenced: Set<String> = []
@@ -173,6 +331,8 @@ public final class LibraryStore {
                 try files.remove("incoming/\(name)")
             }
         }
+        try reconcileArtworkFiles()
+        try fillMissingArtwork()
     }
 
     private func migrate() throws {
@@ -197,6 +357,22 @@ public final class LibraryStore {
         try sql.execute("""
             CREATE UNIQUE INDEX IF NOT EXISTS tracks_fingerprint
             ON tracks(relative_path, byte_length, modified_millis);
+            """)
+        try sql.execute("""
+            CREATE TABLE IF NOT EXISTS artwork (
+              track_id TEXT PRIMARY KEY NOT NULL,
+              byte_length INTEGER NOT NULL,
+              mime TEXT NOT NULL,
+              added_at INTEGER NOT NULL
+            );
+            """)
+        try sql.execute("""
+            CREATE TABLE IF NOT EXISTS links (
+              id TEXT PRIMARY KEY NOT NULL,
+              display_path TEXT NOT NULL UNIQUE,
+              bookmark BLOB NOT NULL,
+              status TEXT NOT NULL
+            );
             """)
         try sql.execute("""
             CREATE TABLE IF NOT EXISTS meta (
@@ -272,7 +448,124 @@ public final class LibraryStore {
         try files.promotePartial(name: partialName, to: finalName)
         if crashAt == .afterPromote { throw LibraryError.interrupted }
         try sql.run("UPDATE tracks SET pending_partial = NULL WHERE id = ?", [.text(id.rawValue)])
+        rememberArtwork(tags, id: id)
         return .added(id)
+    }
+
+    private func rememberArtwork(_ tags: AudioTags, id: TrackID) {
+        guard let artwork = tags.artwork else {
+            try? markNoArtwork(id)
+            return
+        }
+        do {
+            if try storeArtwork(artwork, for: id, addedAtMillis: nextArtworkTime()) == false {
+                try markNoArtwork(id)
+            }
+        } catch {
+            return
+        }
+    }
+
+    private func nextArtworkTime() -> Int64 {
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        artworkClock = max(artworkClock + 1, now)
+        return artworkClock
+    }
+
+    private struct ArtRow {
+        var id: String
+        var bytes: Int64
+    }
+
+    private func artworkRows(excluding id: String) throws -> [ArtRow] {
+        let rows = try sql.query(
+            """
+            SELECT track_id, byte_length FROM artwork
+            WHERE track_id != ? AND mime != 'none'
+            ORDER BY added_at, track_id
+            """,
+            [.text(id)]
+        )
+        return rows.map { ArtRow(id: $0[0].string, bytes: $0[1].int) }
+    }
+
+    private func markNoArtwork(_ id: TrackID) throws {
+        let existing = try sql.query("SELECT track_id FROM artwork WHERE track_id = ?", [.text(id.rawValue)])
+        if !existing.isEmpty { return }
+        try sql.run(
+            "INSERT INTO artwork(track_id, byte_length, mime, added_at) VALUES(?, 0, 'none', ?)",
+            [.text(id.rawValue), .integer(nextArtworkTime())]
+        )
+    }
+
+    private func writeArtFile(_ data: Data, id: String) throws {
+        let directory = root.appendingPathComponent("art", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let partial = directory.appendingPathComponent(id + ".partial")
+        try data.write(to: partial, options: .atomic)
+        let final = artURL(rowID: id)
+        if FileManager.default.fileExists(atPath: final.path) {
+            try FileManager.default.removeItem(at: final)
+        }
+        try FileManager.default.moveItem(at: partial, to: final)
+    }
+
+    private func artURL(rowID: String) -> URL {
+        root.appendingPathComponent("art", isDirectory: true).appendingPathComponent(rowID)
+    }
+
+    private func deleteArtwork(id: String) throws {
+        try sql.run("DELETE FROM artwork WHERE track_id = ?", [.text(id)])
+        let file = artURL(rowID: id)
+        if FileManager.default.fileExists(atPath: file.path) {
+            try FileManager.default.removeItem(at: file)
+        }
+    }
+
+    private func reconcileArtworkFiles() throws {
+        let directory = root.appendingPathComponent("art", isDirectory: true)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        let liveRows = try sql.query("SELECT id FROM tracks WHERE pending_partial IS NULL")
+        let live = Set(liveRows.map { $0[0].string })
+        for name in names where name.hasSuffix(".partial") {
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+        }
+        for name in names where !name.hasSuffix(".partial") && !live.contains(name) {
+            try deleteArtwork(id: name)
+        }
+        let artRows = try sql.query("SELECT track_id, mime FROM artwork")
+        for row in artRows {
+            let id = row[0].string
+            if !live.contains(id) {
+                try deleteArtwork(id: id)
+                continue
+            }
+            if row[1].string != "none", !FileManager.default.fileExists(atPath: artURL(rowID: id).path) {
+                try sql.run("DELETE FROM artwork WHERE track_id = ?", [.text(id)])
+            }
+        }
+    }
+
+    private func fillMissingArtwork() throws {
+        let rows = try sql.query("SELECT id FROM tracks WHERE pending_partial IS NULL")
+        for row in rows {
+            guard let id = TrackID(rawValue: row[0].string) else { continue }
+            let have = try sql.query("SELECT track_id FROM artwork WHERE track_id = ?", [.text(id.rawValue)])
+            if !have.isEmpty { continue }
+            do {
+                let prefix = try readPrefix(try fileURL(for: id))
+                rememberArtwork(readTags(prefix: prefix), id: id)
+            } catch {
+                continue
+            }
+        }
+        var cached = try artworkRows(excluding: "")
+        var used = cached.reduce(Int64(0)) { $0 + $1.bytes }
+        while used > artworkBudget.totalBytes, let oldest = cached.first {
+            try deleteArtwork(id: oldest.id)
+            used -= oldest.bytes
+            cached.removeFirst()
+        }
     }
 
     private static func defaultMint() -> TrackID {

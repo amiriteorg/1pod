@@ -24,9 +24,7 @@ final class AVPlayerEngine: PlaybackEngine {
     }
 
     func play() {
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .default)
-        try? session.setActive(true)
+        SystemAudio.activatePlayback()
         player.play()
     }
 
