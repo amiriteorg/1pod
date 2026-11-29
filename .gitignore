@@ -24,3 +24,6 @@ __pycache__/
 
 # Design hook cache
 .impeccable/hook.cache.json
+
+# Cloudflare deploy cache
+.wrangler/

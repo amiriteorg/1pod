@@ -6,40 +6,53 @@
 <title>1Pod</title>
 <meta name="description" content="A click-wheel player for the music you already own. No account, no catalog, nothing collected.">
 <meta name="theme-color" content="#000000">
+<link rel="canonical" href="https://1pod.app/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="1Pod">
+<meta property="og:description" content="A click-wheel player for the music you already own. No account, no catalog, nothing collected.">
+<meta property="og:url" content="https://1pod.app/">
+<meta property="og:image" content="https://1pod.app/assets/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/png" href="assets/icon-180.png">
 <link rel="apple-touch-icon" href="assets/icon-180.png">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;600;700&display=swap" rel="stylesheet">
+<link rel="preload" href="assets/fonts/source-sans-3.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<main class="page">
-  <div>
-    <h1>1Pod</h1>
-    <p class="lede">A click-wheel player for the music you already own. <span>The whole screen is the player. Turn the wheel with your thumb.</span></p>
+<main>
+  <div class="hero">
+    <div>
+      <h1>1Pod</h1>
+      <p class="lede">A click-wheel player for the music you already own. <span>The whole screen is the player. Turn the wheel with your thumb.</span></p>
 
-    <nav class="menu" aria-label="Project links">
-      <div class="menu-title" aria-hidden="true"><i></i><span>1Pod</span><b></b></div>
-      <ul>
-        <!-- SOURCE_URL: set this to the public repository on sovware.io before publishing. -->
-        <li><a href="https://sovware.io/">Source code <small>sovware.io</small></a></li>
-        <li><a href="https://github.com/amiriteorg/1pod">GitHub mirror <small>github.com</small></a></li>
-        <li><a href="privacy.html">Privacy <small>nothing collected</small></a></li>
-      </ul>
-    </nav>
+      <nav class="menu" aria-label="Pages">
+        <div class="menu-title" aria-hidden="true"><i></i><span>1Pod</span><b></b></div>
+        <ul>
+          <li><a href="privacy">Privacy <small>nothing collected</small></a></li>
+          <li><a href="support">Support <small>help and contact</small></a></li>
+          <li><a href="credits">Credits <small>photograph and type</small></a></li>
+          <!-- When the repositories are public, add these two rows above Privacy:
+          <li><a href="https://sovware.io/amiriteorg/1pod">Source code <small>sovware.io</small></a></li>
+          <li><a href="https://github.com/amiriteorg/1pod">GitHub mirror <small>github.com</small></a></li>
+          -->
+        </ul>
+      </nav>
+    </div>
 
-    <div class="facts">
-      <p><strong>Your files.</strong> MP3, FLAC, AAC, ALAC, WAV and AIFF, brought in from Files. They stay on your iPhone and play with the radios off.</p>
-      <p><strong>Two bodies.</strong> Clear plastic that shows the parts inside, or anodized metal. Six colors each.</p>
-      <p><strong>Also in the menu.</strong> Search, playlists that build themselves, star ratings, podcasts you can download, a camera, a clock and a game.</p>
-      <p><strong>Free and open.</strong> MIT licensed. An iPhone app in SwiftUI and a player for the browser.</p>
+    <div class="players">
+      <img src="assets/clear-violet.jpg" width="900" height="1515" alt="1Pod in clear violet plastic, with the circuit board and the wheel visible, playing a track called Glass Hours.">
+      <img src="assets/metal-silver.jpg" width="900" height="1515" alt="1Pod in silver anodized metal with a pale wheel, playing a track called Low Orbit.">
     </div>
   </div>
 
-  <div class="players">
-    <img src="assets/clear-violet.jpg" width="900" height="1515" alt="1Pod in clear violet plastic, with the circuit board and the wheel visible, playing a track called Low Orbit.">
-    <img src="assets/metal-silver.jpg" width="900" height="1515" alt="1Pod in silver anodized metal with a pale wheel, showing the same screen.">
-  </div>
+  <dl class="facts">
+    <div><dt>Your files</dt><dd>MP3, FLAC, AAC, ALAC, WAV and AIFF, brought in from Files or from your own Nextcloud. They stay on your iPhone and play with the radios off.</dd></div>
+    <div><dt>Two bodies</dt><dd>Clear plastic that shows the parts inside, or anodized metal. Six colors each, around the same screen.</dd></div>
+    <div><dt>Also in the menu</dt><dd>Search, playlists that build themselves, star ratings, podcasts you can download, a camera, a clock and a game.</dd></div>
+    <div><dt>Nothing collected</dt><dd>No account, no ads, no analytics. 1Pod uses the network only when you ask it for a podcast, a cover or your own server.</dd></div>
+  </dl>
 </main>
 <footer>
   <p>1Pod is an independent project. It is not made by, endorsed by, or connected with Apple Inc. The metal body is a photograph by Michał Sulik, used under <a href="https://creativecommons.org/licenses/by/3.0">CC BY 3.0</a>.</p>

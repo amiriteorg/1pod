@@ -10,7 +10,7 @@
 
 ## Type
 
-**Source Sans 3 Bold**, `iOS/1Pod/Fonts/SourceSans3-Bold.ttf`, © Adobe, licensed under the SIL Open Font License 1.1. The license is in `iOS/1Pod/Fonts/SourceSans3-OFL.txt`.
+**Source Sans 3 Bold**, `iOS/1Pod/Fonts/SourceSans3-Bold.ttf`, © Adobe, licensed under the SIL Open Font License 1.1. The license is in `iOS/1Pod/Fonts/SourceSans3-OFL.txt`. `Site/assets/fonts/source-sans-3.woff2` is the same family's variable font, cut down to weights 400 to 700 and Latin characters, with the license beside it.
 
 ## Services the app can reach
 

@@ -40,7 +40,7 @@ No account. No ads. No analytics. Nothing about you is collected.
 **Keywords**
 click wheel,music player,offline,flac,local music,mp3,podcast,retro,lossless,files
 
-**Support URL** https://1pod.app
+**Support URL** https://1pod.app/support
 **Marketing URL** https://1pod.app
 **Privacy policy URL** https://1pod.app/privacy
 
@@ -94,7 +94,7 @@ That answer is correct as long as the app has no server of ours, no analytics SD
 1. In Xcode, select the 1Pod target › Signing & Capabilities and choose the team. The bundle identifier is `app.1pod.player`. Register it in the developer account if automatic signing does not.
 2. Create the app record in App Store Connect with that bundle identifier.
 3. `ONEPOD_TEAM=<team id> Scripts/release.sh` runs the checks, archives and uploads. The build number is the date and time, `YYYYMMDD.HHMM`, so every upload is higher than the last. `--no-upload` stops after the archive.
-4. Put the privacy policy at https://1pod.app/privacy. The page is in `Site/privacy.html`.
+4. The privacy policy is live at https://1pod.app/privacy and support at https://1pod.app/support. Both name an address at 1pod.app. Turn on mail forwarding for `hello@` and `privacy@` before anyone outside is invited.
 5. Choose the launch icon. Settings › App icon offers eight, all drawn by `Scripts/make-app-icon.swift`. The default is the boot wordmark.
 6. Run through "What to test" on a real iPhone before inviting anyone. None of it has been run on hardware yet. See `HANDOFF.md`.
 

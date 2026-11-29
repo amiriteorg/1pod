@@ -20,7 +20,7 @@ Read `HANDOFF.md` before you change playback or the shell. It lists what has bee
 | `Scripts/make-app-icon.swift` | Draws the app icons. The icons in the asset catalog are its output. |
 | `Scripts/release.sh` | Runs the checks, archives and uploads to TestFlight. The build number is the date and time. |
 | `Release/` | App Store and TestFlight text, and the privacy policy. |
-| `Site/` | The page for 1pod.app. Static files, no build step. |
+| `Site/` | The pages for 1pod.app. Static files, no build step, no scripts, nothing loaded from other sites. `wrangler.jsonc` deploys them. |
 | `CREDITS.md` | Whose photograph and typeface the app uses, and under which licenses. |
 
 ## File ownership
