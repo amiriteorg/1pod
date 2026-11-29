@@ -359,7 +359,7 @@ function switchLibrary(toPersonal){
 }
 function sideKey(delta){if(topPage().name==='now'){feedback();skip(delta);}else navigate(delta);}
 $('menu').onclick=back;$('prev').onclick=()=>sideKey(-1);$('next').onclick=()=>sideKey(1);$('play').onclick=togglePlay;$('select').onclick=selectItem;
-let drag=null,suppressUntil=0;
+let drag=null,swallowClick=false;
 function setCenterPressed(down){
   const el=$('select');if(!el)return;
   if(down){el.style.backgroundColor='#9e79d83b';el.style.boxShadow='inset 0 2px 7px #1a0c3080';}
@@ -399,10 +399,16 @@ function endDrag(e){
   if(!drag||drag.id!==e.pointerId)return;
   if(e.type!=='pointercancel'&&drag.ring)trackAngle(Math.atan2(e.clientY-drag.cy,e.clientX-drag.cx));
   const moved=drag.moved;drag=null;setCenterPressed(false);
-  if(moved)suppressUntil=performance.now()+250;
+  if(moved)swallowClick=true;
 }
+window.addEventListener('pointerdown',()=>{swallowClick=false;},true);
 window.addEventListener('pointerup',endDrag);window.addEventListener('pointercancel',endDrag);
-$('wheel').addEventListener('click',e=>{if(performance.now()<suppressUntil){e.preventDefault();e.stopImmediatePropagation();}},true);
+$('wheel').addEventListener('click',e=>{
+  if(!swallowClick)return;
+  swallowClick=false;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+},true);
 $('wheel').addEventListener('wheel',e=>{e.preventDefault();navigate(Math.sign(e.deltaY));},{passive:false});
 window.addEventListener('keydown',e=>{
   if($('help').open || e.ctrlKey||e.metaKey||e.altKey||e.target.matches('input,textarea,select'))return;

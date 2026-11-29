@@ -147,6 +147,7 @@ public enum NavCommand: Equatable, Sendable {
     case openImport
     case openSettings
     case openAlbum(AlbumKey)
+    case play(TrackID)
     case importFinished(added: Int)
     case toggleCollection
 }
@@ -265,6 +266,16 @@ public func reduce(_ state: NavigationState, _ command: NavCommand, tracks: [Tra
         push(&state, .album(key, index: 0))
         state.surface = .player
         return NavStep(state: state, effect: .none)
+    case .play(let id):
+        state.selectedTrackID = id
+        state.surface = .player
+        if case .nowPlaying = state.page {
+            return NavStep(
+                state: state,
+                effect: NavEffect(feedback: cue(.centerPress, state.settings), transport: .play(id), present: nil)
+            )
+        }
+        return perform(&state, .play(id), tracks: tracks, feedback: cue(.centerPress, state.settings))
     case .toggleCollection:
         state.collection = state.collection == .owned ? .demo : .owned
         state.selectedTrackID = nil

@@ -359,6 +359,35 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertEqual(importFailure(for: POSIXError(.EIO)), .unreadable)
     }
 
+    func testSavedWheelAndLCDReloadAndOlderJSONKeepsTheDefaults() throws {
+        let old = Data(#"{"shell":"smoke","haptics":false,"clicks":true}"#.utf8)
+        let decoded = try JSONDecoder().decode(PlayerSettings.self, from: old)
+        XCTAssertEqual(
+            decoded,
+            PlayerSettings(shell: .smoke, wheel: .original, lcd: .blue, haptics: false, clicks: true)
+        )
+
+        let root = try Fixture.makeRoot()
+        let created = try LibraryStore(root: root)
+        created.close()
+        let sql = try SQL(path: root.appendingPathComponent("index.sqlite").path)
+        try sql.run(
+            "INSERT INTO meta(key, value) VALUES('settings', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [.text(String(decoding: old, as: UTF8.self))]
+        )
+        sql.close()
+        let reading = try LibraryStore(root: root)
+        let loaded = try reading.loadSettings()
+        reading.close()
+        XCTAssertEqual(loaded, decoded)
+
+        let store = try LibraryStore(root: root)
+        let saved = PlayerSettings(shell: .glacier, wheel: .plum, lcd: .green, haptics: true, clicks: true)
+        try store.saveSettings(saved)
+        store.close()
+        XCTAssertEqual(try LibraryStore(root: root).loadSettings(), saved)
+    }
+
     private static func mint() -> TrackID {
         TrackID(rawValue: "id-\(UUID().uuidString.lowercased())")!
     }

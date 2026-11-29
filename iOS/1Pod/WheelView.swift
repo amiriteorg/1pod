@@ -16,7 +16,6 @@ struct WheelView: View {
     var body: some View {
         GeometryReader { geo in
             let side = min(geo.size.width, geo.size.height)
-            let targets = wheelTargets(diameter: Double(side))
             ZStack {
                 Circle().fill(Color.black)
                 tickMarks(side: side)
@@ -32,19 +31,36 @@ struct WheelView: View {
             }
             .frame(width: side, height: side)
             .contentShape(Circle())
-            .overlay {
-                ZStack {
-                    ForEach(WheelKey.allCases, id: \.self) { key in
-                        keyControl(key, targets: targets, side: side)
-                    }
-                }
-                .frame(width: side, height: side)
-                .allowsHitTesting(false)
-            }
-            .accessibilityElement(children: .contain)
+            .background { keyboardShortcuts }
+            .accessibilityElement(children: .ignore)
             .accessibilityLabel("Click wheel")
+            .accessibilityAction(named: Text(accessibilityLabel(for: .up))) { perform(command(for: .up)) }
+            .accessibilityAction(named: Text(accessibilityLabel(for: .down))) { perform(command(for: .down)) }
+            .accessibilityAction(named: Text(accessibilityLabel(for: .left))) { perform(command(for: .left)) }
+            .accessibilityAction(named: Text(accessibilityLabel(for: .right))) { perform(command(for: .right)) }
+            .accessibilityAction(named: Text(accessibilityLabel(for: .escape))) { perform(command(for: .escape)) }
+            .accessibilityAction(named: Text(accessibilityLabel(for: .enter))) { perform(command(for: .enter)) }
+            .accessibilityAction(named: Text(accessibilityLabel(for: .space))) { perform(command(for: .space)) }
             .highPriorityGesture(drag(side: side))
         }
+    }
+
+    private var keyboardShortcuts: some View {
+        ZStack {
+            ForEach(WheelKey.allCases, id: \.self) { key in
+                Button {
+                    perform(command(for: key))
+                } label: {
+                    Color.clear
+                }
+                .frame(width: 1, height: 1)
+                .buttonStyle(.plain)
+                .keyboardShortcut(keyEquivalent(key), modifiers: [])
+                .accessibilityHidden(true)
+            }
+        }
+        .frame(width: 1, height: 1)
+        .accessibilityHidden(true)
     }
 
     private func tickMarks(side: CGFloat) -> some View {
@@ -65,35 +81,6 @@ struct WheelView: View {
             .offset(x: x, y: y)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
-    }
-
-    private func keyControl(_ key: WheelKey, targets: [WheelTarget], side: CGFloat) -> some View {
-        let rect = placement(for: key, targets: targets, side: side)
-        return Button {
-            perform(command(for: key))
-        } label: {
-            Color.clear
-        }
-        .frame(width: rect.width, height: rect.height)
-        .position(x: rect.midX, y: rect.midY)
-        .buttonStyle(.plain)
-        .keyboardShortcut(keyEquivalent(key), modifiers: [])
-        .accessibilityLabel(accessibilityLabel(for: key))
-        .accessibilityAddTraits(.isButton)
-    }
-
-    private func placement(for key: WheelKey, targets: [WheelTarget], side: CGFloat) -> CGRect {
-        switch command(for: key) {
-        case .control(let control):
-            guard let target = targets.first(where: { $0.control == control }) else {
-                return CGRect(x: side / 2 - 22, y: side / 2 - 22, width: 44, height: 44)
-            }
-            return CGRect(x: target.x, y: target.y, width: target.width, height: target.height)
-        case .steps(let steps) where steps < 0:
-            return CGRect(x: side - 44, y: 0, width: 44, height: 44)
-        default:
-            return CGRect(x: 0, y: max(0, side - 44), width: 44, height: 44)
-        }
     }
 
     private func keyEquivalent(_ key: WheelKey) -> KeyEquivalent {
