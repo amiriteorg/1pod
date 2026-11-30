@@ -134,7 +134,11 @@ final class AppModel {
     /// Which songs belong to one album, for lending each other a cover.
     @ObservationIgnored private var mates = AlbumMates([])
     var demo: [Track]
-    var notice = ""
+    var notice = "" {
+        didSet { notices += 1 }
+    }
+    /// Goes up with each notice, so the same one given again is shown again.
+    private(set) var notices = 0
     var showFileImporter = false
     var showFolderImporter = false
 

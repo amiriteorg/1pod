@@ -120,7 +120,7 @@ struct LCDScreens: View {
         .foregroundStyle(Theme.lcdInk)
         .overlay(alignment: .bottom) { bannerView(metrics) }
         .onChange(of: page) { _, new in remember(new, metrics) }
-        .onChange(of: model.notice) { _, text in show(text) }
+        .onChange(of: model.notices) { show(model.notice) }
         .onAppear { show(model.notice) }
     }
 
@@ -347,13 +347,14 @@ struct LCDScreens: View {
                         .frame(height: 13 * m.unit)
                         // A live stream has no length to be part way through.
                         .opacity(track.id.isRadio ? 0 : 1)
+                        .accessibilityHidden(track.id.isRadio)
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: seek)
                         .accessibilityLabel("Playback position")
                         .accessibilityValue(clock(model.elapsed))
                         HStack {
                             Text(clock(model.elapsed))
                             Spacer()
-                            Text(track.id.isRadio ? "On air" : model.duration > 0 ? "−" + clock(max(0, model.duration - model.elapsed)) : "–:––")
+                            Text(track.id.isRadio ? (model.isPlaying ? "On air" : "Paused") : model.duration > 0 ? "−" + clock(max(0, model.duration - model.elapsed)) : "–:––")
                         }
                         .font(.lcd(13.5 * m.unit).monospacedDigit())
                         .padding(.top, 5 * m.unit)
@@ -480,13 +481,15 @@ struct LCDRowView: View {
                     .stroke(style: StrokeStyle(lineWidth: 2.4 * metrics.unit, lineCap: .round, lineJoin: .round))
                     .frame(width: 6 * metrics.unit, height: 11 * metrics.unit)
             } else {
-                // A short hint, such as the format or a count, is never cut to make room for a
-                // long title: the title is what gives way. A long one, such as an artist, shares the row.
+                // A hint takes what it needs, up to a third of the row, and the title gives way. Given
+                // what a long title left over, an artist's name came down to a letter.
                 Text(row.hint)
                     .font(.lcd(metrics.row * 0.46, strong: false))
                     .lineLimit(1)
-                    .fixedSize(horizontal: row.hint.count <= 8, vertical: false)
-                    .layoutPriority(row.hint.count <= 8 ? 1 : -1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: metrics.size.width * 0.34, alignment: .trailing)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(1)
                     .opacity(selected ? 0.92 : 0.62)
             }
         }

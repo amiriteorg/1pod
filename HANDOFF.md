@@ -59,9 +59,19 @@ On 2026-11-30 the owner asked for a music server they can host for the family. 1
 
 The owner's first message also suggested Apple Music beside it. On 2026-11-30 the owner decided against it: 1Pod has no streaming catalog. Do not add MusicKit.
 
-Later on 2026-11-30, after build 20261130.1200, the owner asked for playable radio stations and a better cover finder, and said small visual glitches were still there. The owner declined opening the Simulator for this work, so **nothing below has been run on a Simulator or a phone**. It was compiled for the Simulator, and checked as follows. The package suite is 103 tests.
+Later on 2026-11-30, after build 20261130.1200, the owner asked for playable radio stations and a better cover finder, said small visual glitches were still there, and that the lock screen did not follow the music in the background. The package suite is 105 tests. Run in the Simulator, an iPhone 17 Pro Max on iOS 27.0, and checked on the Mac as below. Not run on a phone.
 
-- **Covers.** Files in nine formats made by ffmpeg, and eight more by mutagen in awkward shapes, were read before and after: six of the first nine gave nothing before. All give what they hold now. MusicBrainz was answering 502 and dropping connections that afternoon, so the new online search has been tested on replies in its format and not against the live service. The Cover Art Archive was dropping connections too, on some sizes of an album and not others, which is why a picture is now asked for again and at other sizes.
+In the Simulator:
+
+- A library made by build 20261130.1200 opened, and was read again once. A folder with M4A (AAC and ALAC), AIFF, WAV, an MP3 with an APE tag and one with an unsynchronised ID3 tag came in with six titles and six covers.
+- Radio, against Navidrome 0.64.2 and a silent test station: the list, a live MP3 and AAC, a station behind a .pls and one behind an .m3u, the song title changing on Now Playing, next and previous, pause and play, a dead address and one that is only HTTP, each with its message.
+- In the background, read back from the running app: a song that follows on by itself, six times, and Next from the remote command, twice, each with its title, artist, album, length, cover and place in the list. Build 20261130.1200 in the same test still said the first song after Next and never had a length.
+- Online lookup with MusicBrainz down: three albums with no cover each got the right one, through Wikidata, without being opened.
+- Page changes: 22 recorded and no flash frames. The old build's recordings have none either, so the Simulator cannot show that fault. About one change in ten stands still for a quarter second there, in the old build too. The main thread is then waiting on the Simulator's graphics driver.
+
+On the Mac:
+
+- **Covers.** Files in nine formats made by ffmpeg, and eight more by mutagen in awkward shapes, were read before and after: six of the first nine gave nothing before. All give what they hold now. MusicBrainz was answering 502 and dropping connections that afternoon, so the new MusicBrainz search has been tested on replies in its format and not against the live service. Wikidata was run live: alone, it found 30 of 40 albums tagged the way people tag them. The Cover Art Archive was dropping connections too, on some sizes of an album and not others, which is why a picture is now asked for again and at other sizes.
 - **Radio.** Navidrome 0.64.2's own station list was read, and AVPlayer on the Mac played a live MP3 and AAC, reported the song title, and followed the lists. Of ten real stations listed over plain HTTP, eight played over HTTPS. One host no longer exists and one has a bad certificate.
 - **Page changes.** A program running the old slide in an invisible window logged the arriving page in its final place, before being moved off the side, on 25 of 25 changes. With the new one it starts off the side, or carries on from where it was when a press comes mid-slide. The work done per click was measured and is not the cause: under a millisecond for 3000 songs, but for Playlists at two.
 
@@ -88,9 +98,9 @@ Nobody has run or reported on these.
 - the large import on the phone itself: the memory and the copy were measured in the Simulator, where storage is the Mac's
 - reading covers back out of a large library on the first launch of this version, and how long that takes
 - Online lookup inside the app. The search was run from the Mac, not through the app's own queue and retries
-- radio stations in the app: tuning, titles on the LCD and the lock screen, next and previous, a lost connection, a station that is a list
-- the new page slide, the title that moves with it, and the scrolling names as drawn
-- the second reading of an older library, and how long it takes
+- radio on a phone, a station's title on its lock screen, and a connection that is lost
+- whether the page changes look right on a phone, where the fault was seen
+- how long the second reading of a large older library takes
 - the music server on a phone, over the internet or Tailscale, and against any server other than Navidrome 0.64.2
 - `Server/compose.yaml` running: it was only validated with `docker compose config`
 - playback after the originals are moved
