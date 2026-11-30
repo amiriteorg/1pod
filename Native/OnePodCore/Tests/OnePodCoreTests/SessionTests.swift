@@ -118,6 +118,34 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(controller.track?.format, .flac)
         XCTAssertTrue(engine.isPlaying)
     }
+
+    func testTheLockScreenIsToldWhenWhatItShowsIsNoLongerTrue() {
+        func info(_ title: String = "Shout", duration: Double = 300, elapsed: Double, rate: Double = 1) -> NowPlayingInfo {
+            NowPlayingInfo(title: title, artist: "Tears for Fears", album: "Songs From The Big Chair", duration: duration, elapsed: elapsed, rate: rate)
+        }
+        var gate = NowPlayingGate()
+        XCTAssertTrue(gate.isStale(info(elapsed: 0), now: 100))
+        XCTAssertTrue(gate.pass(info(elapsed: 0), extra: "a", now: 100))
+        // It moves by itself: ten seconds on, at ten seconds, there is nothing to tell.
+        XCTAssertEqual(gate.shown(at: 110), 10)
+        XCTAssertFalse(gate.pass(info(elapsed: 10), extra: "a", now: 110))
+        XCTAssertFalse(gate.pass(info(elapsed: 10.8), extra: "a", now: 110))
+        // Another song, as at the end of one or from a button on the lock screen.
+        XCTAssertTrue(gate.pass(info("The Working Hour", duration: 0, elapsed: 0), extra: "b", now: 111))
+        // Its length, once it is known.
+        XCTAssertTrue(gate.pass(info("The Working Hour", duration: 390, elapsed: 0.2), extra: "b", now: 111.2))
+        // It stood still while it loaded, so the playhead is ahead of the sound.
+        XCTAssertFalse(gate.isStale(info("The Working Hour", duration: 390, elapsed: 0.2), now: 112))
+        XCTAssertTrue(gate.pass(info("The Working Hour", duration: 390, elapsed: 0.3), extra: "b", now: 114))
+        // A seek, a pause, a cover that came later, and a place in another list.
+        XCTAssertTrue(gate.pass(info("The Working Hour", duration: 390, elapsed: 200), extra: "b", now: 115))
+        XCTAssertTrue(gate.pass(info("The Working Hour", duration: 390, elapsed: 201, rate: 0), extra: "b", now: 116))
+        XCTAssertFalse(gate.pass(info("The Working Hour", duration: 390, elapsed: 201, rate: 0), extra: "b", now: 900), "paused, it stays")
+        XCTAssertTrue(gate.pass(info("The Working Hour", duration: 390, elapsed: 201, rate: 0), extra: "c", now: 901))
+        // Asked to say it again, it does.
+        gate.reset()
+        XCTAssertTrue(gate.pass(info("The Working Hour", duration: 390, elapsed: 201, rate: 0), extra: "c", now: 902))
+    }
 }
 
 private final class LoadLog: PlaybackEngine {

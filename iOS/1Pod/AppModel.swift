@@ -71,8 +71,12 @@ final class AppModel {
     private var cloudSiblings: [CloudItem] = []
     private var cloudJob: Task<Void, Never>?
     private var importJob: Task<Void, Never>?
+    /// What the lock screen was told last.
+    @ObservationIgnored private var gate = NowPlayingGate()
+    /// Held while one track gives way to the next, so the app is not put to sleep in between.
+    @ObservationIgnored private var awake = UIBackgroundTaskIdentifier.invalid
     /// The sleeve drawn for a track with no cover, as a picture for the lock screen.
-    @ObservationIgnored private var blankSleeve: UIImage?
+    @ObservationIgnored private lazy var blankSleeve = Self.drawBlankSleeve()
     /// The playing track's cover at full size, read from its file for the lock screen.
     @ObservationIgnored private var sharpCover: (id: TrackID, image: UIImage?)?
     @ObservationIgnored private var sharpJob: Task<Void, Never>?
@@ -199,8 +203,10 @@ final class AppModel {
             try? playback.restore(checkpoint, track: track, url: url)
             if let feed = podcasts.show(of: track.id) { queue = episodeTracks(of: feed) }
         }
+        // Told on the main queue, and acted on there and then. In the background every moment
+        // with no sound is one in which the phone may put the app to sleep.
         engine.onEnded = { [weak self] in
-            Task { @MainActor in self?.trackEnded() }
+            MainActor.assumeIsolated { self?.trackEnded() }
         }
         engine.onChange = { [weak self] in
             MainActor.assumeIsolated { self?.refreshPlayback() }
@@ -222,6 +228,8 @@ final class AppModel {
             self.owned = Self.labelled(self.owned, by: self.podcasts)
         }
         lookup.onArrival = { [weak self] in self?.publishNowPlaying() }
+        server.onArrival = { [weak self] in self?.publishNowPlaying() }
+        podcasts.onCover = { [weak self] in self?.publishNowPlaying() }
         // The home menu has a Music server row while the listener is signed in to one.
         navigation.settings.server = server.account != nil
         server.onAccountChange = { [weak self] in
@@ -240,6 +248,16 @@ final class AppModel {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.screenBrightness = Double(UIScreen.main.brightness) }
+        }
+        for name in [UIApplication.didEnterBackgroundNotification, UIApplication.willEnterForegroundNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.refreshPlayback()
+                    self.gate.reset()
+                    self.publishNowPlaying()
+                }
+            }
         }
         UIDevice.current.isBatteryMonitoringEnabled = true
         readBattery()
@@ -1035,6 +1053,7 @@ final class AppModel {
     /// under another name, and then it is given up on and said so.
     private func radioFailed(_ track: Track) {
         guard streamFailure != track.id else { return }
+        stayAwake()
         let key = track.id.rawValue
         // It was playing and the connection was lost: the same address again, unless that just happened.
         if elapsed > 3, let url = radioChoices[key]?.first, Date.now.timeIntervalSince(lastReconnect) > 10 {
@@ -1376,6 +1395,11 @@ final class AppModel {
         }
         if abs(position - elapsed) > 0.05 { elapsed = position }
         if abs(length - duration) > 0.01 { duration = length }
+        // The lock screen moves its playhead by itself. Where that is no longer where the sound
+        // is, or a length has become known, it is told again.
+        if let track = playback.track ?? currentTrack, gate.isStale(info(for: track), now: ProcessInfo.processInfo.systemUptime) {
+            publishNowPlaying()
+        }
         // A stream that could not be opened says so, once, instead of sitting at 0:00.
         if engine.failed, let track = playback.track, track.id.isRadio { radioFailed(track) }
         if engine.failed, let track = playback.track, track.id.isFromServer, streamFailure != track.id {
@@ -1537,6 +1561,8 @@ final class AppModel {
     }
 
     private func apply(_ request: TransportRequest) {
+        // However it was asked for, from the wheel or from the lock screen, the lock screen is told.
+        defer { publishNowPlaying() }
         switch request {
         case .toggle:
             if playback.engine.isPlaying {
@@ -1546,6 +1572,7 @@ final class AppModel {
                 return
             }
         case .play(let id):
+            stayAwake()
             // A track chosen from a playlist or a search plays on through that list.
             queue = queueForNextPlay
             queueForNextPlay = nil
@@ -1566,6 +1593,7 @@ final class AppModel {
             // There is nowhere to seek to in a live stream.
             if navigation.settings.haptics { haptics.bump() }
         case .skip(let delta):
+            stayAwake()
             if delta > 0 { countIfHeard() }
             try? playback.skip(delta: delta, tracks: playingList, url: { self.fileURL($0) })
             navigation.selectedTrackID = playback.track?.id ?? navigation.selectedTrackID
@@ -1637,6 +1665,7 @@ final class AppModel {
     }
 
     private func trackEnded() {
+        stayAwake()
         if let track = playback.track, track.id.isRadio {
             // A station does not end. Its connection did, so it is made again, unless that just happened.
             guard let url = fileURL(track), Date.now.timeIntervalSince(lastReconnect) > 10 else {
@@ -1667,33 +1696,61 @@ final class AppModel {
         refreshPlayback()
     }
 
-    private func publishNowPlaying() {
-        guard let track = playback.track ?? currentTrack else { return }
-        let list = playingList
-        // The lock screen leads with the song a station says it is playing.
+    /// What the lock screen, the Dynamic Island and the rest are told about a track.
+    private func info(for track: Track) -> NowPlayingInfo {
+        // They lead with the song a station says it is playing.
         var shown = track
         if track.id.isRadio, !radioTitle.isEmpty {
             shown.title = radioTitle
             shown.artist = track.title
         }
-        system.update(
-            nowPlayingInfo(
-                track: shown,
-                position: playback.engine.position,
-                duration: playback.engine.duration,
-                playing: playback.engine.isPlaying
-            ),
-            cover: systemCover(for: track),
-            index: list.firstIndex { $0.id == track.id },
-            count: list.count,
-            live: track.id.isRadio
+        let known = playback.engine.duration
+        return nowPlayingInfo(
+            track: shown,
+            position: playback.engine.position,
+            duration: known > 0 ? known : expectedDuration(),
+            playing: playback.engine.isPlaying
         )
+    }
+
+    private func publishNowPlaying() {
+        guard let track = playback.track ?? currentTrack else { return }
+        let list = playingList
+        let index = list.firstIndex { $0.id == track.id }
+        let cover = systemCover(for: track)
+        let info = info(for: track)
+        let extra = "\(track.id.rawValue)|\(cover?.key ?? "")|\(index ?? -1)|\(list.count)"
+        guard gate.pass(info, extra: extra, now: ProcessInfo.processInfo.systemUptime) else { return }
+        system.update(info, cover: cover, index: index, count: list.count, live: track.id.isRadio)
+    }
+
+    /// Asks the phone for a little time while a track gives way to the next. With the app in the
+    /// background and no sound, it could otherwise be put to sleep before the next one starts.
+    private func stayAwake() {
+        guard awake == .invalid else { return }
+        awake = UIApplication.shared.beginBackgroundTask(withName: "next track") { [weak self] in
+            MainActor.assumeIsolated { self?.letSleep() }
+        }
+        Task { [weak self] in
+            for _ in 0..<100 {
+                try? await Task.sleep(for: .milliseconds(200))
+                guard let self, self.awake != .invalid else { return }
+                if self.engine.isAdvancing || !self.engine.isPlaying { break }
+            }
+            self?.letSleep()
+        }
+    }
+
+    private func letSleep() {
+        guard awake != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(awake)
+        awake = .invalid
     }
 
     /// The picture iOS shows for a track outside the app: on the lock screen, in Control Center
     /// and in the Dynamic Island. It is the cover the LCD shows. A track with none gets the same
     /// sleeve the LCD draws for it, so those screens are never left with an empty square.
-    private func systemCover(for track: Track) -> (key: String, image: UIImage) {
+    private func systemCover(for track: Track) -> (key: String, image: UIImage)? {
         if let sharp = sharpCover, sharp.id == track.id, let image = sharp.image {
             return (track.id.rawValue + "/full", image)
         }
@@ -1704,12 +1761,29 @@ final class AppModel {
         if let name = sleeveAsset(track.album), let image = UIImage(named: name) {
             return ("sleeve/" + name, image)
         }
-        if blankSleeve == nil {
-            let renderer = ImageRenderer(content: SleeveArt(album: "", missing: true, image: nil).frame(width: 600, height: 600))
-            renderer.scale = 1
-            blankSleeve = renderer.uiImage
+        return ("sleeve/blank", blankSleeve)
+    }
+
+    /// The sleeve the LCD draws for a file with no cover, drawn here without the graphics
+    /// processor, which an app in the background may not use.
+    private static func drawBlankSleeve() -> UIImage {
+        let side: CGFloat = 600
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { context in
+            let pen = context.cgContext
+            pen.setFillColor(UIColor(Theme.lcdTitle).cgColor)
+            pen.fill(CGRect(x: 0, y: 0, width: side, height: side))
+            pen.setStrokeColor(UIColor(Theme.lcdRule).cgColor)
+            pen.setLineWidth(side * 0.02)
+            for ring in 1..<6 {
+                let inset = CGFloat(ring) * side * 0.075
+                pen.strokeEllipse(in: CGRect(x: 0, y: 0, width: side, height: side).insetBy(dx: inset, dy: inset))
+            }
+            pen.setFillColor(UIColor(Theme.lcdInk).withAlphaComponent(0.8).cgColor)
+            pen.fillEllipse(in: CGRect(x: side * 0.45, y: side * 0.45, width: side * 0.1, height: side * 0.1))
         }
-        return ("sleeve/blank", blankSleeve ?? UIImage())
     }
 
     /// The library keeps covers small. The lock screen can show one across the whole display, so

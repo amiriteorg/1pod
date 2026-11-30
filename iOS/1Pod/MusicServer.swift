@@ -31,6 +31,8 @@ final class MusicServer {
     var work: [String: String] = [:]
     /// Goes up when a cover arrives, so whatever asked for it draws again.
     private(set) var arrivals = 0
+    /// Called when a cover has arrived, for whoever shows covers outside the views.
+    @ObservationIgnored var onArrival: (() -> Void)?
     /// Called when the listener signs in or out.
     @ObservationIgnored var onAccountChange: (() -> Void)?
 
@@ -294,6 +296,7 @@ final class MusicServer {
             await PageClock.settled()
             hold(image, id)
             arrivals += 1
+            onArrival?()
         }
         return nil
     }

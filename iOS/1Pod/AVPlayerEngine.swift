@@ -110,6 +110,9 @@ final class AVPlayerEngine: PlaybackEngine {
 
     func pause() { player.pause() }
 
+    /// True only while sound is moving: not while it loads.
+    var isAdvancing: Bool { player.timeControlStatus == .playing }
+
     /// True from the moment play is asked for, so the display does not show Paused while audio buffers.
     var isPlaying: Bool {
         switch player.timeControlStatus {

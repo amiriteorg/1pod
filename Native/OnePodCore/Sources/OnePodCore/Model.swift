@@ -335,6 +335,42 @@ public struct NowPlayingInfo: Equatable, Sendable {
     }
 }
 
+/// Decides when the lock screen has to be told again. Between two tellings the system moves the
+/// playhead by itself, so it is told when something changed, or when the playhead it must be
+/// showing is no longer where the sound is.
+public struct NowPlayingGate: Equatable, Sendable {
+    private var last: NowPlayingInfo?
+    private var also = ""
+    private var at: TimeInterval = 0
+
+    public init() {}
+
+    /// What the system shows as the playhead at a moment, from what it was told last.
+    public func shown(at now: TimeInterval) -> TimeInterval? {
+        last.map { $0.elapsed + max(0, now - at) * $0.rate }
+    }
+
+    /// True when the names, the length, the rate or the playhead are not what was told.
+    public func isStale(_ info: NowPlayingInfo, now: TimeInterval) -> Bool {
+        guard let last, let shown = shown(at: now) else { return true }
+        return info.title != last.title || info.artist != last.artist || info.album != last.album
+            || info.rate != last.rate || abs(info.duration - last.duration) > 0.5 || abs(info.elapsed - shown) > 1
+    }
+
+    /// Records a telling and says whether it has to be made. `extra` is whatever else is shown:
+    /// which cover, and where the track is in its list.
+    public mutating func pass(_ info: NowPlayingInfo, extra: String, now: TimeInterval) -> Bool {
+        guard extra != also || isStale(info, now: now) else { return false }
+        last = info
+        also = extra
+        at = now
+        return true
+    }
+
+    /// The next telling is made whatever it says.
+    public mutating func reset() { last = nil }
+}
+
 public func nowPlayingInfo(track: Track, position: TimeInterval, duration: TimeInterval, playing: Bool) -> NowPlayingInfo {
     NowPlayingInfo(
         title: track.title,
