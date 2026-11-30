@@ -42,6 +42,8 @@ final class PodcastLibrary {
     @ObservationIgnored private let scratch: URL
     @ObservationIgnored private let coverFolder: URL
     @ObservationIgnored private var coverAsked: Set<String> = []
+    /// Covers read back from the phone. Not observed: they are found while a view is being drawn.
+    @ObservationIgnored private var kept: [String: UIImage] = [:]
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var refreshed: [String: Date] = [:]
     @ObservationIgnored private lazy var downloader = Downloader { [weak self] event in
@@ -87,19 +89,20 @@ final class PodcastLibrary {
 
     /// The show's cover, or nil while it is being fetched. It is kept on disk after the first fetch.
     func cover(for feed: String) -> UIImage? {
-        if let image = covers[feed] { return image }
+        if let image = covers[feed] ?? kept[feed] { return image }
         guard coverAsked.insert(feed).inserted else { return nil }
         let local = coverFolder.appendingPathComponent(coverCacheKey(artist: "podcast", album: feed) + ".jpg")
+        // One fetched before is on the phone. It is read here and now, so it is in place when the page slides in.
+        if let data = try? Data(contentsOf: local), let image = Lookup.picture(data) {
+            kept[feed] = image
+            return image
+        }
         let address = coverAddress[feed]
         Task {
-            if let image = UIImage(contentsOfFile: local.path) {
-                covers[feed] = image
-                return
-            }
             guard let address, let url = URL(string: address),
                   let (bytes, response) = try? await URLSession.shared.data(for: Self.request(secureURL(url))),
                   (response as? HTTPURLResponse)?.statusCode == 200,
-                  let image = UIImage(data: bytes)
+                  let image = Lookup.picture(bytes)
             else {
                 // No address yet, or the fetch failed. Let a later request try again.
                 coverAsked.remove(feed)

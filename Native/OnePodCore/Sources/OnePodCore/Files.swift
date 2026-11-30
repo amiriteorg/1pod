@@ -2,10 +2,20 @@ import Foundation
 
 protocol FileStaging {
     func writePartial(from source: URL, name: String) throws -> Int64
+    /// Takes a file that was copied for this import already, instead of copying it again.
+    func adoptPartial(from source: URL, name: String) throws -> Int64
     func promotePartial(name: String, to finalName: String) throws
     func remove(_ relative: String) throws
     func exists(_ relative: String) -> Bool
     func byteCount(_ relative: String) -> Int64?
+}
+
+extension FileStaging {
+    func adoptPartial(from source: URL, name: String) throws -> Int64 {
+        let count = try writePartial(from: source, name: name)
+        try? FileManager.default.removeItem(at: source)
+        return count
+    }
 }
 
 struct POSIXFileStaging: FileStaging {
@@ -21,6 +31,18 @@ struct POSIXFileStaging: FileStaging {
         let handle = try FileHandle(forWritingTo: destination)
         try handle.synchronize()
         try handle.close()
+        return count
+    }
+
+    /// A rename when the copy is on the same volume, which it is for the app's own scratch folder.
+    func adoptPartial(from source: URL, name: String) throws -> Int64 {
+        let destination = url(name)
+        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if FileManager.default.fileExists(atPath: destination.path) {
+            try FileManager.default.removeItem(at: destination)
+        }
+        try FileManager.default.moveItem(at: source, to: destination)
+        guard let count = byteCount(name) else { throw ImportFailureReason.unreadable }
         return count
     }
 
@@ -56,6 +78,16 @@ struct POSIXFileStaging: FileStaging {
     }
 }
 
+/// Runs `body` with a pool of its own, so what it leaves behind is freed when it returns
+/// and not when the caller's run loop next turns.
+func drained<T>(_ body: () throws -> T) rethrows -> T {
+    #if canImport(ObjectiveC)
+    return try autoreleasepool(invoking: body)
+    #else
+    return try body()
+    #endif
+}
+
 func streamCopy(from source: URL, to destination: URL) throws -> Int64 {
     let input = try FileHandle(forReadingFrom: source)
     defer { try? input.close() }
@@ -63,11 +95,18 @@ func streamCopy(from source: URL, to destination: URL) throws -> Int64 {
     let output = try FileHandle(forWritingTo: destination)
     defer { try? output.close() }
     var total: Int64 = 0
-    while true {
-        let chunk = try input.read(upToCount: 1024 * 1024)
-        guard let chunk, !chunk.isEmpty else { break }
-        try output.write(contentsOf: chunk)
-        total += Int64(chunk.count)
+    var more = true
+    while more {
+        // One megabyte is alive at a time. Without the pool every chunk of every file stayed
+        // until the caller was done, and a selection of large files ran the app out of memory.
+        try drained {
+            guard let chunk = try input.read(upToCount: 1024 * 1024), !chunk.isEmpty else {
+                more = false
+                return
+            }
+            try output.write(contentsOf: chunk)
+            total += Int64(chunk.count)
+        }
     }
     return total
 }
@@ -98,6 +137,71 @@ public func audioFiles(in directory: URL) -> [URL] {
         }
     }
     return files.sorted { $0.path < $1.path }
+}
+
+/// One audio file inside something the listener picked.
+public struct PickedFile: Equatable, Sendable {
+    public var fileURL: URL
+    public var relativePath: String
+    public var modifiedAtMillis: Int64
+    public var byteLength: Int64
+
+    public init(fileURL: URL, relativePath: String, modifiedAtMillis: Int64, byteLength: Int64) {
+        self.fileURL = fileURL
+        self.relativePath = relativePath
+        self.modifiedAtMillis = modifiedAtMillis
+        self.byteLength = byteLength
+    }
+}
+
+public struct PickedSelection: Equatable, Sendable {
+    public var isFolder: Bool
+    public var files: [PickedFile]
+}
+
+/// What a picked file or folder holds, in the order it is imported. Nil when nothing is there.
+public func pickedFiles(at url: URL) -> PickedSelection? {
+    var isDirectory: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { return nil }
+    let folder = isDirectory.boolValue
+    let files = (folder ? audioFiles(in: url) : [url]).map { file -> PickedFile in
+        let values = try? file.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+        let modified = (values?.contentModificationDate?.timeIntervalSince1970 ?? 0) * 1000
+        return PickedFile(
+            fileURL: file,
+            relativePath: folder ? libraryRelativePath(root: url, file: file) : file.lastPathComponent,
+            modifiedAtMillis: Int64(modified),
+            byteLength: Int64(values?.fileSize ?? 0)
+        )
+    }
+    return PickedSelection(isFolder: folder, files: files)
+}
+
+/// The picture an album folder carries beside its songs: cover.jpg, folder.jpg and the like.
+/// A folder holding exactly one picture is taken to mean that one.
+public func folderCover(in directory: URL) -> URL? {
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+    let pictures = names.filter { name in
+        !name.hasPrefix(".") && ["jpg", "jpeg", "png", "webp"].contains((name as NSString).pathExtension.lowercased())
+    }.sorted()
+    let wanted = ["cover", "folder", "front", "album", "albumart", "albumartsmall", "artwork"]
+    for stem in wanted {
+        if let match = pictures.first(where: { ($0 as NSString).deletingPathExtension.lowercased() == stem }) {
+            return directory.appendingPathComponent(match)
+        }
+    }
+    return pictures.count == 1 ? directory.appendingPathComponent(pictures[0]) : nil
+}
+
+/// The cover an album folder carries, as a picture. Nil when there is none, or when the file
+/// with a cover's name is not a picture or is too large to be one.
+public func folderArtwork(in directory: URL) -> EmbeddedArtwork? {
+    guard let file = folderCover(in: directory),
+          let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+          size > 0, size < EmbeddedArtwork.maxBytes,
+          let bytes = try? Data(contentsOf: file), EmbeddedArtwork.kind(of: bytes) != nil
+    else { return nil }
+    return EmbeddedArtwork(mime: "", bytes: bytes)
 }
 
 public func libraryRelativePath(root: URL, file: URL) -> String {

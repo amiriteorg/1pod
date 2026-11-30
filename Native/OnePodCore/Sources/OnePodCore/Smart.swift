@@ -119,6 +119,16 @@ public enum SmartPlaylist: String, Codable, Equatable, Sendable, CaseIterable {
     case lossless
     case topRated
 
+    /// How long the list may get. A "latest" or a "most" is a short list. The others are every
+    /// track that fits, or the count beside them would stop meaning anything.
+    public var cap: Int {
+        switch self {
+        case .todaysMix: return 25
+        case .recentlyAdded, .mostPlayed, .recentlyPlayed: return 50
+        case .unplayed, .lossless, .topRated: return .max
+        }
+    }
+
     public var title: String {
         switch self {
         case .todaysMix: return "Today's Mix"
@@ -184,8 +194,9 @@ public func smartPlaylist(
     tracks: [Track],
     history: PlayHistory,
     day: Int,
-    limit: Int = 50
+    limit: Int? = nil
 ) -> [Track] {
+    let limit = limit ?? kind.cap
     let playable = tracks.filter(\.available)
     func record(_ track: Track) -> PlayRecord { history[track.id.rawValue] ?? PlayRecord() }
     let result: [Track]
@@ -278,7 +289,7 @@ private func musicBrainz(_ path: String, query: String) -> URL? {
     parts?.queryItems = [
         URLQueryItem(name: "query", value: query),
         URLQueryItem(name: "fmt", value: "json"),
-        URLQueryItem(name: "limit", value: "3"),
+        URLQueryItem(name: "limit", value: "5"),
     ]
     return parts?.url
 }
@@ -301,6 +312,93 @@ public func coverLookupURL(artist: String, album: String) -> URL? {
     let by = artist.trimmingCharacters(in: .whitespacesAndNewlines)
     let query = "releasegroup:" + quoted(title) + (by.isEmpty ? "" : " AND artist:" + quoted(by))
     return musicBrainz("release-group", query: query)
+}
+
+/// An album title without what an edition adds to it: "(Deluxe Edition)", "[2014 Remaster]",
+/// " - Single", "(Disc 2)". The database files every edition under the plain title.
+public func plainAlbumTitle(_ album: String) -> String {
+    let whole = album.trimmingCharacters(in: .whitespacesAndNewlines)
+    let marks = [
+        "deluxe", "remaster", "edition", "version", "expanded", "anniversary", "bonus", "reissue", "special",
+        "collector", "explicit", "clean", "disc", "disk", "cd", "mono", "stereo", "single", "ep", "limited",
+        "legacy", "platinum", "international", "edited", "digital",
+    ]
+    func isEditionNote(_ note: String) -> Bool {
+        SongIndex.words(note).contains { word in
+            marks.contains { mark in
+                if word == mark { return true }
+                if mark.count >= 5, word.hasPrefix(mark) { return true }
+                // "cd2", "disc1"
+                return word.hasPrefix(mark) && word.count > mark.count && word.dropFirst(mark.count).allSatisfy(\.isNumber)
+            }
+        }
+    }
+    var title = whole
+    var changed = true
+    while changed {
+        changed = false
+        if let last = title.last, last == ")" || last == "]",
+           let open = title.lastIndex(of: last == ")" ? "(" : "["), open != title.startIndex {
+            let note = String(title[title.index(after: open)..<title.index(before: title.endIndex)])
+            if isEditionNote(note) {
+                title = String(title[..<open]).trimmingCharacters(in: .whitespacesAndNewlines)
+                changed = true
+                continue
+            }
+        }
+        if let dash = title.range(of: " - ", options: .backwards), dash.lowerBound != title.startIndex {
+            let note = String(title[dash.upperBound...])
+            if isEditionNote(note), SongIndex.words(note).count <= 4 {
+                title = String(title[..<dash.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                changed = true
+            }
+        }
+    }
+    return title.isEmpty ? whole : title
+}
+
+/// The first artist named. A track credited to "Alicia Keys feat. Jay-Z" belongs to an Alicia Keys album.
+public func leadArtist(_ artist: String) -> String {
+    let name = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+    var cut = name.endIndex
+    for mark in [" feat. ", " feat ", " ft. ", " ft ", " featuring ", " (feat", " [feat", " (with ", ";", " / "] {
+        if let found = name.range(of: mark, options: .caseInsensitive), found.lowerBound < cut { cut = found.lowerBound }
+    }
+    let lead = name[..<cut].trimmingCharacters(in: .whitespacesAndNewlines)
+    return lead.isEmpty ? name : lead
+}
+
+/// The searches to try for a cover, the most exact first: the title as it is tagged, then the
+/// title without its edition, each with the artist as tagged and then with the first artist named.
+/// Last comes the title as loose words, which finds an album the database punctuates differently.
+/// Nothing but artist and album names is in any of them.
+public func coverLookupURLs(artist: String, album: String) -> [URL] {
+    var seen: Set<URL> = []
+    var urls: [URL] = []
+    func add(_ url: URL?) {
+        if let url, seen.insert(url).inserted { urls.append(url) }
+    }
+    for title in [album, plainAlbumTitle(album)] {
+        for by in [artist, leadArtist(artist)] {
+            add(coverLookupURL(artist: by, album: title))
+        }
+    }
+    add(looseCoverLookupURL(artist: leadArtist(artist), album: plainAlbumTitle(album)))
+    return urls
+}
+
+/// Every word of the title, in any order and with any punctuation between them. A span of
+/// years such as "82-92" is left out: the database writes it with a different dash and files
+/// it as one word. One word alone is too little to go on, so that is not asked.
+private func looseCoverLookupURL(artist: String, album: String) -> URL? {
+    var title = album
+    while let span = title.range(of: #"[0-9]+\s*[-\u{2013}\u{2014}]\s*[0-9]+"#, options: .regularExpression) {
+        title.replaceSubrange(span, with: " ")
+    }
+    let words = SongIndex.words(title)
+    let by = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard words.count >= 2, !by.isEmpty else { return nil }
+    return musicBrainz("release-group", query: "releasegroup:(" + words.joined(separator: " AND ") + ") AND artist:" + quoted(by))
 }
 
 public func coverImageURL(releaseGroup id: String) -> URL? {
@@ -333,6 +431,27 @@ public func parseReleaseGroupID(_ data: Data) -> String? {
     }
     guard let reply = try? JSONDecoder().decode(Reply.self, from: data) else { return nil }
     return reply.groups.first { ($0.score ?? 0) >= confidentScore }?.id
+}
+
+/// Every confident match, albums before singles and the rest, in the order the database ranked
+/// them. The first has no picture in the archive often enough that the others are worth asking for.
+public func parseReleaseGroupIDs(_ data: Data) -> [String] {
+    struct Reply: Decodable {
+        struct Group: Decodable {
+            var id: String
+            var score: Int?
+            var kind: String?
+            enum CodingKeys: String, CodingKey {
+                case id, score
+                case kind = "primary-type"
+            }
+        }
+        var groups: [Group]
+        enum CodingKeys: String, CodingKey { case groups = "release-groups" }
+    }
+    guard let reply = try? JSONDecoder().decode(Reply.self, from: data) else { return [] }
+    let sure = reply.groups.filter { ($0.score ?? 0) >= confidentScore }
+    return (sure.filter { $0.kind == "Album" } + sure.filter { $0.kind != "Album" }).map(\.id)
 }
 
 public func parseArtistInfo(_ data: Data) -> ArtistInfo? {

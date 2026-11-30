@@ -10,7 +10,7 @@ The iPhone product is a SwiftUI app. Playback, the library index, and navigation
 
 The duplicate fingerprint is the relative path, the byte length, and the modification time in milliseconds. A second import with the same fingerprint returns the existing id. A different modification time creates a new track. The browser uses the same three fields. It still stores copies in the IndexedDB database `newp3-files` and preferences under the `newp3.` localStorage prefix. Those keys are unchanged, so this milestone does not migrate a browser collection.
 
-Import copies bytes to `incoming/<id>.partial`, inserts the row while that partial name is set, renames the file to `owned/<id>.<extension>`, then clears the partial. `recover()` finishes a rename that stopped halfway and deletes a partial that never received a row. A second `recover()` leaves the catalog as it is. If the owned file later disappears, the row and the id remain and `available` is false.
+Import copies bytes to `incoming/<id>.partial`, inserts the row while that partial name is set, renames the file to `owned/<id>.<extension>`, then clears the partial. A source marked `staged` is a copy the app already made, and the library renames it into `incoming/` where it would otherwise copy it again. `recover()` finishes a rename that stopped halfway and deletes a partial that never received a row. A second `recover()` leaves the catalog as it is. If the owned file later disappears, the row and the id remain and `available` is false.
 
 `PlaybackCheckpoint` stores the collection, the track id, the position, and whether audio was playing. A cold launch loads that track at that position and leaves the engine paused. `wasPlaying` stays true so the next play resumes it. Starting audio on a cold launch still needs a user action.
 
@@ -51,9 +51,23 @@ Night dim lays black over the whole player and lowers the backlight a little. Th
 
 `LCDScreens.swift` draws every list from `AppModel.rows(for:)` and slides between pages by comparing `Page.screen`. Pages whose rows are not tracks (podcasts, playlists, search, artist details, Extras) are still pages in the reducer, so MENU and the back stack work the same way. `AppModel.handleAppPages` reads the wheel for them.
 
+## Importing a selection
+
+A picked file is copied once. `AppModel.runImport` takes the selection one file at a time: `LibraryStore.imported` says whether the file is here already, and if not, `stage` copies it to a scratch folder in `tmp/`, reads its tags and cover from the copy, and hands the library an `ImportSource` with `staged` set and the tags attached. Copying and reading run off the main thread. The library's part, a rename and two rows, runs on it, because `LibraryStore` is used from the main thread only. The scratch folder is emptied at launch, so an import that was cut short leaves nothing behind.
+
+`streamCopy` holds one megabyte at a time. Each chunk is released inside its own autorelease pool. Without the pool every chunk stayed alive until the caller returned, and a dozen files of a hundred megabytes took the app past two gigabytes.
+
+## Covers
+
+`readTags(file:)` reads as far into a file as its tags reach and no further, so a cover of any size is found and so is whatever a tagger wrote after it. It reads ID3v2.2, 2.3 and 2.4 and FLAC. A picture's type is taken from its first bytes, not from the label the tagger gave it, and the front cover wins over other pictures. M4A tags are not read.
+
+The library keeps one cover a track in `art/`, scaled by `shrunkCover` to fit 600 pixels, about fifty kilobytes. The budget is 512 MB. It used to be 8 MB of full-size pictures, which pushed out all but the newest few. A song with no picture of its own takes `cover.jpg`, `folder.jpg` or the like from the folder it was picked in. Nothing reads covers while the library opens: `artworkBacklog` lists the tracks with no answer yet, and the app reads those in the background and reports each with `settleArtwork`.
+
+`Lookup` in `Library.swift` decodes covers at the size they are shown and keeps the decoded ones in a cache with a ceiling. A cover already on the phone is read when it is asked for, in the same frame, so it is in place when its page slides in.
+
 ## Search, playlists, and lookup
 
-`Smart.swift` is pure. `SongIndex` folds every track's words once and ranks a query by where it lands, allowing one wrong letter. `smartPlaylist` builds each list from the tracks and a `PlayHistory`. Today's Mix is seeded by the day, so it holds until midnight. The history is `history.json` next to the library. It counts a track once it ends or is skipped past its midpoint, and it holds the star rating. On Now Playing the center steps from progress to seek to stars, and `AppModel.handleRating` reads the wheel while the stars are up.
+`Smart.swift` is pure. `SongIndex` folds every track's words once and ranks a query by where it lands, allowing one wrong letter. `smartPlaylist` builds each list from the tracks and a `PlayHistory`. Today's Mix is seeded by the day, so it holds until midnight. The history is `history.json` next to the library. It counts a track once it ends, or once the listener moves on from it after hearing half, whichever way they move on, and it holds the star rating. Unplayed, Lossless and Top Rated list every track that fits. The lists that are a "latest" or a "most" stop at 50. On Now Playing the center steps from progress to seek to stars, and `AppModel.handleRating` reads the wheel while the stars are up.
 
 `Podcasts.swift` in the package parses the directory reply and RSS. `iOS/1Pod/Podcasts.swift` fetches and downloads. A finished episode goes through `LibraryStore.import` under `Podcasts/<show>/`, so playback, the checkpoint and recovery are the same code as for any owned file.
 
@@ -65,7 +79,11 @@ Podcast files rarely carry tags, so the reader calls them "Unknown artist". `epi
 
 `Nextcloud.swift` in the package builds addresses and parses the sign-in replies and WebDAV listings. `iOS/1Pod/Nextcloud.swift` holds `CloudLibrary`: the browser sign-in, the keychain entry, listings, and fetching. A file played from the server is fetched into Caches first and played from there, so `PlaybackController` still only ever plays local files. It is a transient track, not part of the library. "Add this folder" fetches every audio file under a folder and passes each through `LibraryStore.import`, after which they are owned files like any others.
 
-`Library.swift` holds `Lookup`. Covers come from the file first. With Online lookup on, a missing cover is searched on MusicBrainz and fetched from the Cover Art Archive into `Covers/`. Only a match scored 90 or more is used.
+`Library.swift` holds `Lookup`. Covers come from the file first. With Online lookup on, a missing cover is searched on MusicBrainz and fetched from the Cover Art Archive into `Covers/`. Only a match scored 90 or more is used. `coverLookupURLs` gives the searches in order: the album as tagged, the album without its edition ("Deluxe Edition", "2014 Remaster"), each with the artist as tagged and with the first artist named, then the title as loose words. For each search the first three matches are asked for a front cover, albums first. The database answers 503 when it is busy, which is often. That is asked again, and an album that could not be reached is tried later with a longer wait each time. An album the database has no cover for is remembered in `Covers/misses.json` for two weeks.
+
+## Outside the app
+
+The lock screen, Control Center and the Dynamic Island are drawn by iOS from what `SystemAudio.update` hands it. That now includes the cover the LCD shows. A track with no cover gets the sleeve the LCD draws for it. For the track that is playing, the cover is read again from the file at full size, because the lock screen can show it across the whole display.
 
 ## File ownership
 
