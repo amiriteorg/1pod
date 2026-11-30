@@ -1,18 +1,67 @@
 import Foundation
+#if canImport(ImageIO)
+import ImageIO
+#endif
 
 public struct EmbeddedArtwork: Equatable, Sendable {
-    public static let maxBytes = 3_000_000
+    /// The largest picture read out of a file. What is kept for the menus is far smaller: see `shrunkCover`.
+    public static let maxBytes = 20_000_000
     public var mime: String
     public var bytes: Data
 
     public init?(mime: String, bytes: Data) {
-        let normalized = mime.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard bytes.count < Self.maxBytes, Self.allowed.contains(normalized) else { return nil }
-        self.mime = normalized
+        guard bytes.count < Self.maxBytes else { return nil }
+        // Taggers write "image/jpg", "JPG", or nothing at all. The picture's own first bytes say what it is.
+        let declared = mime.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let kind = Self.kind(of: bytes) ?? (Self.allowed.contains(declared) ? declared : nil) else { return nil }
+        self.mime = kind
         self.bytes = bytes
     }
 
     private static let allowed: Set<String> = ["image/jpeg", "image/png", "image/webp", "image/gif"]
+
+    static func kind(of bytes: Data) -> String? {
+        let head = [UInt8](bytes.prefix(12))
+        if head.starts(with: [0xFF, 0xD8, 0xFF]) { return "image/jpeg" }
+        if head.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return "image/png" }
+        if head.starts(with: [0x47, 0x49, 0x46, 0x38]) { return "image/gif" }
+        if head.count >= 12, head[0..<4].elementsEqual([0x52, 0x49, 0x46, 0x46]), head[8..<12].elementsEqual([0x57, 0x45, 0x42, 0x50]) {
+            return "image/webp"
+        }
+        return nil
+    }
+}
+
+/// A cover made small enough to keep one for every song: scaled to fit `maxPixel` and saved as
+/// a JPEG. A picture that is small already is handed back untouched, and so is anything that
+/// cannot be read as a picture.
+public func shrunkCover(_ artwork: EmbeddedArtwork, maxPixel: Int = 600) -> EmbeddedArtwork {
+    #if canImport(ImageIO)
+    guard let source = CGImageSourceCreateWithData(artwork.bytes as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+          let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+          let width = properties[kCGImagePropertyPixelWidth] as? Int,
+          let height = properties[kCGImagePropertyPixelHeight] as? Int
+    else { return artwork }
+    if max(width, height) <= maxPixel, artwork.bytes.count <= 200_000 { return artwork }
+    let options: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+        kCGImageSourceShouldCacheImmediately: true,
+    ]
+    let out = NSMutableData()
+    guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+          let destination = CGImageDestinationCreateWithData(out, "public.jpeg" as CFString, 1, nil)
+    else { return artwork }
+    CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+    guard CGImageDestinationFinalize(destination),
+          let small = EmbeddedArtwork(mime: "image/jpeg", bytes: out as Data),
+          small.bytes.count < artwork.bytes.count
+    else { return artwork }
+    return small
+    #else
+    return artwork
+    #endif
 }
 
 public struct AudioTags: Equatable, Sendable {
@@ -62,14 +111,61 @@ public func sniffFormat(header: Data, filename: String) -> AudioFormat? {
 }
 
 public func readTags(prefix: Data) -> AudioTags {
-    let bounded = prefix.prefix(4 * 1024 * 1024)
-    let bytes = [UInt8](bounded)
+    parseTags([UInt8](prefix.prefix(4 * 1024 * 1024)))
+}
+
+/// The most of a file that is read to find its tags.
+private let tagReadLimit = 24 * 1024 * 1024
+
+/// Reads a file's tags however far into it they reach, and nothing past them. A prefix of
+/// fixed length loses a large cover, and with it anything written after the cover.
+public func readTags(file: URL) -> AudioTags {
+    guard let handle = try? FileHandle(forReadingFrom: file) else { return AudioTags() }
+    defer { try? handle.close() }
+    guard let head = try? handle.read(upToCount: 16) else { return AudioTags() }
+    let start = [UInt8](head)
+    var length = 0
+    if start.count >= 10, ascii(start, 0, 3) == "ID3" {
+        length = 10 + synchsafe(start, 6)
+    } else if start.count >= 4, ascii(start, 0, 4) == "fLaC" {
+        length = flacMetadataLength(handle)
+    }
+    guard length > 0, (try? handle.seek(toOffset: 0)) != nil,
+          let data = try? handle.read(upToCount: min(length, tagReadLimit))
+    else { return AudioTags() }
+    return parseTags([UInt8](data))
+}
+
+/// Where a FLAC file's metadata ends, found by walking its block headers.
+private func flacMetadataLength(_ handle: FileHandle) -> Int {
+    var position: UInt64 = 4
+    while position < UInt64(tagReadLimit) {
+        guard (try? handle.seek(toOffset: position)) != nil,
+              let header = try? handle.read(upToCount: 4), header.count == 4
+        else { break }
+        let bytes = [UInt8](header)
+        position += 4 + UInt64((Int(bytes[1]) << 16) | (Int(bytes[2]) << 8) | Int(bytes[3]))
+        if bytes[0] & 0x80 != 0 { break }
+    }
+    return Int(min(position, UInt64(tagReadLimit)))
+}
+
+private func parseTags(_ bytes: [UInt8]) -> AudioTags {
     if bytes.count >= 8, ascii(bytes, 4, 8) == "ftyp" { return AudioTags() }
     if bytes.count >= 4, ascii(bytes, 0, 4) == "fLaC" { return readFLAC(bytes) }
-    if bytes.count >= 10, ascii(bytes, 0, 3) == "ID3", bytes[3] == 3 || bytes[3] == 4, (bytes[5] & 0xC0) == 0 {
-        return readID3(bytes)
+    if bytes.count >= 10, ascii(bytes, 0, 3) == "ID3", (bytes[5] & 0xC0) == 0 {
+        if bytes[3] == 3 || bytes[3] == 4 { return readID3(bytes) }
+        if bytes[3] == 2 { return readID3v22(bytes) }
     }
     return AudioTags()
+}
+
+/// The front cover wins. Without one, the first picture in the file is used.
+private func keep(_ found: (kind: UInt8, art: EmbeddedArtwork), _ tags: inout AudioTags, _ held: inout UInt8?) {
+    if held == nil || (found.kind == 3 && held != 3) {
+        tags.artwork = found.art
+        held = found.kind
+    }
 }
 
 public struct DescribedTrack: Equatable, Sendable {
@@ -155,6 +251,7 @@ private func leadingInt(_ value: String) -> Int? {
 
 private func readID3(_ bytes: [UInt8]) -> AudioTags {
     var tags = AudioTags()
+    var pictureKind: UInt8?
     let version = bytes[3]
     let tagEnd = min(bytes.count, 10 + synchsafe(bytes, 6))
     let names: [String: WritableKeyPath<AudioTags, String?>] = [
@@ -179,11 +276,62 @@ private func readID3(_ bytes: [UInt8]) -> AudioTags {
         } else if id == "TPOS" {
             tags.disc = leadingInt(decodeID3Text(bytes, start, end))
         } else if id == "APIC", let picture = decodeAPIC(bytes, start, end) {
-            tags.artwork = picture
+            keep(picture, &tags, &pictureKind)
         }
         position = end
     }
     return tags
+}
+
+/// The older layout: three-letter frame names and three-byte lengths. iTunes wrote it for years.
+private func readID3v22(_ bytes: [UInt8]) -> AudioTags {
+    var tags = AudioTags()
+    var pictureKind: UInt8?
+    let tagEnd = min(bytes.count, 10 + synchsafe(bytes, 6))
+    let names: [String: WritableKeyPath<AudioTags, String?>] = [
+        "TT2": \.title,
+        "TP1": \.artist,
+        "TAL": \.album,
+        "TP2": \.albumArtist,
+    ]
+    var position = 10
+    while position + 6 <= tagEnd {
+        let id = ascii(bytes, position, position + 3)
+        let length = (Int(bytes[position + 3]) << 16) | (Int(bytes[position + 4]) << 8) | Int(bytes[position + 5])
+        let start = position + 6
+        let end = start + length
+        if id.count != 3 || !id.allSatisfy({ $0.isLetter || $0.isNumber }) || length < 1 || end > tagEnd {
+            break
+        }
+        if let key = names[id] {
+            tags[keyPath: key] = decodeID3Text(bytes, start, end)
+        } else if id == "TRK" {
+            tags.trackNumber = leadingInt(decodeID3Text(bytes, start, end))
+        } else if id == "TPA" {
+            tags.disc = leadingInt(decodeID3Text(bytes, start, end))
+        } else if id == "PIC", let picture = decodePIC(bytes, start, end) {
+            keep(picture, &tags, &pictureKind)
+        }
+        position = end
+    }
+    return tags
+}
+
+/// Text encoding, a three-letter format, the picture type, a description, then the picture.
+private func decodePIC(_ bytes: [UInt8], _ start: Int, _ end: Int) -> (kind: UInt8, art: EmbeddedArtwork)? {
+    guard start + 5 < end else { return nil }
+    let encoding = bytes[start]
+    let kind = bytes[start + 4]
+    var cursor = start + 5
+    if encoding == 1 || encoding == 2 {
+        while cursor + 1 < end, bytes[cursor] != 0 || bytes[cursor + 1] != 0 { cursor += 2 }
+        cursor += 2
+    } else {
+        while cursor < end, bytes[cursor] != 0 { cursor += 1 }
+        cursor += 1
+    }
+    guard cursor < end, let art = EmbeddedArtwork(mime: "", bytes: Data(bytes[cursor..<end])) else { return nil }
+    return (kind, art)
 }
 
 private func decodeID3Text(_ bytes: [UInt8], _ start: Int, _ end: Int) -> String {
@@ -208,6 +356,7 @@ private func decodeID3Text(_ bytes: [UInt8], _ start: Int, _ end: Int) -> String
 
 private func readFLAC(_ bytes: [UInt8]) -> AudioTags {
     var tags = AudioTags()
+    var pictureKind: UInt8?
     var position = 4
     while position + 4 <= bytes.count {
         let header = bytes[position]
@@ -217,7 +366,7 @@ private func readFLAC(_ bytes: [UInt8]) -> AudioTags {
         let end = start + size
         if end > bytes.count { break }
         if type == 6, let picture = decodeFLACPicture(bytes, start, end) {
-            tags.artwork = picture
+            keep(picture, &tags, &pictureKind)
         }
         if type == 4, size >= 8 {
             let vendorLength = int32LE(bytes, start)
@@ -255,12 +404,14 @@ private func readFLAC(_ bytes: [UInt8]) -> AudioTags {
     return tags
 }
 
-private func decodeAPIC(_ bytes: [UInt8], _ start: Int, _ end: Int) -> EmbeddedArtwork? {
+private func decodeAPIC(_ bytes: [UInt8], _ start: Int, _ end: Int) -> (kind: UInt8, art: EmbeddedArtwork)? {
     guard start < end else { return nil }
     let encoding = bytes[start]
     var cursor = start + 1
     while cursor < end, bytes[cursor] != 0 { cursor += 1 }
     let mime = ascii(bytes, start + 1, cursor)
+    // The byte after the type label says what the picture is of. 3 is the front cover.
+    let kind = cursor + 1 < end ? bytes[cursor + 1] : 0
     cursor += 2
     guard cursor <= end else { return nil }
     if encoding == 1 || encoding == 2 {
@@ -269,16 +420,17 @@ private func decodeAPIC(_ bytes: [UInt8], _ start: Int, _ end: Int) -> EmbeddedA
         }
         let imageStart = cursor + 2
         guard imageStart <= end else { return nil }
-        return EmbeddedArtwork(mime: mime, bytes: Data(bytes[imageStart..<end]))
+        return EmbeddedArtwork(mime: mime, bytes: Data(bytes[imageStart..<end])).map { (kind, $0) }
     }
     while cursor < end, bytes[cursor] != 0 { cursor += 1 }
     let imageStart = cursor + 1
     guard imageStart <= end else { return nil }
-    return EmbeddedArtwork(mime: mime, bytes: Data(bytes[imageStart..<end]))
+    return EmbeddedArtwork(mime: mime, bytes: Data(bytes[imageStart..<end])).map { (kind, $0) }
 }
 
-private func decodeFLACPicture(_ bytes: [UInt8], _ start: Int, _ end: Int) -> EmbeddedArtwork? {
+private func decodeFLACPicture(_ bytes: [UInt8], _ start: Int, _ end: Int) -> (kind: UInt8, art: EmbeddedArtwork)? {
     guard start + 8 <= end else { return nil }
+    let kind = UInt8(clamping: uint32(bytes, start))
     let mimeLength = uint32(bytes, start + 4)
     guard mimeLength <= end - (start + 8) else { return nil }
     let mime = ascii(bytes, start + 8, start + 8 + mimeLength)
@@ -292,7 +444,7 @@ private func decodeFLACPicture(_ bytes: [UInt8], _ start: Int, _ end: Int) -> Em
     let length = uint32(bytes, cursor)
     let imageStart = cursor + 4
     guard length <= end - imageStart else { return nil }
-    return EmbeddedArtwork(mime: mime, bytes: Data(bytes[imageStart..<(imageStart + length)]))
+    return EmbeddedArtwork(mime: mime, bytes: Data(bytes[imageStart..<(imageStart + length)])).map { (kind, $0) }
 }
 
 private func synchsafe(_ bytes: [UInt8], _ index: Int) -> Int {

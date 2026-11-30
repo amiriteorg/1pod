@@ -1,6 +1,7 @@
 import AVFoundation
 import MediaPlayer
 import OnePodCore
+import UIKit
 
 final class SystemAudio {
     private var installed = false
@@ -49,16 +50,36 @@ final class SystemAudio {
         try? session.setActive(true)
     }
 
-    func update(_ info: NowPlayingInfo) {
+    private var coverKey = ""
+    private var cover: MPMediaItemArtwork?
+
+    /// What the lock screen, Control Center, the Dynamic Island, CarPlay and a watch show.
+    /// iOS draws all of them from this, so the cover handed over here is the one the LCD shows.
+    func update(_ info: NowPlayingInfo, cover picture: (key: String, image: UIImage)? = nil, index: Int? = nil, count: Int? = nil) {
         var payload: [String: Any] = [
             MPMediaItemPropertyTitle: info.title,
             MPMediaItemPropertyArtist: info.artist,
             MPMediaItemPropertyAlbumTitle: info.album,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: info.elapsed,
             MPNowPlayingInfoPropertyPlaybackRate: info.rate,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
         ]
         if info.duration.isFinite, info.duration > 0 {
             payload[MPMediaItemPropertyPlaybackDuration] = info.duration
+        }
+        if let index, let count, count > 0 {
+            payload[MPNowPlayingInfoPropertyPlaybackQueueIndex] = index
+            payload[MPNowPlayingInfoPropertyPlaybackQueueCount] = count
+        }
+        if let picture {
+            // The same object while the cover is the same, so the system does not redraw it on every update.
+            if picture.key != coverKey || cover == nil {
+                let image = picture.image
+                cover = MPMediaItemArtwork(boundsSize: image.size) { @Sendable _ in image }
+                coverKey = picture.key
+            }
+            payload[MPMediaItemPropertyArtwork] = cover
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = payload
     }

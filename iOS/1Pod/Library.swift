@@ -1,3 +1,4 @@
+import ImageIO
 import OnePodCore
 import SwiftUI
 import UIKit
@@ -28,7 +29,7 @@ extension Page {
 
 /// Covers and artist details. Pictures inside the listener's own files are read locally.
 /// Anything fetched comes from MusicBrainz and the Cover Art Archive, and only after
-/// "Online lookup" is switched on in Settings. Requests go out one a second, as that service asks.
+/// "Online lookup" is switched on in Settings. Requests to the database go out one a second, as it asks.
 @MainActor
 @Observable
 final class Lookup {
@@ -39,55 +40,219 @@ final class Lookup {
         case unreachable
     }
 
-    private(set) var covers: [String: UIImage] = [:]
+    /// Goes up whenever a cover may have arrived, so a view that asked for one draws again.
+    private(set) var arrivals = 0
     private(set) var artists: [String: ArtistState] = [:]
 
+    /// Where an online cover stands while it is not on the phone.
+    private enum Fetch {
+        case queued
+        /// The database has no cover for it. Asked again after this date.
+        case missing(until: Date)
+        /// The database or the archive did not answer. Asked again after this date.
+        case failed(tries: Int, retryAt: Date)
+    }
+
+    private struct Wanted {
+        var key: String
+        var artist: String
+        var album: String
+        var tries: Int
+    }
+
+    private enum Found {
+        case cover(Data, UIImage)
+        case nothing
+        case tryLater
+    }
+
+    /// Albums the database had no cover for, and when to ask again. Kept so each launch does not ask afresh.
+    private struct Misses: Codable {
+        var search = Lookup.searchVersion
+        var until: [String: Date] = [:]
+    }
+
+    /// Raised when the search gets better, so albums it missed before are asked for again.
+    private static let searchVersion = 2
+
     @ObservationIgnored private let directory: URL
-    @ObservationIgnored private var embeddedCache: [String: UIImage?] = [:]
-    @ObservationIgnored private var asked: Set<String> = []
-    @ObservationIgnored private var line: Task<Void, Never>?
+    /// Decoded covers. A cover is over a megabyte once decoded and a library has thousands, so
+    /// this holds the ones in use and lets the rest go. They are read back from the phone when needed.
+    @ObservationIgnored private let pictures: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.totalCostLimit = 96 * 1024 * 1024
+        return cache
+    }()
+    /// Tracks known to have no picture of their own, so the library is not asked on every frame.
+    @ObservationIgnored private var bare: Set<String> = []
+    /// Albums with no fetched cover on the phone.
+    @ObservationIgnored private var unfetched: Set<String> = []
+    @ObservationIgnored private var fetches: [String: Fetch] = [:]
+    @ObservationIgnored private var misses = Misses()
+    @ObservationIgnored private var waiting: [Wanted] = []
+    @ObservationIgnored private var worker: Task<Void, Never>?
+    @ObservationIgnored private var nextSlot = Date.distantPast
+    /// Called when a cover has arrived, for whoever shows covers outside the views.
+    @ObservationIgnored var onArrival: (() -> Void)?
 
     init(root: URL) {
         directory = root.appendingPathComponent("Covers", isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        if let data = try? Data(contentsOf: missesFile), let saved = try? JSONDecoder().decode(Misses.self, from: data),
+           saved.search == Self.searchVersion {
+            misses = saved
+            for (key, until) in saved.until where until > .now { fetches[key] = .missing(until: until) }
+        }
     }
 
-    /// The picture embedded in a file, decoded once.
+    private var missesFile: URL { directory.appendingPathComponent("misses.json") }
+
+    /// A picture at the size the screen shows it, decoded here and now so it does not appear a frame late.
+    nonisolated static func picture(_ data: Data, maxPixel: Int = 600) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary).map { UIImage(cgImage: $0) }
+    }
+
+    private func hold(_ image: UIImage, as key: String) {
+        let cost = (image.cgImage?.bytesPerRow ?? 0) * (image.cgImage?.height ?? 0)
+        pictures.setObject(image, forKey: key as NSString, cost: cost)
+    }
+
+    /// The picture inside a file.
     func embedded(_ id: TrackID, read: () -> EmbeddedArtwork?) -> UIImage? {
-        if let cached = embeddedCache[id.rawValue] { return cached }
-        let image = read().flatMap { UIImage(data: $0.bytes) }
-        embeddedCache[id.rawValue] = .some(image)
+        _ = arrivals
+        let key = "track/" + id.rawValue
+        if let image = pictures.object(forKey: key as NSString) { return image }
+        if bare.contains(id.rawValue) { return nil }
+        guard let image = read().flatMap({ Self.picture($0.bytes) }) else {
+            bare.insert(id.rawValue)
+            return nil
+        }
+        hold(image, as: key)
         return image
+    }
+
+    /// A cover was found for a track that had none. Whatever shows it draws again.
+    func found(coverFor id: TrackID) {
+        bare.remove(id.rawValue)
+        arrivals += 1
+        onArrival?()
     }
 
     /// A cover found earlier, or nil while one is looked for. With `fetch` off nothing is requested.
     func cover(artist: String, album: String, fetch: Bool) -> UIImage? {
+        _ = arrivals
+        guard !album.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
         let key = coverCacheKey(artist: artist, album: album)
-        if let image = covers[key] { return image }
-        guard !album.trimmingCharacters(in: .whitespaces).isEmpty, asked.insert(key).inserted else { return nil }
-        let file = directory.appendingPathComponent(key + ".jpg")
-        enqueue { [weak self] in
-            if let image = UIImage(contentsOfFile: file.path) {
-                self?.covers[key] = image
-                return false
+        if let image = pictures.object(forKey: "album/" + key as NSString) { return image }
+        // One fetched before is on the phone, and is shown at once.
+        if !unfetched.contains(key) {
+            if let data = try? Data(contentsOf: file(key)), let image = Self.picture(data) {
+                hold(image, as: "album/" + key)
+                return image
             }
-            guard fetch, let search = coverLookupURL(artist: artist, album: album) else {
-                // Not allowed to ask yet. Forget the attempt so switching lookup on tries again.
-                self?.asked.remove(key)
-                return false
+            unfetched.insert(key)
+        }
+        guard fetch else { return nil }
+        var tries = 0
+        switch fetches[key] {
+        case .queued: return nil
+        case .missing(let until) where until > .now: return nil
+        case .failed(let count, let retryAt):
+            if retryAt > .now { return nil }
+            tries = count
+        default: break
+        }
+        fetches[key] = .queued
+        waiting.append(Wanted(key: key, artist: artist, album: album, tries: tries))
+        work()
+        return nil
+    }
+
+    private func file(_ key: String) -> URL { directory.appendingPathComponent(key + ".jpg") }
+
+    /// One album at a time. The one asked for last goes first: it is the one on screen.
+    private func work() {
+        guard worker == nil else { return }
+        worker = Task { [weak self] in
+            while let self, let wanted = self.waiting.popLast() {
+                switch await self.find(wanted) {
+                case .cover(let bytes, let image):
+                    try? bytes.write(to: self.file(wanted.key), options: .atomic)
+                    self.hold(image, as: "album/" + wanted.key)
+                    self.unfetched.remove(wanted.key)
+                    self.fetches[wanted.key] = nil
+                    self.arrivals += 1
+                    self.onArrival?()
+                case .nothing:
+                    let until = Date.now.addingTimeInterval(14 * 86_400)
+                    self.fetches[wanted.key] = .missing(until: until)
+                    self.misses.until[wanted.key] = until
+                    if let data = try? JSONEncoder().encode(self.misses) { try? data.write(to: self.missesFile, options: .atomic) }
+                case .tryLater:
+                    // Busy or out of reach. Wait longer each time, and tell the screen when the wait is over.
+                    let wait = min(600, 15 * pow(2, Double(wanted.tries)))
+                    self.fetches[wanted.key] = .failed(tries: wanted.tries + 1, retryAt: Date.now.addingTimeInterval(wait))
+                    Task { [weak self] in
+                        try? await Task.sleep(for: .seconds(wait + 0.5))
+                        self?.arrivals += 1
+                    }
+                }
             }
-            guard let found = try? await URLSession.shared.data(for: Self.request(search)).0,
-                  let id = parseReleaseGroupID(found),
-                  let address = coverImageURL(releaseGroup: id),
-                  let (bytes, response) = try? await URLSession.shared.data(for: Self.request(address)),
-                  (response as? HTTPURLResponse)?.statusCode == 200,
-                  let image = UIImage(data: bytes)
-            else { return true }
-            try? bytes.write(to: file, options: .atomic)
-            self?.covers[key] = image
-            return true
+            self?.worker = nil
+        }
+    }
+
+    /// Tries each search in turn, and for each the matches it gives, until one has a front cover.
+    private func find(_ wanted: Wanted) async -> Found {
+        var unanswered = false
+        for search in coverLookupURLs(artist: wanted.artist, album: wanted.album) {
+            guard let reply = await ask(search) else { return .tryLater }
+            for id in parseReleaseGroupIDs(reply).prefix(3) {
+                guard let address = coverImageURL(releaseGroup: id) else { continue }
+                guard let (bytes, response) = try? await URLSession.shared.data(for: Self.request(address)),
+                      let status = (response as? HTTPURLResponse)?.statusCode
+                else {
+                    unanswered = true
+                    continue
+                }
+                if status == 200, let image = Self.picture(bytes) { return .cover(bytes, image) }
+                // 404 is the archive saying this release has no front cover. Anything else is trouble at its end.
+                if status != 404, status != 200 { unanswered = true }
+            }
+        }
+        return unanswered ? .tryLater : .nothing
+    }
+
+    /// One request to the database, in its turn. It answers 503 when it is busy, which is often,
+    /// so that is asked again a few times before giving up. Nil means it could not be reached.
+    private func ask(_ url: URL) async -> Data? {
+        for attempt in 1...3 {
+            await turn()
+            if let (data, response) = try? await URLSession.shared.data(for: Self.request(url)),
+               let status = (response as? HTTPURLResponse)?.statusCode {
+                if status == 200 { return data }
+                // A refused question has no answer to wait for. It counts as no match.
+                if status != 503, status != 429, status < 500 { return Data() }
+            }
+            try? await Task.sleep(for: .seconds(Double(attempt) * 2))
         }
         return nil
+    }
+
+    /// Waits for this request's place in line: one a second to the database, whoever is asking.
+    private func turn() async {
+        let now = Date.now
+        let slot = max(now, nextSlot)
+        nextSlot = slot.addingTimeInterval(1.1)
+        let wait = slot.timeIntervalSince(now)
+        if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
     }
 
     func findArtist(_ name: String, again: Bool = false) {
@@ -98,28 +263,20 @@ final class Lookup {
             return
         }
         artists[name] = .searching
-        enqueue { [weak self] in
-            guard let data = try? await URLSession.shared.data(for: Self.request(url)).0 else {
-                self?.artists[name] = .unreachable
-                return true
+        Task { [weak self] in
+            guard let self else { return }
+            guard let data = await self.ask(url) else {
+                self.artists[name] = .unreachable
+                return
             }
-            self?.artists[name] = parseArtistInfo(data).map { .found($0) } ?? .unknown
-            return true
-        }
-    }
-
-    /// Jobs run one after another. A job returns true when it used the network, and the next one then waits its turn.
-    private func enqueue(_ job: @escaping @MainActor () async -> Bool) {
-        let previous = line
-        line = Task {
-            await previous?.value
-            if await job() { try? await Task.sleep(for: .milliseconds(1100)) }
+            self.artists[name] = parseArtistInfo(data).map { .found($0) } ?? .unknown
         }
     }
 
     private static func request(_ url: URL) -> URLRequest {
-        var request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 20)
-        request.setValue("1Pod/0.1 ( https://1pod.app )", forHTTPHeaderField: "User-Agent")
+        var request = URLRequest(url: url, timeoutInterval: 25)
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+        request.setValue("1Pod/\(version) ( https://1pod.app )", forHTTPHeaderField: "User-Agent")
         return request
     }
 }

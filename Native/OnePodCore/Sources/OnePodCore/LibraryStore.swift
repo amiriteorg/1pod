@@ -51,7 +51,9 @@ public struct ArtworkBudget: Equatable, Sendable {
         self.maxImageBytes = maxImageBytes
     }
 
-    public static let standard = ArtworkBudget(totalBytes: 8 * 1024 * 1024)
+    /// Covers are kept small, about fifty kilobytes each, so this is room for several thousand.
+    /// It was eight megabytes of full-size pictures, and a library of any size lost most of its covers.
+    public static let standard = ArtworkBudget(totalBytes: 512 * 1024 * 1024)
 }
 
 public final class LibraryStore {
@@ -214,13 +216,11 @@ public final class LibraryStore {
         guard size > 0, size <= artworkBudget.totalBytes, artwork.bytes.count < artworkBudget.maxImageBytes else {
             return false
         }
-        var rows = try artworkRows(excluding: id.rawValue)
-        var used = rows.reduce(Int64(0)) { $0 + $1.bytes }
+        var used = try artworkBytes(excluding: id.rawValue)
         while used + size > artworkBudget.totalBytes {
-            guard let oldest = rows.first else { return false }
+            guard let oldest = try oldestArtwork(excluding: id.rawValue) else { return false }
             try deleteArtwork(id: oldest.id)
             used -= oldest.bytes
-            rows.removeFirst()
         }
         try writeArtFile(artwork.bytes, id: id.rawValue)
         try sql.run(
@@ -298,6 +298,42 @@ public final class LibraryStore {
         return "Reconnect " + names.joined(separator: ", ")
     }
 
+    /// The track this file became, if it was imported before. Asked before a file is copied,
+    /// so picking a folder a second time does not copy what is already here.
+    public func imported(relativePath: String, byteLength: Int64, modifiedAtMillis: Int64) throws -> TrackID? {
+        let rows = try sql.query(
+            """
+            SELECT id FROM tracks
+            WHERE relative_path = ? AND byte_length = ? AND modified_millis = ? AND pending_partial IS NULL
+            """,
+            [.text(relativePath), .integer(byteLength), .integer(modifiedAtMillis)]
+        )
+        return rows.first.flatMap { TrackID(rawValue: $0[0].string) }
+    }
+
+    /// Tracks nothing is known about yet: no cover kept and none ruled out. Newest first.
+    /// Reading a cover out of a file is slow, so it is not done while the library opens. The
+    /// app reads these in the background and reports each with `settleArtwork`.
+    public func artworkBacklog() throws -> [(id: TrackID, file: URL)] {
+        let rows = try sql.query("""
+            SELECT t.id, t.stored_name FROM tracks t
+            LEFT JOIN artwork a ON a.track_id = t.id
+            WHERE t.pending_partial IS NULL AND a.track_id IS NULL
+            ORDER BY t.added_at DESC, t.relative_path
+            """)
+        return rows.compactMap { row in
+            guard let id = TrackID(rawValue: row[0].string), files.exists(row[1].string) else { return nil }
+            return (id, root.appendingPathComponent(row[1].string))
+        }
+    }
+
+    /// Records what was found for a track: its cover, or that it has none.
+    public func settleArtwork(_ artwork: EmbeddedArtwork?, for id: TrackID) throws {
+        let known = try sql.query("SELECT id FROM tracks WHERE id = ? AND pending_partial IS NULL", [.text(id.rawValue)])
+        guard !known.isEmpty else { return }
+        rememberArtwork(artwork, id: id)
+    }
+
     public func artwork(for id: TrackID) throws -> EmbeddedArtwork? {
         let rows = try sql.query("SELECT mime, byte_length FROM artwork WHERE track_id = ?", [.text(id.rawValue)])
         guard let row = rows.first, row[0].string != "none", row[1].int > 0 else { return nil }
@@ -332,7 +368,7 @@ public final class LibraryStore {
             }
         }
         try reconcileArtworkFiles()
-        try fillMissingArtwork()
+        try trimArtwork()
     }
 
     private func migrate() throws {
@@ -386,6 +422,13 @@ public final class LibraryStore {
         } else if rows[0][0].string != "1" {
             throw LibraryError.corruptIndex
         }
+        // The first reader refused covers over three megabytes and covers whose tag misnamed
+        // their type. Files it ruled out are looked at once more.
+        let reader = try sql.query("SELECT value FROM meta WHERE key = 'art_reader'")
+        if reader.first?.first?.string != "2" {
+            try sql.run("DELETE FROM artwork WHERE mime = 'none'")
+            try sql.run("INSERT INTO meta(key, value) VALUES('art_reader', '2') ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+        }
     }
 
     private func importOne(_ source: ImportSource, crashAt: CrashPoint?) throws -> ImportItemResult {
@@ -417,9 +460,13 @@ public final class LibraryStore {
         let id = mintID()
         let partialName = "incoming/\(id.rawValue).partial"
         let finalName = "owned/\(id.rawValue).\(format.rawValue)"
+        // Read before the file moves: a staged copy is gone from where it was once it is taken.
+        let tags = source.tags ?? readTags(file: source.fileURL)
         let byteLength: Int64
         do {
-            byteLength = try files.writePartial(from: source.fileURL, name: partialName)
+            byteLength = source.staged
+                ? try files.adoptPartial(from: source.fileURL, name: partialName)
+                : try files.writePartial(from: source.fileURL, name: partialName)
         } catch let error as POSIXError where error.code == .ENOSPC {
             throw ImportFailureReason.noSpace
         }
@@ -428,8 +475,6 @@ public final class LibraryStore {
             throw ImportFailureReason.unreadable
         }
         if crashAt == .afterPartial { throw LibraryError.interrupted }
-        let prefix = try readPrefix(source.fileURL)
-        let tags = readTags(prefix: prefix)
         let described = describeTrack(relativePath: source.relativePath, tags: tags)
         let addedAt = Int64(Date().timeIntervalSince1970 * 1000)
         try sql.run(
@@ -450,15 +495,17 @@ public final class LibraryStore {
         try files.promotePartial(name: partialName, to: finalName)
         if crashAt == .afterPromote { throw LibraryError.interrupted }
         try sql.run("UPDATE tracks SET pending_partial = NULL WHERE id = ?", [.text(id.rawValue)])
-        rememberArtwork(tags, id: id)
+        rememberArtwork(tags.artwork, id: id)
         return .added(id)
     }
 
-    private func rememberArtwork(_ tags: AudioTags, id: TrackID) {
-        guard let artwork = tags.artwork else {
+    private func rememberArtwork(_ found: EmbeddedArtwork?, id: TrackID) {
+        guard let found else {
             try? markNoArtwork(id)
             return
         }
+        // Kept at the size the screen shows it. The file still holds the original.
+        let artwork = shrunkCover(found)
         do {
             if try storeArtwork(artwork, for: id, addedAtMillis: nextArtworkTime()) == false {
                 try markNoArtwork(id)
@@ -479,16 +526,24 @@ public final class LibraryStore {
         var bytes: Int64
     }
 
-    private func artworkRows(excluding id: String) throws -> [ArtRow] {
+    private func artworkBytes(excluding id: String) throws -> Int64 {
+        let rows = try sql.query(
+            "SELECT COALESCE(SUM(byte_length), 0) FROM artwork WHERE track_id != ? AND mime != 'none'",
+            [.text(id)]
+        )
+        return rows.first?.first?.int ?? 0
+    }
+
+    private func oldestArtwork(excluding id: String) throws -> ArtRow? {
         let rows = try sql.query(
             """
             SELECT track_id, byte_length FROM artwork
             WHERE track_id != ? AND mime != 'none'
-            ORDER BY added_at, track_id
+            ORDER BY added_at, track_id LIMIT 1
             """,
             [.text(id)]
         )
-        return rows.map { ArtRow(id: $0[0].string, bytes: $0[1].int) }
+        return rows.first.map { ArtRow(id: $0[0].string, bytes: $0[1].int) }
     }
 
     private func markNoArtwork(_ id: TrackID) throws {
@@ -548,25 +603,11 @@ public final class LibraryStore {
         }
     }
 
-    private func fillMissingArtwork() throws {
-        let rows = try sql.query("SELECT id FROM tracks WHERE pending_partial IS NULL")
-        for row in rows {
-            guard let id = TrackID(rawValue: row[0].string) else { continue }
-            let have = try sql.query("SELECT track_id FROM artwork WHERE track_id = ?", [.text(id.rawValue)])
-            if !have.isEmpty { continue }
-            do {
-                let prefix = try readPrefix(try fileURL(for: id))
-                rememberArtwork(readTags(prefix: prefix), id: id)
-            } catch {
-                continue
-            }
-        }
-        var cached = try artworkRows(excluding: "")
-        var used = cached.reduce(Int64(0)) { $0 + $1.bytes }
-        while used > artworkBudget.totalBytes, let oldest = cached.first {
+    private func trimArtwork() throws {
+        var used = try artworkBytes(excluding: "")
+        while used > artworkBudget.totalBytes, let oldest = try oldestArtwork(excluding: "") {
             try deleteArtwork(id: oldest.id)
             used -= oldest.bytes
-            cached.removeFirst()
         }
     }
 
@@ -578,12 +619,6 @@ public final class LibraryStore {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         return try handle.read(upToCount: 16) ?? Data()
-    }
-
-    private func readPrefix(_ url: URL) throws -> Data {
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        return try handle.read(upToCount: 4 * 1024 * 1024) ?? Data()
     }
 
     private func fileByteCount(_ url: URL) throws -> Int64 {

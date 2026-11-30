@@ -33,6 +33,25 @@ In the Simulator, on the same iPhone 17 Pro: Settings › Haptic strength steps 
 
 The app is version 1.0 from build 20261130.0112 on. Version 1.0 is waiting for App Review with build 20261130.0132, which has the Snake fix. `Release/TestFlight.md` has the state and what is left.
 
+On 2026-11-30 the owner reported from the phone that adding ten or more FLAC files of about 100 MB took too long and stopped the app. The cause was in the copy. Every picked file was copied twice, on the main thread, and each megabyte read stayed in memory until the whole selection was done. The same change fixes four more reports: covers missing for some songs, Online lookup finding covers only sometimes, Unplayed not changing, and long names being cut off. The package suite is 76 tests. Four of the new ones failed against the old code: the copy held 94 MB of a 96 MB file, 54 of 60 songs lost their cover to the 8 MB limit, a cover labelled `image/jpg` was refused, and Unplayed stopped at 50.
+
+In the Simulator, an iPhone 17 Pro Max on iOS 27.0, with twelve FLAC files of 100 MB each picked as one folder:
+
+| | build 20261130.0132 | this change |
+| --- | --- | --- |
+| peak memory (`vmmap`, physical footprint) | 2.3 GB | 45 MB |
+| time until all twelve were in the library | 5.5 s | 3.7 s |
+| the player during the import | frozen | in use, with "Adding 3 of 12" on the LCD |
+| covers kept | 6 of 12: the embedded six | 12 of 12: six embedded, six from `folder.jpg` |
+
+Picking the same folder a second time answered "12 already in your collection" without copying anything. Installed over a library made by the old build, the new build opened it with all twelve tracks and their covers.
+
+Also seen in the Simulator on the same phone: a highlighted row with a long name waits a second and slides, and so do the three lines on Now Playing. A row pressed while it is sliding leaves without jumping back to its start. The two titles in the title bar no longer cross during a page change. After two silent tracks played through, Playlists showed Unplayed at 12 of 14. Read back from the running app with the debugger, the Now Playing information handed to iOS holds a cover, the album, and the track's place in its list.
+
+Online lookup was run against the live services from the Mac, with a throwaway program that uses the package's own search and parsing: nineteen Alicia Keys and Tears for Fears albums as they are commonly tagged. The old search found a cover for 9. The new one found 18. The one left over, a remix EP, is not in the database. In that run the database answered "busy" 20 times, and each was asked again.
+
+While testing, the Simulator played about four seconds of a full-volume noise file through the Mac's speakers. The noise files were deleted and the remaining checks used silent ones.
+
 ## On the owner's phone
 
 On 2026-11-30 the owner used the TestFlight builds on an iPhone 18 Pro Max through the night and reported this. They did not name the build or the iOS version.
@@ -52,7 +71,11 @@ Nobody has run or reported on these.
 - each of the three haptic strengths, the click sound over music, and device motion driving the light
 - the camera by name: the owner said the Extras work without saying which
 - the lock screen and Now Playing controls, route changes, interruptions
-- adding the same files twice, and playback after the originals are moved
+- how the cover looks on the lock screen, in Control Center and in the Dynamic Island: the Simulator does not draw those for an app's audio
+- the large import on the phone itself: the memory and the copy were measured in the Simulator, where storage is the Mac's
+- reading covers back out of a large library on the first launch of this version, and how long that takes
+- Online lookup inside the app. The search was run from the Mac, not through the app's own queue and retries
+- playback after the originals are moved
 - downloading a podcast episode, playing it offline, and its name on Now Playing on the phone
 - Online lookup for covers and artist details against the live services (parsing is unit-tested)
 - Nextcloud against a real server: sign-in, listing, playing a file, adding a folder (addresses and parsing are unit-tested)
@@ -61,6 +84,10 @@ Nobody has run or reported on these.
 
 ## Known gaps
 
+- M4A files have no tags read at all: no title, artist, album or cover. They show the file name and "Unknown artist".
+- Covers are kept one a track, not one an album, so an album of twelve songs holds twelve copies of its cover.
+- The Album Shelf sorts and groups the whole library every time it is drawn. That is fine for hundreds of albums and has not been measured for thousands.
+- There is no Live Activity and no widget. The Dynamic Island shows what iOS draws for any app that plays audio.
 - A file played from Nextcloud is fetched whole before it starts. It is not streamed in pieces.
 - Next and previous in a Nextcloud folder only reach files already fetched. The app fetches one file ahead.
 - The Figma screens in `Figma/` still show the earlier page layout with tabs. They no longer match the iPhone app.

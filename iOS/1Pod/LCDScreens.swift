@@ -118,7 +118,8 @@ struct LCDScreens: View {
     // MARK: Title bar
 
     private func titleBar(_ m: LCDMetrics, page: Page) -> some View {
-        let travel = size.width * 0.5
+        // A short step, so a title on its way in or out never crosses the play mark or the battery.
+        let travel = size.width * 0.12
         return ZStack {
             LinearGradient(
                 stops: [
@@ -132,14 +133,18 @@ struct LCDScreens: View {
             .background(Theme.lcdRule)
             ZStack {
                 if let leaving {
+                    // The old title is gone before the new one shows. Crossing, the two read as
+                    // one smeared word in the middle of the bar.
                     title(leaving.title, m)
                         .offset(x: (forward ? -1 : 1) * slide * travel)
                         .opacity(Double(1 - slide))
+                        .transaction { if $0.animation != nil { $0.animation = .easeOut(duration: 0.13) } }
                         .accessibilityHidden(true)
                 }
                 title(model.rating ? "Rating" : page.title, m)
                     .offset(x: (forward ? 1 : -1) * (1 - slide) * travel)
                     .opacity(Double(slide))
+                    .transaction { if $0.animation != nil { $0.animation = .easeOut(duration: 0.15).delay(0.14) } }
             }
             .padding(.horizontal, 74 * m.unit)
             HStack(spacing: 5 * m.unit) {
@@ -310,20 +315,10 @@ struct LCDScreens: View {
                             .shadow(color: Theme.lcdInk.opacity(0.28), radius: 2.5 * m.unit, x: 0, y: 1.5 * m.unit)
                             .accessibilityLabel(cover != nil || knownSleeve(track.album) ? track.album : "Missing cover")
                         VStack(alignment: .leading, spacing: 5 * m.unit) {
-                            Text(shownTitle(track.title))
-                                .font(.lcd(18 * m.unit))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                                .accessibilityLabel(shownTitle(track.title))
-                            Text(shownArtist(track.artist))
-                                .font(.lcd(14.5 * m.unit, strong: false))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                            Text(shownTitle(track.album))
-                                .font(.lcd(13 * m.unit, strong: false))
+                            SlidingText(text: shownTitle(track.title), font: .lcd(18 * m.unit), active: true, unit: m.unit, place: "now/title")
+                            SlidingText(text: shownArtist(track.artist), font: .lcd(14.5 * m.unit, strong: false), active: true, unit: m.unit, place: "now/artist")
+                            SlidingText(text: shownTitle(track.album), font: .lcd(13 * m.unit, strong: false), active: true, unit: m.unit, place: "now/album")
                                 .foregroundStyle(Theme.lcdSecondary)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -376,11 +371,14 @@ struct LCDScreens: View {
 
     // MARK: Notices
 
+    /// Notices come and go. A selection being copied in stays up, with how far it has got.
     private func bannerView(_ m: LCDMetrics) -> some View {
-        Group {
-            if !banner.isEmpty {
-                Text(banner)
-                    .font(.lcd(12 * m.unit, strong: false))
+        let progress = model.importing
+        let text = progress.map { $0.done > 0 ? "Adding \($0.done) of \($0.total)" : "Adding…" } ?? banner
+        return Group {
+            if !text.isEmpty {
+                Text(text)
+                    .font(.lcd(12 * m.unit, strong: false).monospacedDigit())
                     .foregroundStyle(Theme.lcdSurface)
                     .multilineTextAlignment(.leading)
                     .lineLimit(3)
@@ -388,10 +386,21 @@ struct LCDScreens: View {
                     .padding(.vertical, 7 * m.unit)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Theme.lcdInk.opacity(0.92))
+                    .overlay(alignment: .bottomLeading) {
+                        if let progress {
+                            GeometryReader { geo in
+                                Rectangle()
+                                    .fill(Theme.lcdSurface)
+                                    .frame(width: geo.size.width * CGFloat(min(1, max(0.02, progress.fraction))), height: 2.5 * m.unit)
+                                    .frame(maxHeight: .infinity, alignment: .bottom)
+                            }
+                            .accessibilityHidden(true)
+                        }
+                    }
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom))
             }
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: banner)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: text.isEmpty)
     }
 
     private func show(_ text: String) {
@@ -454,20 +463,20 @@ struct LCDRowView: View {
                 .overlay(Rectangle().strokeBorder(Theme.lcdInk.opacity(0.35), lineWidth: 0.75))
                 .accessibilityHidden(true)
             }
-            Text(shownTitle(row.title))
-                .font(.lcd(metrics.row * 0.58))
-                .lineLimit(1)
-                .truncationMode(.tail)
+            SlidingText(text: shownTitle(row.title), font: .lcd(metrics.row * 0.58), active: selected, unit: metrics.unit)
             Spacer(minLength: 6)
             if row.hint == "›" {
                 Chevron()
                     .stroke(style: StrokeStyle(lineWidth: 2.4 * metrics.unit, lineCap: .round, lineJoin: .round))
                     .frame(width: 6 * metrics.unit, height: 11 * metrics.unit)
             } else {
+                // A short hint, such as the format or a count, is never cut to make room for a
+                // long title: the title is what gives way. A long one, such as an artist, shares the row.
                 Text(row.hint)
                     .font(.lcd(metrics.row * 0.46, strong: false))
                     .lineLimit(1)
-                    .layoutPriority(-1)
+                    .fixedSize(horizontal: row.hint.count <= 8, vertical: false)
+                    .layoutPriority(row.hint.count <= 8 ? 1 : -1)
                     .opacity(selected ? 0.92 : 0.62)
             }
         }
@@ -501,6 +510,141 @@ struct LCDRowView: View {
             }
         }
         .contentShape(Rectangle())
+    }
+}
+
+/// When each sliding line set off. A page that is sliding away is drawn afresh, and the line
+/// on it would jump back to its start. With this it carries on from where it was.
+@MainActor
+private final class SlideClock {
+    static let shared = SlideClock()
+
+    struct Line {
+        var since: Date
+        var whole: CGFloat
+        var box: CGFloat
+        var seen: Date
+    }
+
+    private var lines: [String: Line] = [:]
+
+    /// The line as it was a moment ago, if it was on screen and moving that recently.
+    func running(_ key: String) -> Line? {
+        guard let line = lines[key], Date.now.timeIntervalSince(line.seen) < 0.3 else { return nil }
+        return line
+    }
+
+    func note(_ key: String, since: Date, whole: CGFloat, box: CGFloat) {
+        if lines.count > 24 { lines = lines.filter { Date.now.timeIntervalSince($0.value.seen) < 0.3 } }
+        lines[key] = Line(since: since, whole: whole, box: box, seen: .now)
+    }
+}
+
+/// One line of text. Where it is too long for its space it ends in an ellipsis, and when it is
+/// the line the listener is on it waits a second and then slides past so the rest can be read.
+struct SlidingText: View {
+    var text: String
+    var font: Font
+    /// True for the highlighted row, and for the lines on Now Playing.
+    var active: Bool
+    var unit: CGFloat
+    /// Which line this is, so a row and a Now Playing title with the same words keep their own time.
+    var place: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private struct Run: Equatable {
+        var text: String
+        var since: Date
+    }
+
+    private struct Watch: Equatable {
+        var text: String
+        var wanted: Bool
+    }
+
+    @State private var whole: CGFloat
+    @State private var box: CGFloat
+    @State private var run: Run?
+
+    /// Seconds the line rests each time it comes round, so its start can be read again.
+    private let rest = 1.4
+
+    init(text: String, font: Font, active: Bool, unit: CGFloat, place: String = "row") {
+        self.text = text
+        self.font = font
+        self.active = active
+        self.unit = unit
+        self.place = place
+        let before = active ? SlideClock.shared.running(place + "\u{1F}" + text) : nil
+        _whole = State(initialValue: before?.whole ?? 0)
+        _box = State(initialValue: before?.box ?? 0)
+        _run = State(initialValue: before.map { Run(text: text, since: $0.since) })
+    }
+
+    var body: some View {
+        let line = Marquee(text: Double(whole), box: Double(box), gap: Double(38 * unit), speed: Double(30 * unit), hold: rest)
+        let wanted = active && !reduceMotion && line.overflows
+        let started = run?.text == text ? run?.since : nil
+        // The clipped line keeps its place in the row, so nothing beside it moves when the slide starts.
+        Text(text)
+            .font(font)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .opacity(wanted && started != nil ? 0 : 1)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { box = $0 }
+            .background(alignment: .leading) {
+                // The whole line, unseen, to learn how long it is.
+                Text(text)
+                    .font(font)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .hidden()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { whole = $0 }
+            }
+            .overlay(alignment: .leading) {
+                if wanted, let started {
+                    TimelineView(.animation) { timeline in
+                        // The first lap starts moving at once: the wait was spent on the ellipsis.
+                        let moved = CGFloat(line.offset(at: timeline.date.timeIntervalSince(started) + rest))
+                        let _ = SlideClock.shared.note(place + "\u{1F}" + text, since: started, whole: whole, box: box)
+                        HStack(spacing: CGFloat(line.gap)) {
+                            Text(text).font(font).lineLimit(1).fixedSize()
+                            Text(text).font(font).lineLimit(1).fixedSize()
+                        }
+                        .offset(x: -moved)
+                        .frame(width: box, alignment: .leading)
+                        .clipped()
+                        .mask(edges(moved))
+                    }
+                }
+            }
+            // The line reads the same to VoiceOver whether it is at rest or sliding.
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(text)
+            .task(id: Watch(text: text, wanted: wanted)) {
+                guard wanted else {
+                    run = nil
+                    return
+                }
+                // Already moving: carried on from the line this one took over from.
+                if run?.text == text { return }
+                run = nil
+                try? await Task.sleep(for: .seconds(1))
+                if !Task.isCancelled { run = Run(text: text, since: .now) }
+            }
+    }
+
+    /// Letters leave and arrive through a short fade. The leading one is off while the line is at rest.
+    private func edges(_ moved: CGFloat) -> some View {
+        let soft = 9 * unit
+        let lead = Double(min(1, max(0, moved / (6 * unit))))
+        return HStack(spacing: 0) {
+            LinearGradient(colors: [.black.opacity(1 - lead), .black], startPoint: .leading, endPoint: .trailing)
+                .frame(width: soft)
+            Color.black
+            LinearGradient(colors: [.black, .black.opacity(0)], startPoint: .leading, endPoint: .trailing)
+                .frame(width: soft)
+        }
     }
 }
 
@@ -609,7 +753,10 @@ private struct ShelfScreen: View {
                 let side = min(m.body.height * 0.56, m.body.width * 0.40)
                 VStack(spacing: 0) {
                     ZStack {
-                        ForEach(Array(albums.enumerated()), id: \.element.key) { slot, album in
+                        // Covers within three places of the chosen one. The rest are off the shelf's
+                        // edge, and building them meant reading every cover in the library.
+                        let near = Array(albums.enumerated()).filter { abs(relative($0.offset, chosen, albums.count)) <= 3 }
+                        ForEach(near, id: \.element.key) { slot, album in
                             let offset = reduceMotion ? (slot == chosen ? 0 : 99) : relative(slot, chosen, albums.count)
                             cover(album, offset: offset, side: side)
                         }
@@ -620,10 +767,7 @@ private struct ShelfScreen: View {
                     Spacer(minLength: 0)
                     HStack(alignment: .lastTextBaseline) {
                         VStack(alignment: .leading, spacing: 2 * m.unit) {
-                            Text(shownTitle(albums[chosen].title))
-                                .font(.lcd(16 * m.unit))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
+                            SlidingText(text: shownTitle(albums[chosen].title), font: .lcd(16 * m.unit), active: true, unit: m.unit, place: "shelf")
                             Text(shownArtist(albums[chosen].artist))
                                 .font(.lcd(12.5 * m.unit, strong: false))
                                 .foregroundStyle(Theme.lcdSecondary)
@@ -709,7 +853,7 @@ struct SleeveArt: View {
     }
 }
 
-private func sleeveAsset(_ album: String) -> String? {
+func sleeveAsset(_ album: String) -> String? {
     switch album {
     case "Soft Relay": return "Sleeve-Soft-Relay"
     case "Crosslight": return "Sleeve-Crosslight"

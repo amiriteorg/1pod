@@ -3,6 +3,20 @@ import OnePodCore
 import SwiftUI
 import UIKit
 
+/// How far a selection has got: the file being copied, and how many there are.
+struct ImportProgress: Equatable {
+    var done: Int
+    var total: Int
+
+    var fraction: Double { total > 0 ? Double(max(0, done - 1)) / Double(total) : 0 }
+}
+
+/// A picked file copied to the app's scratch folder, with what was read out of it on the way.
+private struct StagedFile: Sendable {
+    var copy: URL
+    var tags: AudioTags
+}
+
 @MainActor
 @Observable
 final class AppModel {
@@ -34,6 +48,15 @@ final class AppModel {
     private var cloudTracks: [String: (track: Track, item: CloudItem)] = [:]
     private var cloudSiblings: [CloudItem] = []
     private var cloudJob: Task<Void, Never>?
+    private var importJob: Task<Void, Never>?
+    /// The sleeve drawn for a track with no cover, as a picture for the lock screen.
+    @ObservationIgnored private var blankSleeve: UIImage?
+    /// The playing track's cover at full size, read from its file for the lock screen.
+    @ObservationIgnored private var sharpCover: (id: TrackID, image: UIImage?)?
+    @ObservationIgnored private var sharpJob: Task<Void, Never>?
+    private var coverJob: Task<Void, Never>?
+    /// Set while a selection is being copied in. The LCD shows it until the last file is done.
+    private(set) var importing: ImportProgress?
     /// Set when the search line is tapped. The device view answers by raising the system keyboard.
     var wantsKeyboard = false
     /// The library search: what was typed, where the key strip stands, and what it found.
@@ -149,6 +172,7 @@ final class AppModel {
             guard let self else { return }
             self.owned = Self.labelled(self.owned, by: self.podcasts)
         }
+        lookup.onArrival = { [weak self] in self?.publishNowPlaying() }
         podcasts.onFailed = { [weak self] episode in
             self?.notice = "Could not download \(episode.title)."
         }
@@ -175,6 +199,47 @@ final class AppModel {
         publishNowPlaying()
         refreshLinks()
         refreshPlayback()
+        // Copies left by an import that was cut short. Nothing else uses this folder.
+        try? FileManager.default.removeItem(at: Self.importScratch)
+        fillCovers()
+    }
+
+    private static var importScratch: URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("1Pod-import", isDirectory: true)
+    }
+
+    /// Reading and copying whole files happens here, never on the main thread.
+    nonisolated private static func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+        await Task.detached(priority: .userInitiated) { work() }.value
+    }
+
+    /// Copies one picked file to the scratch folder and reads its tags and cover from the copy.
+    /// `take` skips the copy for a file that is already the app's own to move. With `folderArt`
+    /// a song with no picture of its own takes the cover.jpg lying beside it.
+    nonisolated private static func stage(_ file: URL, into scratch: URL, take: Bool = false, folderArt: Bool = false) -> Result<StagedFile, Error> {
+        Result {
+            let copy = take ? file : try stageCopy(of: file, into: scratch)
+            var tags = readTags(file: copy)
+            if tags.artwork == nil, folderArt { tags.artwork = folderArtwork(in: file.deletingLastPathComponent()) }
+            tags.artwork = tags.artwork.map { shrunkCover($0) }
+            return StagedFile(copy: copy, tags: tags)
+        }
+    }
+
+    /// Songs whose cover the library does not hold yet have it read out of their files, in the
+    /// background and one at a time. After the first run of this version that is every song the
+    /// old eight-megabyte limit pushed out. On later launches there is nothing to do.
+    private func fillCovers() {
+        guard coverJob == nil, let backlog = try? store.artworkBacklog(), !backlog.isEmpty else { return }
+        coverJob = Task { [weak self] in
+            for item in backlog {
+                let found = await Self.offMain { readTags(file: item.file).artwork.map { shrunkCover($0) } }
+                guard let self, !Task.isCancelled else { return }
+                try? self.store.settleArtwork(found, for: item.id)
+                if found != nil { self.lookup.found(coverFor: item.id) }
+            }
+            self?.coverJob = nil
+        }
     }
 
     func send(_ command: NavCommand) {
@@ -313,6 +378,12 @@ final class AppModel {
         guard let track else { return }
         recordPlay(&history, track: track.id, atMillis: Int64(Date().timeIntervalSince1970 * 1000))
         saveHistory()
+    }
+
+    /// Counts the track that is playing if at least half of it has been heard. Called whenever
+    /// the listener moves on to another track, whichever way they do it.
+    private func countIfHeard() {
+        if duration > 0, elapsed >= duration / 2 { countPlay(of: playback.track) }
     }
 
     private func saveHistory() {
@@ -642,7 +713,8 @@ final class AppModel {
         let folder = episodeFileName(title: show.title, audio: URL(fileURLWithPath: "show.mp3")).dropLast(4)
         let path = "Podcasts/\(folder)/\(episodeFileName(title: episode.title, audio: episode.audio))"
         let modified = Int64((episode.published ?? Date()).timeIntervalSince1970 * 1000)
-        let report = (try? store.import([ImportSource(relativePath: path, modifiedAtMillis: modified, fileURL: file)])) ?? ImportReport(results: [])
+        // The download is the app's own file, so the library takes it without copying it.
+        let report = (try? store.import([ImportSource(relativePath: path, modifiedAtMillis: modified, fileURL: file, staged: true)])) ?? ImportReport(results: [])
         guard let id = report.added.first ?? report.duplicates.first else {
             notice = "Could not keep \(episode.title). \(importNotice(report))"
             return
@@ -734,11 +806,7 @@ final class AppModel {
     private func cloudTrack(_ item: CloudItem, file: URL) -> Track? {
         guard let id = TrackID(rawValue: "cloud-" + cloud.stableName(item.path)) else { return nil }
         if let known = cloudTracks[id.rawValue] { return known.track }
-        let head = (try? FileHandle(forReadingFrom: file)).flatMap { handle -> Data? in
-            defer { try? handle.close() }
-            return try? handle.read(upToCount: 4 * 1024 * 1024)
-        } ?? Data()
-        let described = describeTrack(relativePath: item.path, tags: readTags(prefix: head))
+        let described = describeTrack(relativePath: item.path, tags: readTags(file: file))
         let track = Track(
             id: id,
             collection: .owned,
@@ -816,8 +884,18 @@ final class AppModel {
                     continue
                 }
                 let relative = parent.isEmpty ? item.path : String(item.path.dropFirst(parent.count + 1))
-                let report = (try? store.import([ImportSource(relativePath: relative, modifiedAtMillis: item.modifiedAtMillis, fileURL: file)])) ?? ImportReport(results: [.failed(filename: item.name, reason: .unreadable)])
-                results += report.results
+                // A file fetched for this is moved into the library. One that was already here
+                // for playing is copied, off the main thread, so it can go on playing.
+                let scratch = Self.importScratch
+                switch await Self.offMain({ Self.stage(file, into: scratch, take: !wasLocal) }) {
+                case .success(let ready):
+                    let source = ImportSource(relativePath: relative, modifiedAtMillis: item.modifiedAtMillis, fileURL: ready.copy, staged: true, tags: ready.tags)
+                    let report = (try? store.import([source])) ?? ImportReport(results: [.failed(filename: item.name, reason: .unreadable)])
+                    if wasLocal { try? FileManager.default.removeItem(at: ready.copy) }
+                    results += report.results
+                case .failure(let error):
+                    results.append(stagingFailure(filename: item.name, error: error))
+                }
                 if !wasLocal { cloud.forget(item) }
             }
             owned = Self.labelled((try? store.ownedTracks()) ?? owned, by: podcasts)
@@ -828,9 +906,7 @@ final class AppModel {
     }
 
     private func embeddedArt(in file: URL) -> EmbeddedArtwork? {
-        guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
-        defer { try? handle.close() }
-        return (try? handle.read(upToCount: 4 * 1024 * 1024)).flatMap { readTags(prefix: $0).artwork }
+        readTags(file: file).artwork
     }
 
     /// The center dome going down. The press itself is sent when the finger lifts.
@@ -907,61 +983,76 @@ final class AppModel {
             notice = "Could not read this selection."
             return
         }
-        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("1Pod-import", isDirectory: true)
-        var staged: [ImportSource] = []
-        var temps: [URL] = []
-        var stagingFailures: [ImportItemResult] = []
+        guard importJob == nil else {
+            notice = "Still adding the last selection. Pick again when it is done."
+            return
+        }
+        importJob = Task { [weak self] in
+            await self?.runImport(urls)
+            self?.importJob = nil
+        }
+    }
+
+    /// Brings a selection into the library one file at a time. Each file is copied once, off the
+    /// main thread, and the copy is then moved into place, so the player stays in use meanwhile
+    /// and a file that is here already is not copied at all.
+    private func runImport(_ urls: [URL]) async {
+        let scratch = Self.importScratch
+        let cameFrom = navigation.page
+        var results: [ImportItemResult] = []
+        var total = urls.count
+        var done = 0
+        importing = ImportProgress(done: 0, total: total)
         for url in urls {
-            let batch = withScopedAccess(
-                start: { url.startAccessingSecurityScopedResource() },
-                stop: { url.stopAccessingSecurityScopedResource() }
-            ) {
-                self.stage(url, scratch: scratch)
-            }
-            if let batch {
-                staged.append(contentsOf: batch.sources)
-                temps.append(contentsOf: batch.temps)
-                stagingFailures.append(contentsOf: batch.failures)
-            } else {
-                stagingFailures.append(.failed(filename: url.lastPathComponent, reason: .unreadable))
+            guard url.startAccessingSecurityScopedResource() else {
+                results.append(.failed(filename: url.lastPathComponent, reason: .unreadable))
                 _ = try? store.markNeedsReconnect(displayPath: url.path)
+                done += 1
+                continue
+            }
+            defer { url.stopAccessingSecurityScopedResource() }
+            guard let picked = await Self.offMain({ pickedFiles(at: url) }) else {
+                results.append(.failed(filename: url.lastPathComponent, reason: .unreadable))
+                done += 1
+                continue
+            }
+            if picked.isFolder, let bookmark = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
+                _ = try? store.linkFolder(displayPath: url.path, bookmark: bookmark)
+            }
+            total += picked.files.count - 1
+            for file in picked.files {
+                done += 1
+                importing = ImportProgress(done: done, total: total)
+                let name = file.fileURL.lastPathComponent
+                if let id = try? store.imported(relativePath: file.relativePath, byteLength: file.byteLength, modifiedAtMillis: file.modifiedAtMillis) {
+                    results.append(.duplicate(id))
+                    continue
+                }
+                let folderArt = picked.isFolder
+                switch await Self.offMain({ Self.stage(file.fileURL, into: scratch, folderArt: folderArt) }) {
+                case .success(let ready):
+                    let source = ImportSource(relativePath: file.relativePath, modifiedAtMillis: file.modifiedAtMillis, fileURL: ready.copy, staged: true, tags: ready.tags)
+                    let report = (try? store.import([source])) ?? ImportReport(results: [.failed(filename: name, reason: .unreadable)])
+                    // Taken by the library when it was added. Still here when it was not.
+                    try? FileManager.default.removeItem(at: ready.copy)
+                    results += report.results
+                case .failure(let error):
+                    results.append(stagingFailure(filename: name, error: error))
+                }
             }
         }
-        let imported = (try? store.import(staged)) ?? ImportReport(results: [])
-        temps.forEach { try? FileManager.default.removeItem(at: $0) }
+        try? FileManager.default.removeItem(at: scratch)
+        importing = nil
+        let report = ImportReport(results: results)
         owned = Self.labelled((try? store.ownedTracks()) ?? owned, by: podcasts)
-        notice = importSummary(stagingFailures: stagingFailures, imported: imported)
-        send(.importFinished(added: imported.added.count))
+        notice = importSummary(report)
+        // The songs open on screen when the listener is still where the import began. Anywhere
+        // else they are left to what they are doing.
+        if navigation.page.screen == cameFrom.screen { send(.importFinished(added: report.added.count)) }
     }
 
-    private func stage(_ url: URL, scratch: URL) -> (sources: [ImportSource], temps: [URL], failures: [ImportItemResult]) {
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
-            return ([], [], [.failed(filename: url.lastPathComponent, reason: .unreadable)])
-        }
-        if isDirectory.boolValue, let bookmark = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
-            _ = try? store.linkFolder(displayPath: url.path, bookmark: bookmark)
-        }
-        let files = isDirectory.boolValue ? audioFiles(in: url) : [url]
-        var sources: [ImportSource] = []
-        var copies: [URL] = []
-        var failures: [ImportItemResult] = []
-        for file in files {
-            let modified = ((try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate?.timeIntervalSince1970 ?? 0) * 1000
-            let relative = isDirectory.boolValue ? libraryRelativePath(root: url, file: file) : file.lastPathComponent
-            do {
-                let copy = try stageCopy(of: file, into: scratch)
-                copies.append(copy)
-                sources.append(ImportSource(relativePath: relative, modifiedAtMillis: Int64(modified), fileURL: copy))
-            } catch {
-                failures.append(stagingFailure(filename: file.lastPathComponent, error: error))
-            }
-        }
-        return (sources, copies, failures)
-    }
-
-    private func importSummary(stagingFailures: [ImportItemResult], imported: ImportReport) -> String {
-        var text = importNotice(ImportReport(results: stagingFailures + imported.results))
+    private func importSummary(_ report: ImportReport) -> String {
+        var text = importNotice(report)
         if let reconnect = try? store.reconnectNotice() {
             text = text == "No audio files selected." ? reconnect : "\(text) · \(reconnect)"
         }
@@ -1019,12 +1110,13 @@ final class AppModel {
             queue = queueForNextPlay
             queueForNextPlay = nil
             guard let track = resolve(id), let url = fileURL(track) else { return }
+            if playback.track?.id != track.id { countIfHeard() }
             try? playback.play(track, url: url, collection: track.collection)
             navigation.selectedTrackID = id
             navigation.surface = .player
             if let fetched = cloudTracks[id.rawValue] { fetchNextCloudFile(after: fetched.item) }
         case .skip(let delta):
-            if delta > 0, duration > 0, elapsed >= duration / 2 { countPlay(of: playback.track) }
+            if delta > 0 { countIfHeard() }
             try? playback.skip(delta: delta, tracks: playingList, url: { self.fileURL($0) })
             navigation.selectedTrackID = playback.track?.id ?? navigation.selectedTrackID
         case .seek(let by):
@@ -1063,6 +1155,7 @@ final class AppModel {
         // What the display names is what plays. After the collection is switched, that is
         // no longer the track the engine has loaded.
         if let track = currentTrack ?? playback.track, let url = fileURL(track) {
+            if playback.track?.id != track.id { countIfHeard() }
             try? playback.play(track, url: url, collection: track.collection)
             navigation.selectedTrackID = track.id
         }
@@ -1104,12 +1197,56 @@ final class AppModel {
 
     private func publishNowPlaying() {
         guard let track = playback.track ?? currentTrack else { return }
-        system.update(nowPlayingInfo(
-            track: track,
-            position: playback.engine.position,
-            duration: playback.engine.duration,
-            playing: playback.engine.isPlaying
-        ))
+        let list = playingList
+        system.update(
+            nowPlayingInfo(
+                track: track,
+                position: playback.engine.position,
+                duration: playback.engine.duration,
+                playing: playback.engine.isPlaying
+            ),
+            cover: systemCover(for: track),
+            index: list.firstIndex { $0.id == track.id },
+            count: list.count
+        )
+    }
+
+    /// The picture iOS shows for a track outside the app: on the lock screen, in Control Center
+    /// and in the Dynamic Island. It is the cover the LCD shows. A track with none gets the same
+    /// sleeve the LCD draws for it, so those screens are never left with an empty square.
+    private func systemCover(for track: Track) -> (key: String, image: UIImage) {
+        if let sharp = sharpCover, sharp.id == track.id, let image = sharp.image {
+            return (track.id.rawValue + "/full", image)
+        }
+        if let image = cover(for: track) {
+            sharpen(track)
+            return (track.id.rawValue + "/cover", image)
+        }
+        if let name = sleeveAsset(track.album), let image = UIImage(named: name) {
+            return ("sleeve/" + name, image)
+        }
+        if blankSleeve == nil {
+            let renderer = ImageRenderer(content: SleeveArt(album: "", missing: true, image: nil).frame(width: 600, height: 600))
+            renderer.scale = 1
+            blankSleeve = renderer.uiImage
+        }
+        return ("sleeve/blank", blankSleeve ?? UIImage())
+    }
+
+    /// The library keeps covers small. The lock screen can show one across the whole display, so
+    /// for the track that is playing the picture is read again from the file, at full size.
+    private func sharpen(_ track: Track) {
+        guard sharpCover?.id != track.id, track.collection == .owned, cloudTracks[track.id.rawValue] == nil,
+              let file = try? store.fileURL(for: track.id)
+        else { return }
+        sharpCover = (track.id, nil)
+        sharpJob?.cancel()
+        sharpJob = Task { [weak self] in
+            let image = await Self.offMain { readTags(file: file).artwork.flatMap { Lookup.picture($0.bytes, maxPixel: 1400) } }
+            guard !Task.isCancelled, let self, self.sharpCover?.id == track.id, let image, image.size.width > 620 else { return }
+            self.sharpCover = (track.id, image)
+            self.publishNowPlaying()
+        }
     }
 
     private var currentTrack: Track? {

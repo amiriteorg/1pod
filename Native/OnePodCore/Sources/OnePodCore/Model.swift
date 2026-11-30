@@ -344,11 +344,18 @@ public struct ImportSource: Equatable, Sendable {
     public var relativePath: String
     public var modifiedAtMillis: Int64
     public var fileURL: URL
+    /// True when `fileURL` is a copy made for this import. The library then takes the file
+    /// itself, where it would otherwise copy it a second time.
+    public var staged: Bool
+    /// Tags that were read from the file already, so the library does not read them again.
+    public var tags: AudioTags?
 
-    public init(relativePath: String, modifiedAtMillis: Int64, fileURL: URL) {
+    public init(relativePath: String, modifiedAtMillis: Int64, fileURL: URL, staged: Bool = false, tags: AudioTags? = nil) {
         self.relativePath = relativePath
         self.modifiedAtMillis = modifiedAtMillis
         self.fileURL = fileURL
+        self.staged = staged
+        self.tags = tags
     }
 }
 
