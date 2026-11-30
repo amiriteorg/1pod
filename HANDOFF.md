@@ -52,6 +52,13 @@ Online lookup was run against the live services from the Mac, with a throwaway p
 
 While testing, the Simulator played about four seconds of a full-volume noise file through the Mac's speakers. The noise files were deleted and the remaining checks used silent ones.
 
+On 2026-11-30 the owner asked for a music server they can host for the family. 1Pod now plays from Navidrome or any server that speaks the Subsonic API. It was tested against a real Navidrome 0.64.2, the macOS build from the project's release page with its checksum checked, run on 127.0.0.1 with its outbound services off, behind a short-lived local certificate the Simulator was told to trust:
+
+- From the Mac, with the package's own code: 21 of 21 checks against the server's real replies. That includes the file arriving byte for byte, range requests answered, covers, a playlist kept in its own order, and a play reported back.
+- In the Simulator, the same iPhone 17 Pro Max: a plain HTTP address is refused, a wrong password is reported as such, signing in with an address typed without https works, the sign-in survives a relaunch, and the main menu gains its Music server row. Artists, an artist's albums, Albums with covers, a playlist and an album all list. A FLAC album streams, moves on to the next song by itself, and the server counts the play. Keep on this iPhone brought an MP3 album in with names and the server's cover, and pressed again it fetched nothing. With the server unreachable, the list says so and retries, and a song says it could not play. Play works again once the server is back. Disconnect removes the row and leaves the player on the phone's own music.
+
+The owner also asked for Apple Music beside it. That is not built. It needs the MusicKit service turned on for the app id in the developer account, it changes what the app is (the rules here say there is no catalog), and its playback cannot be tried in the Simulator.
+
 ## On the owner's phone
 
 On 2026-11-30 the owner used the TestFlight builds on an iPhone 18 Pro Max through the night and reported this. They did not name the build or the iOS version.
@@ -75,6 +82,8 @@ Nobody has run or reported on these.
 - the large import on the phone itself: the memory and the copy were measured in the Simulator, where storage is the Mac's
 - reading covers back out of a large library on the first launch of this version, and how long that takes
 - Online lookup inside the app. The search was run from the Mac, not through the app's own queue and retries
+- the music server on a phone, over the internet or Tailscale, and against any server other than Navidrome 0.64.2
+- `Server/compose.yaml` running: it was only validated with `docker compose config`
 - playback after the originals are moved
 - downloading a podcast episode, playing it offline, and its name on Now Playing on the phone
 - Online lookup for covers and artist details against the live services (parsing is unit-tested)
@@ -84,6 +93,8 @@ Nobody has run or reported on these.
 
 ## Known gaps
 
+- The music server has no search yet. The Search page searches the phone's own collection.
+- A server song that was playing is not restored after the app restarts.
 - M4A files have no tags read at all: no title, artist, album or cover. They show the file name and "Unknown artist".
 - Covers are kept one a track, not one an album, so an album of twelve songs holds twelve copies of its cover.
 - The Album Shelf sorts and groups the whole library every time it is drawn. That is fine for hundreds of albums and has not been measured for thousands.

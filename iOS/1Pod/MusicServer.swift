@@ -1,0 +1,399 @@
+import Foundation
+import OnePodCore
+import Security
+import SwiftUI
+import UIKit
+
+/// One row on a music server page: a place to open, or a song to play.
+enum ServerEntry: Equatable {
+    case place(ServerPlace, hint: String, cover: String?)
+    case song(ServerSong)
+}
+
+/// The listener's own music server: Navidrome, or anything else that speaks the Subsonic API.
+/// The password is turned into the token the API asks for and then let go. The token is kept
+/// in the keychain, on this device only. Every request goes to that one server over HTTPS.
+@MainActor
+@Observable
+final class MusicServer {
+    private(set) var account: ServerAccount?
+    private(set) var listings: [String: [ServerEntry]] = [:]
+    private(set) var loading: Set<String> = []
+    /// What went wrong for a place that could not be listed, by its key.
+    private(set) var failed: [String: String] = [:]
+    private(set) var signingIn = false
+    /// What the sign-in sheet says under its button.
+    private(set) var note = ""
+    /// How far keeping an album or playlist on the phone has got, by the place's key.
+    var work: [String: String] = [:]
+    /// Goes up when a cover arrives, so whatever asked for it draws again.
+    private(set) var arrivals = 0
+    /// Called when the listener signs in or out.
+    @ObservationIgnored var onAccountChange: (() -> Void)?
+
+    @ObservationIgnored private let cache: URL
+    @ObservationIgnored private let session: URLSession
+    @ObservationIgnored private let covers: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.totalCostLimit = 48 * 1024 * 1024
+        return cache
+    }()
+    @ObservationIgnored private var coverAsked: Set<String> = []
+    @ObservationIgnored private var signIn: Task<Void, Never>?
+
+    init() {
+        cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("1Pod-server", isDirectory: true)
+        try? FileManager.default.createDirectory(at: cache.appendingPathComponent("covers", isDirectory: true), withIntermediateDirectories: true)
+        // Every address carries the token, so nothing is written to a shared cache or a cookie jar.
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 30
+        configuration.httpAdditionalHeaders = ["User-Agent": "1Pod (\(UIDevice.current.model))"]
+        session = URLSession(configuration: configuration)
+        account = ServerKeychain.load()
+    }
+
+    var host: String { account?.server.host ?? "" }
+
+    // MARK: Signing in
+
+    func connect(address: String, user: String, password: String) {
+        guard let server = musicServerURL(address) else {
+            note = address.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("http://")
+                ? "The address has to start with https."
+                : "That does not look like a server address."
+            return
+        }
+        guard let made = ServerAccount(server: server, user: user, password: password, salt: Self.salt()) else {
+            note = "Enter your name and password."
+            return
+        }
+        signIn?.cancel()
+        signingIn = true
+        let name = server.host ?? "the server"
+        note = "Contacting \(name)…"
+        signIn = Task {
+            defer { signingIn = false }
+            guard let url = serverRequestURL(made, "ping"),
+                  let (data, response) = try? await session.data(from: url)
+            else {
+                note = "Could not reach \(name)."
+                return
+            }
+            if let failure = parseServerPing(data) {
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                note = Self.explain(failure, status: status)
+                return
+            }
+            ServerKeychain.save(made)
+            account = made
+            listings = [:]
+            failed = [:]
+            note = ""
+            onAccountChange?()
+        }
+    }
+
+    func cancelSignIn() {
+        signIn?.cancel()
+        signingIn = false
+        note = ""
+    }
+
+    func disconnect() {
+        signIn?.cancel()
+        ServerKeychain.delete()
+        account = nil
+        listings = [:]
+        failed = [:]
+        work = [:]
+        covers.removeAllObjects()
+        coverAsked = []
+        try? FileManager.default.removeItem(at: cache)
+        try? FileManager.default.createDirectory(at: cache.appendingPathComponent("covers", isDirectory: true), withIntermediateDirectories: true)
+        onAccountChange?()
+    }
+
+    private static func salt() -> String {
+        let letters = Array("abcdefghijklmnopqrstuvwxyz0123456789")
+        var generator = SystemRandomNumberGenerator()
+        return String((0..<16).map { _ in letters[Int(generator.next() % UInt64(letters.count))] })
+    }
+
+    private static func explain(_ failure: ServerFailure, status: Int) -> String {
+        switch failure {
+        case .wrongPassword: return "The name or the password is wrong."
+        case .notAllowed(let message):
+            return message.isEmpty ? "The server refused this sign-in." : "The server refused this sign-in: \(message)"
+        case .notFound: return "The server did not find that."
+        case .notThisKindOfServer:
+            return status == 404 || status == 0
+                ? "That address answered, but it is not a Navidrome or Subsonic server."
+                : "That address answered with \(status), not as a Navidrome or Subsonic server."
+        case .other(let message): return message.isEmpty ? "The server could not do that." : message
+        }
+    }
+
+    // MARK: Browsing
+
+    /// The rows of the top page. They are always the same and need nothing from the server.
+    static let rootEntries: [ServerEntry] = [
+        .place(ServerPlace(kind: .artists, title: "Artists"), hint: "›", cover: nil),
+        .place(ServerPlace(kind: .albums, id: "alphabeticalByName", title: "Albums"), hint: "›", cover: nil),
+        .place(ServerPlace(kind: .albums, id: "newest", title: "Recently Added"), hint: "›", cover: nil),
+        .place(ServerPlace(kind: .albums, id: "recent", title: "Recently Played"), hint: "›", cover: nil),
+        .place(ServerPlace(kind: .albums, id: "frequent", title: "Most Played"), hint: "›", cover: nil),
+        .place(ServerPlace(kind: .albums, id: "random", title: "Random Albums"), hint: "›", cover: nil),
+        .place(ServerPlace(kind: .playlists, title: "Playlists"), hint: "›", cover: nil),
+    ]
+
+    func entries(_ place: ServerPlace) -> [ServerEntry]? {
+        place.kind == .root ? Self.rootEntries : listings[place.key]
+    }
+
+    /// The songs on an album or playlist page, in its order.
+    func songs(_ place: ServerPlace) -> [ServerSong] {
+        (listings[place.key] ?? []).compactMap { if case .song(let song) = $0 { return song } else { return nil } }
+    }
+
+    func list(_ place: ServerPlace, force: Bool = false) {
+        guard account != nil, place.kind != .root, !loading.contains(place.key), force || listings[place.key] == nil else { return }
+        loading.insert(place.key)
+        failed[place.key] = nil
+        Task {
+            defer { loading.remove(place.key) }
+            switch await fetch(place) {
+            case .success(let found): listings[place.key] = found
+            case .failure(let failure): failed[place.key] = Self.explain(failure, status: 200)
+            }
+        }
+    }
+
+    private func fetch(_ place: ServerPlace) async -> Result<[ServerEntry], ServerFailure> {
+        guard let account else { return .failure(.wrongPassword) }
+        func ask(_ view: String, _ items: [(String, String)] = []) async -> Data? {
+            guard let url = serverRequestURL(account, view, items) else { return nil }
+            return try? await session.data(from: url).0
+        }
+        func albums(_ found: [ServerAlbum], hint: (ServerAlbum) -> String) -> [ServerEntry] {
+            found.map { .place(ServerPlace(kind: .album, id: $0.id, title: $0.name), hint: hint($0), cover: $0.cover) }
+        }
+        switch place.kind {
+        case .root:
+            return .success(Self.rootEntries)
+        case .artists:
+            guard let data = await ask("getArtists") else { return .failure(.other("Could not reach \(host).")) }
+            return parseServerArtists(data).map { found in
+                found.map { .place(ServerPlace(kind: .artist, id: $0.id, title: $0.name), hint: "›", cover: nil) }
+            }
+        case .artist:
+            guard let data = await ask("getArtist", [("id", place.id)]) else { return .failure(.other("Could not reach \(host).")) }
+            return parseServerArtist(data).map { albums($0) { $0.year.map(String.init) ?? "›" } }
+        case .albums:
+            // A–Z is read a page at a time, up to five thousand albums. The other lists are short.
+            let pages = place.id == "alphabeticalByName" ? 10 : 1
+            let size = place.id == "alphabeticalByName" ? 500 : 100
+            var found: [ServerAlbum] = []
+            for page in 0..<pages {
+                guard let data = await ask("getAlbumList2", [("type", place.id), ("size", String(size)), ("offset", String(page * size))]) else {
+                    return found.isEmpty ? .failure(.other("Could not reach \(host).")) : .success(albums(found) { $0.artist })
+                }
+                switch parseServerAlbums(data) {
+                case .success(let more):
+                    found += more
+                    if more.count < size { return .success(albums(found) { $0.artist }) }
+                case .failure(let failure):
+                    return found.isEmpty ? .failure(failure) : .success(albums(found) { $0.artist })
+                }
+            }
+            return .success(albums(found) { $0.artist })
+        case .album:
+            guard let data = await ask("getAlbum", [("id", place.id)]) else { return .failure(.other("Could not reach \(host).")) }
+            return parseServerAlbum(data).map { $0.map { .song($0) } }
+        case .playlists:
+            guard let data = await ask("getPlaylists") else { return .failure(.other("Could not reach \(host).")) }
+            return parseServerPlaylists(data).map { found in
+                found.map { .place(ServerPlace(kind: .playlist, id: $0.id, title: $0.name), hint: "\($0.songCount)", cover: nil) }
+            }
+        case .playlist:
+            guard let data = await ask("getPlaylist", [("id", place.id)]) else { return .failure(.other("Could not reach \(host).")) }
+            return parseServerPlaylist(data).map { $0.map { .song($0) } }
+        }
+    }
+
+    // MARK: Songs and covers
+
+    /// Where the song plays from. AVPlayer streams it, asking the server for pieces as it goes.
+    func streamURL(_ song: ServerSong) -> URL? {
+        account.flatMap { serverSongURL($0, song: song) }
+    }
+
+    /// Tells the server a song was heard, so its Recently Played and Most Played lists stay true.
+    func scrobble(_ song: ServerSong) {
+        guard let account, let url = serverRequestURL(account, "scrobble", [("id", song.id), ("submission", "true")]) else { return }
+        Task { _ = try? await session.data(from: url) }
+    }
+
+    /// A cover from the server, or nil while it is fetched. Once fetched it is kept on the phone.
+    func cover(_ id: String?) -> UIImage? {
+        _ = arrivals
+        guard let id, !id.isEmpty, let account else { return nil }
+        if let image = covers.object(forKey: id as NSString) { return image }
+        let file = cache.appendingPathComponent("covers", isDirectory: true).appendingPathComponent(stableName(id) + ".jpg")
+        if let data = try? Data(contentsOf: file), let image = Lookup.picture(data) {
+            hold(image, id)
+            return image
+        }
+        guard coverAsked.insert(id).inserted, let url = serverCoverURL(account, cover: id, size: 600) else { return nil }
+        Task {
+            guard let (data, response) = try? await session.data(from: url),
+                  (response as? HTTPURLResponse)?.statusCode == 200,
+                  let image = Lookup.picture(data)
+            else {
+                coverAsked.remove(id)
+                return
+            }
+            try? data.write(to: file, options: .atomic)
+            hold(image, id)
+            arrivals += 1
+        }
+        return nil
+    }
+
+    /// The cover's bytes as the server sends them, for a song being kept on the phone.
+    func coverBytes(_ id: String?) async -> Data? {
+        guard let id, !id.isEmpty, let account, let url = serverCoverURL(account, cover: id, size: 1200),
+              let (data, response) = try? await session.data(from: url), (response as? HTTPURLResponse)?.statusCode == 200
+        else { return nil }
+        return data
+    }
+
+    private func hold(_ image: UIImage, _ id: String) {
+        let cost = (image.cgImage?.bytesPerRow ?? 0) * (image.cgImage?.height ?? 0)
+        covers.setObject(image, forKey: id as NSString, cost: cost)
+    }
+
+    /// Downloads a song's file, as it is on the server, to a file of the app's own. The download
+    /// goes straight to disk, however large the file.
+    func download(_ song: ServerSong, into directory: URL) async throws -> URL {
+        guard let account, let url = serverSongURL(account, song: song) else { throw URLError(.userAuthenticationRequired) }
+        let (temporary, response) = try await session.download(from: url)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            try? FileManager.default.removeItem(at: temporary)
+            throw URLError(.badServerResponse)
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let suffix = song.suffix.filter { $0.isLetter || $0.isNumber }
+        let destination = directory.appendingPathComponent(UUID().uuidString + "." + (suffix.isEmpty ? "mp3" : suffix))
+        try FileManager.default.moveItem(at: temporary, to: destination)
+        return destination
+    }
+}
+
+/// The account lives in the keychain, on this device only, and is not part of any backup that leaves it.
+private enum ServerKeychain {
+    private static let query: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: "app.1pod.player.musicserver",
+        kSecAttrAccount as String: "account",
+    ]
+
+    static func save(_ account: ServerAccount) {
+        guard let data = try? JSONEncoder().encode(account) else { return }
+        SecItemDelete(query as CFDictionary)
+        var item = query
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(item as CFDictionary, nil)
+    }
+
+    static func load() -> ServerAccount? {
+        var find = query
+        find[kSecReturnData as String] = true
+        find[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(find as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
+        return try? JSONDecoder().decode(ServerAccount.self, from: data)
+    }
+
+    static func delete() {
+        SecItemDelete(query as CFDictionary)
+    }
+}
+
+/// Typing an address and a password with a click wheel would be unkind, so this one screen is not on the LCD.
+struct ServerSetupSheet: View {
+    @Bindable var model: AppModel
+    @State private var address = ""
+    @State private var user = ""
+    @State private var password = ""
+    @FocusState private var field: Field?
+
+    private enum Field { case address, user, password }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("music.example.org", text: $address)
+                        .keyboardType(.URL)
+                        .textContentType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .focused($field, equals: .address)
+                        .submitLabel(.next)
+                        .onSubmit { field = .user }
+                } header: {
+                    Text("Server address")
+                } footer: {
+                    Text("Navidrome, or any server that speaks the Subsonic API. The address has to start with https.")
+                }
+                Section {
+                    TextField("Name", text: $user)
+                        .textContentType(.username)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .focused($field, equals: .user)
+                        .submitLabel(.next)
+                        .onSubmit { field = .password }
+                    SecureField("Password", text: $password)
+                        .textContentType(.password)
+                        .focused($field, equals: .password)
+                        .submitLabel(.go)
+                        .onSubmit(connect)
+                } header: {
+                    Text("Your account on it")
+                } footer: {
+                    Text("1Pod does not keep your password. It keeps the key the server asks for in its place, on this iPhone only, and talks to this server and no other.")
+                }
+                Section {
+                    Button(model.server.signingIn ? "Signing in…" : "Sign in", action: connect)
+                        .disabled(model.server.signingIn || address.trimmingCharacters(in: .whitespaces).isEmpty || user.isEmpty || password.isEmpty)
+                } footer: {
+                    Text(model.server.note)
+                }
+            }
+            .navigationTitle("Music server")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        model.server.cancelSignIn()
+                        model.showServerSetup = false
+                    }
+                }
+            }
+        }
+        .presentationDetents([.large])
+        .onAppear { field = .address }
+        .onChange(of: model.server.account) { _, account in
+            if account != nil {
+                password = ""
+                model.showServerSetup = false
+            }
+        }
+    }
+
+    private func connect() {
+        model.server.connect(address: address, user: user, password: password)
+    }
+}

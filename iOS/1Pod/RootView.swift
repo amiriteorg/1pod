@@ -28,6 +28,7 @@ struct RootView: View {
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
         .sheet(isPresented: $model.showCloudSetup) { CloudSetupSheet(model: model) }
+        .sheet(isPresented: $model.showServerSetup) { ServerSetupSheet(model: model) }
         .fileImporter(isPresented: $model.showFileImporter, allowedContentTypes: audioTypes, allowsMultipleSelection: true) { result in
             model.importPicked(result)
         }

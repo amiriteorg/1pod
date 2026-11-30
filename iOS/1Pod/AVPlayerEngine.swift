@@ -41,6 +41,7 @@ final class AVPlayerEngine: PlaybackEngine {
         let item = AVPlayerItem(url: url)
         player.replaceCurrentItem(with: item)
         loadedURL = url
+        failed = false
         pinnedPosition = 0
         pinnedByLoad = true
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
@@ -51,8 +52,13 @@ final class AVPlayerEngine: PlaybackEngine {
         ) { [weak self] _ in
             self?.onEnded?()
         }
-        itemObservation = item.observe(\.status) { [weak self] _, _ in
-            DispatchQueue.main.async { self?.onChange?() }
+        itemObservation = item.observe(\.status) { [weak self] observed, _ in
+            let broke = observed.status == .failed
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if broke, self.loadedURL == url { self.failed = true }
+                self.onChange?()
+            }
         }
     }
 
@@ -89,6 +95,11 @@ final class AVPlayerEngine: PlaybackEngine {
             }
         }
     }
+
+    /// True when the loaded item could not be opened: a stream the server refused or could not
+    /// be reached for, or a file AVPlayer cannot read. AVPlayer drops a failed item, so this is
+    /// remembered when the item reports it rather than read back from the player.
+    private(set) var failed = false
 
     var duration: TimeInterval {
         let seconds = player.currentItem?.duration.seconds ?? 0

@@ -81,6 +81,16 @@ Podcast files rarely carry tags, so the reader calls them "Unknown artist". `epi
 
 `Library.swift` holds `Lookup`. Covers come from the file first. With Online lookup on, a missing cover is searched on MusicBrainz and fetched from the Cover Art Archive into `Covers/`. Only a match scored 90 or more is used. `coverLookupURLs` gives the searches in order: the album as tagged, the album without its edition ("Deluxe Edition", "2014 Remaster"), each with the artist as tagged and with the first artist named, then the title as loose words. For each search the first three matches are asked for a front cover, albums first. The database answers 503 when it is busy, which is often. That is asked again, and an album that could not be reached is tried later with a longer wait each time. An album the database has no cover for is remembered in `Covers/misses.json` for two weeks.
 
+## Music server
+
+`Subsonic.swift` in the package builds addresses for the Subsonic API and parses its replies: sign-in, artists, an artist's albums, the album lists, an album's songs, playlists, covers, and the song's file. It was checked against Navidrome 0.64.2. The password is turned into the API's token, the MD5 of the password and a random salt, and only the token and salt are kept. `iOS/1Pod/MusicServer.swift` holds `MusicServer`, which sends every request, with an ephemeral `URLSession` so no address carrying the token reaches a disk cache.
+
+A song from the server is a transient track, like a Nextcloud file. Its id starts with `server-`, and `PlaybackController` plays an HTTPS address for such a track and for no other. AVPlayer streams it with range requests, so a large FLAC starts at once. The file is asked for with `format=raw`, the file as it is on the server, never re-encoded. "Keep on this iPhone" downloads each song of an album or playlist straight to disk and passes it through `LibraryStore.import` as a staged file, filed as `Artist/Album/NN Title.ext`. The file's own tags win, and the server's catalog fills in what the file lacks, the cover included. A song kept once is recognised before it is downloaded again. A song that counts as played is reported with `scrobble`, so the server's own lists stay true.
+
+The Music server page is `Page.server(ServerPlace, index:)`. `AppModel.handleAppPages` reads the wheel on it. The home menu has its row while `PlayerSettings.server` is true, which the app keeps in step with the keychain.
+
+`Server/` holds a Navidrome compose file and a guide for hosting one for a family.
+
 ## Outside the app
 
 The lock screen, Control Center and the Dynamic Island are drawn by iOS from what `SystemAudio.update` hands it. That now includes the cover the LCD shows. A track with no cover gets the sleeve the LCD draws for it. For the track that is playing, the cover is read again from the file at full size, because the lock screen can show it across the whole display.

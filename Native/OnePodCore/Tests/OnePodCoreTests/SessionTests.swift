@@ -31,6 +31,26 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(engine.loadedURL, file)
         XCTAssertEqual(controller.track?.id, track.id)
         XCTAssertEqual(track.format, .mp3)
+
+        // A song from the listener's music server streams over HTTPS, and over nothing else.
+        let song = ServerSong(id: "s-1", title: "Shout", artist: "Tears for Fears", album: "Songs From The Big Chair", albumArtist: "", track: 1, disc: 1, seconds: 393, suffix: "flac", byteLength: 1, cover: nil)
+        let streamed = try XCTUnwrap(serverTrack(song))
+        XCTAssertTrue(streamed.id.isFromServer)
+        XCTAssertFalse(track.id.isFromServer)
+        for refused in ["http://music.example.org/rest/stream.view?id=s-1", "ftp://music.example.org/a.flac"] {
+            XCTAssertThrowsError(try controller.play(streamed, url: URL(string: refused)!, collection: .owned)) { error in
+                XCTAssertEqual(error as? PlaybackRefusal, .notLocal)
+            }
+        }
+        XCTAssertEqual(engine.loadedURL, file)
+        let stream = URL(string: "https://music.example.org/rest/stream.view?id=s-1")!
+        try controller.play(streamed, url: stream, collection: .owned)
+        XCTAssertEqual(engine.loadedURL, stream)
+        XCTAssertEqual(controller.track?.id, streamed.id)
+        // A library track whose id only looks like one is still refused the network.
+        var lookalike = track
+        lookalike.id = try XCTUnwrap(TrackID(rawValue: "cloud-1"))
+        XCTAssertThrowsError(try controller.play(lookalike, url: stream, collection: .owned))
     }
 
     func testRouteChangeKeepsTheCodecAndUnplugPauses() {

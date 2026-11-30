@@ -20,6 +20,7 @@ Read `HANDOFF.md` before you change playback or the shell. It lists what has bee
 | `Scripts/make-app-icon.swift` | Draws the app icons. The icons in the asset catalog are its output. |
 | `Scripts/release.sh` | Runs the checks, archives and uploads to TestFlight. The build number is the date and time. |
 | `Release/` | App Store and TestFlight text, and the privacy policy. |
+| `Server/` | A ready Navidrome setup and a guide, for hosting a music server for the family. |
 | `Site/` | The pages for 1pod.app. Static files, no build step, no scripts, nothing loaded from other sites. `wrangler.jsonc` deploys them. |
 | `CREDITS.md` | Whose photograph and typeface the app uses, and under which licenses. |
 
@@ -29,7 +30,7 @@ Wheel and interaction owns `Native/OnePodCore/Sources/OnePodCore/WheelGesture.sw
 
 Local library and audio owns `LibraryStore.swift`, `Files.swift`, `SQL.swift`, `TagReader.swift`, `PlaybackController.swift`, `DemoCatalog.swift`, `iOS/1Pod/AVPlayerEngine.swift`, `iOS/1Pod/SystemAudio.swift`, and the import methods on `iOS/1Pod/AppModel.swift`. Tests are `LibraryStoreTests.swift`, `SessionTests.swift`, and the playback cases in `NavigationPlaybackTests.swift`.
 
-Local library and audio also owns `Podcasts.swift`, `Nextcloud.swift` and `Smart.swift` in the package, and `iOS/1Pod/Podcasts.swift`, `iOS/1Pod/Nextcloud.swift` and `iOS/1Pod/Library.swift`. The package files only build addresses and parse replies. The three app files are the only places that may send a request.
+Local library and audio also owns `Podcasts.swift`, `Nextcloud.swift`, `Subsonic.swift` and `Smart.swift` in the package, and `iOS/1Pod/Podcasts.swift`, `iOS/1Pod/Nextcloud.swift`, `iOS/1Pod/MusicServer.swift` and `iOS/1Pod/Library.swift`. The package files only build addresses and parse replies. The four app files are the only places that may send a request.
 
 Design fidelity owns `iOS/1Pod/Theme.swift`, `DeviceView.swift`, `LCDScreens.swift`, `Materials.swift`, `Shaders.metal`, `Extras.swift`, and `RootView.swift`.
 
@@ -82,12 +83,13 @@ The iPhone product is native SwiftUI. Do not put a WKWebView wrapper back around
 
 The bundle identifier is `app.1pod.player`, from the project's domain 1pod.app. The display name is 1Pod. The deployment target is iOS 17.
 
-Playback of owned files has to work with the radios off. Do not add analytics, and do not add an account with us. The network is used in three places, and only when the listener asks:
+Playback of owned files has to work with the radios off. `PlaybackController` plays file addresses, and an HTTPS address only for a track whose id says it is from the music server. Do not add analytics, and do not add an account with us. The network is used in four places, and only when the listener asks:
 
 - Podcasts. A search sends the search text to the iTunes directory. Opening a show fetches its feed. Choosing an episode downloads it, and the file is then imported like any other owned file.
 - Online lookup, which is off until it is switched on in Settings. It sends artist and album names to MusicBrainz and fetches covers from the Cover Art Archive, one request a second.
 
 - Nextcloud, if the listener connects their own server. Sign-in is Nextcloud's browser flow, which hands back a revocable app password. It is kept in the keychain, on the device only. HTTPS only: a plain HTTP address is refused. Requests go to that server and nowhere else.
+- A music server of the listener's own, such as Navidrome, through the Subsonic API. The password is turned into the API's salted token and not kept. The token is in the keychain, on the device only. HTTPS only. Songs stream from it and are not kept unless the listener chooses Keep on this iPhone. A song that counts as played is reported to that server. Requests go to that server and nowhere else.
 
 Anything else that would reach the network needs the owner's say first.
 

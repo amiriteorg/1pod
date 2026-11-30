@@ -1,0 +1,36 @@
+# A music server for 1Pod: Navidrome, serving a folder of your music to your family's iPhones.
+# Read README.md in this folder first. 1Pod only talks to a server over HTTPS, so pick one of the
+# two ways it describes to give the server an https address.
+
+services:
+  navidrome:
+    # The version 1Pod was tested against. Raise it on purpose, not by accident.
+    image: deluan/navidrome:0.64.2
+    restart: unless-stopped
+    # Only this machine can reach it directly. Phones reach it through Tailscale or Caddy.
+    ports:
+      - "127.0.0.1:4533:4533"
+    environment:
+      # Navidrome sends anonymous usage numbers to its authors unless this is off.
+      ND_ENABLEINSIGHTSCOLLECTOR: "false"
+      # New albums dropped into the music folder show up within the hour.
+      ND_SCANNER_SCHEDULE: "@every 1h"
+    volumes:
+      - ./data:/data
+      - ${MUSIC_FOLDER:?Set MUSIC_FOLDER in .env to the folder that holds your music}:/music:ro
+
+  # Only for the public-address way. Start it with: docker compose --profile public up -d
+  caddy:
+    image: caddy:2.11.9
+    restart: unless-stopped
+    profiles: ["public"]
+    ports:
+      - "80:80"
+      - "443:443"
+    # Caddy gets and renews the certificate for your domain by itself.
+    command: caddy reverse-proxy --from ${MUSIC_DOMAIN:-music.example.org} --to navidrome:4533
+    volumes:
+      - caddy-data:/data
+
+volumes:
+  caddy-data:

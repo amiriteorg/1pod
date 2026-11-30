@@ -55,6 +55,7 @@ extension Page {
         case .artistInfo(let name): return "artist-info/\(name)"
         case .about: return "about"
         case .cloud(let path, _): return "cloud/\(path)"
+        case .server(let place, _): return "server/\(place.key)"
         case .icons: return "icons"
         case .nowPlaying: return "now"
         }
@@ -159,7 +160,8 @@ struct LCDScreens: View {
                         .frame(width: 5 * m.unit, height: 5 * m.unit)
                         .accessibilityLabel("Click sound on")
                 }
-                Text("LOCAL")
+                // Where the sound comes from: the phone, or the listener's own music server.
+                Text(model.streaming ? "SERVER" : "LOCAL")
                     .font(.system(size: 8.5 * m.unit, weight: .bold, design: .monospaced))
                     .foregroundStyle(Theme.lcdSecondary)
                 BatteryGlyph(level: model.battery)
