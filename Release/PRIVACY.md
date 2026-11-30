@@ -26,6 +26,7 @@ Only when you use one of these features. The request goes straight from your iPh
 | Online lookup, which is off until you turn it on in Settings | The artist and album names of music that has no cover, or the artist you ask about | MusicBrainz and the Cover Art Archive |
 | Nextcloud, if you connect one | Requests for your folders and files, with your app password | Your own Nextcloud server, over HTTPS only |
 | Music server, if you connect one | Requests for your artists, albums, playlists, covers and songs, with your user name and that key. When a song counts as played, a note saying so. | Your own server, over HTTPS only |
+| A radio station on your music server's list, if you play one | A request for its stream. Nothing about your account. | The station's own host, over HTTPS only |
 
 Like any service you connect to, these can see your IP address, and they have their own privacy policies. 1Pod sends them no identifier, and nothing about you or your device beyond what the request needs.
 

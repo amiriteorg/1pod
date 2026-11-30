@@ -29,7 +29,7 @@ What is in it:
 • Playlists that build themselves: Today's Mix, Recently Added, Most Played, Top Rated and more
 • Podcasts: search, follow, download and listen offline, kept apart from your music
 • Nextcloud: browse your own server, play from it, or add whole folders to the phone
-• Your own music server (Navidrome or any Subsonic server): stream your artists, albums and playlists, or keep them on the phone
+• Your own music server (Navidrome or any Subsonic server): stream your artists, albums, playlists and radio stations, or keep music on the phone
 • Two bodies, clear plastic that shows the parts inside or anodized metal, in six colors each
 • Night dim for dark rooms
 • Extras: a camera, a clock with a stopwatch, and a game
