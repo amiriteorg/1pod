@@ -28,8 +28,8 @@ extension Page {
 }
 
 /// Covers and artist details. Pictures inside the listener's own files are read locally.
-/// Anything fetched comes from MusicBrainz and the Cover Art Archive, and only after
-/// "Online lookup" is switched on in Settings. Requests to the database go out one a second, as it asks.
+/// Anything fetched comes from MusicBrainz, or Wikidata where that has no answer, and the Cover
+/// Art Archive, and only after "Online lookup" is switched on in Settings. Searches go out one a second.
 @MainActor
 @Observable
 final class Lookup {
@@ -65,7 +65,7 @@ final class Lookup {
         case nothing
         /// The archive that holds the pictures did not answer for this one.
         case tryLater
-        /// The database itself cannot be reached, so there is no use asking it about the next album.
+        /// Neither catalogue can be reached, so there is no use asking about the next album.
         case closed
     }
 
@@ -76,7 +76,7 @@ final class Lookup {
     }
 
     /// Raised when the search gets better, so albums it missed before are asked for again.
-    private static let searchVersion = 3
+    private static let searchVersion = 4
 
     @ObservationIgnored private let directory: URL
     /// Decoded covers. A cover is over a megabyte once decoded and a library has thousands, so
@@ -96,7 +96,10 @@ final class Lookup {
     @ObservationIgnored private var worker: Task<Void, Never>?
     /// True from when online lookup is switched off until something asks again.
     @ObservationIgnored private var halted = false
-    /// How many times in a row the database could not be reached.
+    /// The database could not be reached, and is left alone until then.
+    @ObservationIgnored private var databaseClosedUntil = Date.distantPast
+    @ObservationIgnored private var databaseClosures = 0
+    /// How many times in a row nothing could be reached.
     @ObservationIgnored private var closures = 0
     @ObservationIgnored private var nextSlot = Date.distantPast
     /// Called when a cover has arrived, for whoever shows covers outside the views.
@@ -247,12 +250,15 @@ final class Lookup {
                     self.misses.until[wanted.key] = until
                     if let data = try? JSONEncoder().encode(self.misses) { try? data.write(to: self.missesFile, options: .atomic) }
                 case .tryLater:
-                    // Busy or out of reach. Wait longer each time, and tell the screen when the wait is over.
+                    // Busy or out of reach. It is asked for again by itself, later each time.
                     let wait = min(600, 15 * pow(2, Double(wanted.tries)))
                     self.fetches[wanted.key] = .failed(tries: wanted.tries + 1, retryAt: Date.now.addingTimeInterval(wait))
                     Task { [weak self] in
                         try? await Task.sleep(for: .seconds(wait + 0.5))
-                        self?.arrivals += 1
+                        guard let self, !self.halted, wanted.tries < 6, case .failed = self.fetches[wanted.key] else { return }
+                        self.fetches[wanted.key] = .queued
+                        self.waiting.insert(Wanted(key: wanted.key, artist: wanted.artist, album: wanted.album, tries: wanted.tries + 1), at: 0)
+                        self.work()
                     }
                 }
             }
@@ -260,13 +266,14 @@ final class Lookup {
         }
     }
 
-    /// Tries each search in turn, and for each the matches it gives, until one has a front cover.
+    /// Tries each search of the database in turn, and for each the matches it gives, until one has
+    /// a front cover. Then the other catalogue, which also stands in while the database is down.
     private func find(_ wanted: Wanted) async -> Found {
         var unanswered = false
-        for search in coverLookupURLs(artist: wanted.artist, album: wanted.album) {
-            guard !halted else { return .tryLater }
-            guard let reply = await ask(search) else { return .closed }
-            for id in rankCoverMatches(reply, artist: wanted.artist, album: wanted.album).prefix(4) {
+        var reached = false
+        var tried: Set<String> = []
+        func cover(among ids: [String]) async -> Found? {
+            for id in ids where tried.insert(id).inserted {
                 guard !halted else { return .tryLater }
                 switch await front(of: id) {
                 case .cover(let bytes, let image): return .cover(bytes, image)
@@ -274,7 +281,42 @@ final class Lookup {
                 case .tryLater, .closed: unanswered = true
                 }
             }
+            return nil
         }
+        if databaseClosedUntil > .now {
+            unanswered = true
+        } else {
+            for search in coverLookupURLs(artist: wanted.artist, album: wanted.album) {
+                guard !halted else { return .tryLater }
+                guard let reply = await ask(search) else {
+                    unanswered = true
+                    databaseClosures += 1
+                    databaseClosedUntil = Date.now.addingTimeInterval(min(900, 60 * pow(2, Double(databaseClosures - 1))))
+                    break
+                }
+                reached = true
+                databaseClosures = 0
+                let matches = rankCoverMatches(reply, artist: wanted.artist, album: wanted.album)
+                if let found = await cover(among: Array(matches.prefix(4))) { return found }
+            }
+        }
+        guard !halted else { return .tryLater }
+        if let search = catalogueSearchURL(artist: wanted.artist, album: wanted.album) {
+            if let reply = await ask(search), let ids = parseCatalogueSearch(reply) {
+                reached = true
+                if let address = catalogueEntriesURL(ids) {
+                    if let entries = await ask(address) {
+                        let matches = rankCatalogueMatches(entries, order: ids, artist: wanted.artist, album: wanted.album)
+                        if let found = await cover(among: Array(matches.prefix(3))) { return found }
+                    } else {
+                        unanswered = true
+                    }
+                }
+            } else {
+                unanswered = true
+            }
+        }
+        if !reached { return .closed }
         return unanswered ? .tryLater : .nothing
     }
 
@@ -306,12 +348,13 @@ final class Lookup {
         return .tryLater
     }
 
-    /// One request to the database, in its turn. It answers 503 when it is busy, which is often,
-    /// so that is asked again a few times before giving up. Nil means it could not be reached.
+    /// One search, in its turn. The database answers 503 when it is busy, which is often, so that
+    /// is asked again a few times before giving up. Nil means it could not be reached.
     private func ask(_ url: URL) async -> Data? {
         for attempt in 1...3 {
             await turn()
-            if let (data, response) = try? await URLSession.shared.data(for: Self.request(url)),
+            guard !halted || artists.values.contains(.searching) else { return nil }
+            if let (data, response) = try? await URLSession.shared.data(for: Self.request(url, timeout: 12)),
                let status = (response as? HTTPURLResponse)?.statusCode {
                 if status == 200 { return data }
                 // A refused question has no answer to wait for. It counts as no match.
@@ -349,8 +392,8 @@ final class Lookup {
         }
     }
 
-    private static func request(_ url: URL) -> URLRequest {
-        var request = URLRequest(url: url, timeoutInterval: 25)
+    private static func request(_ url: URL, timeout: TimeInterval = 25) -> URLRequest {
+        var request = URLRequest(url: url, timeoutInterval: timeout)
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
         request.setValue("1Pod/\(version) ( https://1pod.app )", forHTTPHeaderField: "User-Agent")
         return request
@@ -558,7 +601,7 @@ struct AboutScreen: View {
             }
             Rectangle().fill(Theme.lcdRule).frame(height: 1)
             line("Your music stays on this iPhone. No account, no ads, no analytics. Nothing about you is collected.", m, ink: true)
-            line("Podcasts, Online lookup, Nextcloud and Music server reach the iTunes podcast directory, podcast hosts, MusicBrainz, the Cover Art Archive and your own servers, and only when you use them.", m)
+            line("Podcasts, Online lookup, Nextcloud and Music server reach the iTunes podcast directory, podcast hosts, MusicBrainz, Wikidata, the Cover Art Archive, radio stations and your own servers, and only when you use them.", m)
             line("Metal housing photograph by Michał Sulik, CC BY 3.0, cropped and regraded. Type: Source Sans 3, SIL OFL 1.1.", m)
             line("An independent project. Not made by or connected with Apple.", m)
             Spacer(minLength: 0)

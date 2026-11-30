@@ -443,6 +443,45 @@ final class CoverFinderTests: XCTestCase {
         XCTAssertEqual(rank("A", "", [("a", "", "A", 100, "Album")]), [])
     }
 
+    func testTheSecondCatalogueIsAskedWithWordsOnlyAndCheckedTheSame() throws {
+        func words(_ artist: String, _ album: String) -> String? {
+            catalogueSearchURL(artist: artist, album: album).flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "srsearch" }?.value }
+        }
+        XCTAssertEqual(words("JAY-Z feat. Alicia Keys", "The Blueprint 3 (Deluxe Edition)"), "haswbstatement:P436 the blueprint 3 jay z")
+        // Nothing in a name is a search instruction.
+        XCTAssertEqual(words("x\" OR haswbstatement:P31=Q5", "-intitle:secret ~*"), "haswbstatement:P436 intitle secret x or haswbstatement p31 q5")
+        XCTAssertNil(words("", "The Hurting"))
+        XCTAssertNil(words("Tears for Fears", " "))
+        let url = try XCTUnwrap(catalogueSearchURL(artist: "A", album: "B"))
+        XCTAssertEqual(url.host, "www.wikidata.org")
+        XCTAssertEqual(url.scheme, "https")
+
+        XCTAssertEqual(parseCatalogueSearch(Data(#"{"query":{"search":[{"title":"Q64089"},{"title":"P31"},{"title":"Q1|Q2"},{"title":"Q376611"}]}}"#.utf8)), ["Q64089", "Q376611"])
+        XCTAssertEqual(parseCatalogueSearch(Data(#"{"query":{"search":[]}}"#.utf8)), [])
+        XCTAssertNil(parseCatalogueSearch(Data("<html>busy</html>".utf8)), "no answer is not an empty one")
+        XCTAssertNil(catalogueEntriesURL([]))
+        XCTAssertTrue(try XCTUnwrap(catalogueEntriesURL(["Q1", "Q2"])).absoluteString.contains("ids=Q1%7CQ2"))
+
+        let song = "11111111-1111-4111-8111-111111111111", album = "22222222-2222-4222-8222-222222222222", other = "33333333-3333-4333-8333-333333333333"
+        func entry(_ id: String, _ label: String, _ about: String, _ group: String, aliases: String = "{}") -> String {
+            #""\#(id)":{"labels":{"en":{"language":"en","value":"\#(label)"}},"aliases":\#(aliases),"descriptions":{"en":{"value":"\#(about)"}},"claims":{"P31":[{"mainsnak":{"datavalue":{"value":{"id":"Q482994"}}}}],"P436":[{"mainsnak":{"datavalue":{"value":"\#(group)","type":"string"}}},{"mainsnak":{"snaktype":"novalue"}}]}}"#
+        }
+        let data = Data(("{\"entities\":{" + [
+            entry("Q1", "Girl on Fire", "2012 song by Alicia Keys", song),
+            entry("Q2", "Girl on Fire", "2012 studio album by Alicia Keys", album),
+            entry("Q3", "Girl on Fire", "2010 album by Somebody", other),
+            entry("Q4", "Girl on Fire Tour", "concert tour by Alicia Keys", other),
+            entry("Q5", "Other Name", "album by Alicia Keys", "44444444-4444-4444-8444-444444444444", aliases: #"{"en":[{"value":"Girl On Fire"}]}"#),
+            #""Q6":{"missing":"","labels":[],"descriptions":[],"aliases":[]}"#,
+        ].joined(separator: ",") + "}}").utf8)
+        XCTAssertEqual(rankCatalogueMatches(data, order: ["Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "Q9"], artist: "Alicia Keys feat. Nicki Minaj", album: "Girl On Fire (Deluxe)"), [album, "44444444-4444-4444-8444-444444444444", song])
+        XCTAssertEqual(rankCatalogueMatches(data, order: ["Q2"], artist: "Nobody", album: "Girl On Fire"), [])
+        XCTAssertEqual(rankCatalogueMatches(Data("oops".utf8), order: ["Q2"], artist: "Alicia Keys", album: "Girl On Fire"), [])
+        // An id that is not one does not become part of an address.
+        let bad = Data(("{\"entities\":{" + entry("Q1", "Girl on Fire", "album by Alicia Keys", "../../etc") + "}}").utf8)
+        XCTAssertEqual(rankCatalogueMatches(bad, order: ["Q1"], artist: "Alicia Keys", album: "Girl on Fire"), [])
+    }
+
     func testACoverIsAskedForInEverySizeTheArchiveHas() {
         XCTAssertEqual(coverImageURLs(releaseGroup: "1b022e01-4da6-387b-8658-8678046e4cef").map(\.absoluteString), [
             "https://coverartarchive.org/release-group/1b022e01-4da6-387b-8658-8678046e4cef/front-500",

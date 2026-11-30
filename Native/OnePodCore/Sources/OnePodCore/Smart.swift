@@ -549,6 +549,151 @@ public func parseReleaseGroupIDs(_ data: Data) -> [String] {
     return (sure.filter { $0.kind == "Album" } + sure.filter { $0.kind != "Album" }).map(\.id)
 }
 
+/// Tells whether a title and a credit are the album and the artist that are wanted.
+private struct CoverMatcher {
+    enum Likeness { case same, near, other }
+    let wanted: [String]
+    let by: [String]
+
+    init(artist: String, album: String) {
+        wanted = Self.words(plainAlbumTitle(album))
+        by = Self.words(leadArtist(artist))
+    }
+
+    private static func words(_ text: String) -> [String] {
+        let small: Set<String> = ["the", "a", "an", "and"]
+        let all = SongIndex.words(text)
+        let kept = all.filter { !small.contains($0) }
+        return kept.isEmpty ? all : kept
+    }
+
+    private static func same(_ a: String, _ b: String) -> Bool { a == b || (a.count >= 5 && SongIndex.oneEditApart(a, b)) }
+    private static func inside(_ few: [String], _ many: [String]) -> Bool { few.allSatisfy { one in many.contains { same(one, $0) } } }
+
+    func title(_ text: String) -> Likeness? {
+        let title = Self.words(plainAlbumTitle(text))
+        guard !title.isEmpty else { return nil }
+        if title.count == wanted.count, zip(title, wanted).allSatisfy({ Self.same($0, $1) }) { return .same }
+        // Numbers are often left out of one of the two: "Greatest Hits 82-92", "Vol. 2".
+        let extra = title.count - wanted.count
+        let near = wanted.count >= 2 && title.count >= 2
+            && ((Self.inside(wanted, title) && extra <= 2) || (Self.inside(title, wanted) && extra >= -2 && title.count >= 3))
+        return near ? .near : .other
+    }
+
+    func isBy(_ name: String) -> Bool {
+        let credit = Self.words(name)
+        if credit.isEmpty || by.isEmpty { return false }
+        let joined = credit.joined(), asked = by.joined()
+        return Self.inside(by, credit) || Self.inside(credit, by) || joined == asked || (asked.count >= 4 && SongIndex.oneEditApart(joined, asked))
+    }
+
+    /// Whether a sentence such as "2012 studio album by Alicia Keys" names the artist.
+    func isNamed(in sentence: String) -> Bool {
+        let said = SongIndex.words(sentence)
+        guard !by.isEmpty, !said.isEmpty else { return false }
+        return by.allSatisfy { said.contains($0) } || said.joined().contains(by.joined())
+    }
+}
+
+/// The search that stands in for the database: Wikidata, which is open data, knows the database's
+/// id for most albums. Only the words of the artist and the album are in it, so nothing in a name
+/// can turn into a search instruction.
+public func catalogueSearchURL(artist: String, album: String) -> URL? {
+    let title = SongIndex.words(plainAlbumTitle(album))
+    let by = SongIndex.words(leadArtist(artist))
+    guard !title.isEmpty, !by.isEmpty else { return nil }
+    var parts = URLComponents(string: "https://www.wikidata.org/w/api.php")
+    parts?.queryItems = [
+        URLQueryItem(name: "action", value: "query"),
+        URLQueryItem(name: "list", value: "search"),
+        // P436 is the property that holds the database's id of an album.
+        URLQueryItem(name: "srsearch", value: "haswbstatement:P436 " + (title + by).joined(separator: " ")),
+        URLQueryItem(name: "srlimit", value: "8"),
+        URLQueryItem(name: "format", value: "json"),
+    ]
+    return parts?.url
+}
+
+/// The entries a catalogue search found. Nothing but entry ids comes out of it.
+public func parseCatalogueSearch(_ data: Data) -> [String]? {
+    struct Reply: Decodable {
+        struct Query: Decodable {
+            struct Row: Decodable { var title: String }
+            var search: [Row]
+        }
+        var query: Query
+    }
+    guard let reply = try? JSONDecoder().decode(Reply.self, from: data) else { return nil }
+    return reply.query.search.map(\.title).filter { $0.first == "Q" && $0.count > 1 && $0.dropFirst().allSatisfy { $0.isASCII && $0.isNumber } }
+}
+
+public func catalogueEntriesURL(_ ids: [String]) -> URL? {
+    guard !ids.isEmpty else { return nil }
+    var parts = URLComponents(string: "https://www.wikidata.org/w/api.php")
+    parts?.queryItems = [
+        URLQueryItem(name: "action", value: "wbgetentities"),
+        URLQueryItem(name: "ids", value: ids.prefix(8).joined(separator: "|")),
+        URLQueryItem(name: "props", value: "claims|labels|aliases|descriptions"),
+        URLQueryItem(name: "languages", value: "en|mul"),
+        URLQueryItem(name: "format", value: "json"),
+    ]
+    return parts?.url
+}
+
+/// The release group ids of the entries that are the album asked for, in the order they were
+/// found, albums before songs. An entry has to have the title, and its description the artist.
+public func rankCatalogueMatches(_ data: Data, order ids: [String], artist: String, album: String) -> [String] {
+    struct Text: Decodable { var value: String }
+    struct Claim: Decodable {
+        struct Snak: Decodable {
+            struct Value: Decodable {
+                var text: String?
+                init(from decoder: Decoder) throws {
+                    struct Keyed: Decodable { var value: String }
+                    text = (try? Keyed(from: decoder))?.value
+                }
+            }
+            var datavalue: Value?
+        }
+        var mainsnak: Snak
+    }
+    struct Claims: Decodable {
+        var groups: [Claim]?
+        enum CodingKeys: String, CodingKey { case groups = "P436" }
+    }
+    /// The service sends an empty list where it has no names, and a table where it does.
+    struct Table<Value: Decodable>: Decodable {
+        var values: [String: Value]
+        init(from decoder: Decoder) throws { values = (try? [String: Value](from: decoder)) ?? [:] }
+    }
+    struct Entry: Decodable {
+        var labels: Table<Text>?
+        var aliases: Table<[Text]>?
+        var descriptions: Table<Text>?
+        var claims: Claims?
+    }
+    struct Reply: Decodable { var entities: [String: Entry] }
+    guard let reply = try? JSONDecoder().decode(Reply.self, from: data) else { return [] }
+    let names = CoverMatcher(artist: artist, album: album)
+    guard !names.wanted.isEmpty else { return [] }
+    var found: [(song: Bool, id: String)] = []
+    for id in ids {
+        guard let entry = reply.entities[id] else { continue }
+        let titles = (entry.labels?.values.values.map(\.value) ?? []) + (entry.aliases?.values.values.flatMap { $0.map(\.value) } ?? [])
+        let about = (entry.descriptions?.values.values.map(\.value) ?? []).joined(separator: " ")
+        guard titles.contains(where: { names.title($0) == .same }), names.isNamed(in: about) else { continue }
+        let words = Set(SongIndex.words(about))
+        let song = !words.isDisjoint(with: ["song", "single"]) && words.isDisjoint(with: ["album", "ep", "soundtrack"])
+        for claim in entry.claims?.groups ?? [] {
+            guard let group = claim.mainsnak.datavalue?.text, coverImageURL(releaseGroup: group) != nil else { continue }
+            found.append((song, group))
+        }
+    }
+    var seen: Set<String> = []
+    return (found.filter { !$0.song } + found.filter(\.song)).map(\.id).filter { seen.insert($0).inserted }
+}
+
 /// The albums in a search reply that are the one asked for, the surest first, as release group
 /// ids. A reply is ranked by the database, but what it ranks first can still be another album,
 /// and a wrong cover is worse than none. So the title and the artist are compared here too.
@@ -593,40 +738,22 @@ public func rankCoverMatches(_ data: Data, artist: String, album: String) -> [St
         }
     }
     guard let reply = try? JSONDecoder().decode(Reply.self, from: data) else { return [] }
-    let small: Set<String> = ["the", "a", "an", "and"]
-    func words(_ text: String) -> [String] {
-        let all = SongIndex.words(text)
-        let kept = all.filter { !small.contains($0) }
-        return kept.isEmpty ? all : kept
-    }
-    func same(_ a: String, _ b: String) -> Bool { a == b || (a.count >= 5 && SongIndex.oneEditApart(a, b)) }
-    func inside(_ few: [String], _ many: [String]) -> Bool { few.allSatisfy { one in many.contains { same(one, $0) } } }
-    let wanted = words(plainAlbumTitle(album))
-    let by = words(leadArtist(artist))
-    guard !wanted.isEmpty else { return [] }
+    let names = CoverMatcher(artist: artist, album: album)
+    guard !names.wanted.isEmpty else { return [] }
 
     var ranked: [(rank: Int, order: Int, id: String)] = []
     for (order, match) in ((reply.groups ?? []) + (reply.releases ?? [])).enumerated() {
         let score = match.score ?? 0
-        let title = words(plainAlbumTitle(match.title ?? ""))
-        guard !title.isEmpty else { continue }
-        let exact = title.count == wanted.count && zip(title, wanted).allSatisfy { same($0, $1) }
-        // Numbers are often left out of one of the two: "Greatest Hits 82-92", "Vol. 2".
-        let extra = title.count - wanted.count
-        let close = wanted.count >= 2 && title.count >= 2
-            && ((inside(wanted, title) && extra <= 2) || (inside(title, wanted) && extra >= -2 && title.count >= 3))
-        let names = (match.credits ?? []).flatMap { [$0.name, $0.artist?.name] }.compactMap { $0 }
-        let byThem = names.contains { name in
-            let credit = words(name)
-            if credit.isEmpty || by.isEmpty { return false }
-            let joined = credit.joined(), asked = by.joined()
-            return inside(by, credit) || inside(credit, by) || joined == asked || (asked.count >= 4 && SongIndex.oneEditApart(joined, asked))
-        }
-        let collection = names.contains { SongIndex.words($0) == ["various", "artists"] }
+        guard let title = names.title(match.title ?? "") else { continue }
+        let exact = title == .same
+        let close = title != .other
+        let credits = (match.credits ?? []).flatMap { [$0.name, $0.artist?.name] }.compactMap { $0 }
+        let byThem = credits.contains { names.isBy($0) }
+        let collection = credits.contains { SongIndex.words($0) == ["various", "artists"] }
         let rank: Int
-        if exact, byThem { rank = 0 } else if exact, collection, wanted.count >= 2 { rank = 2 }
+        if exact, byThem { rank = 0 } else if exact, collection, names.wanted.count >= 2 { rank = 2 }
         // The artist is in another script or under another name, and the database knew them.
-        else if exact, score >= 95, !byThem, !by.isEmpty, names.contains(where: { $0.unicodeScalars.contains { $0.value > 0x24F } }) { rank = 2 }
+        else if exact, score >= 95, !byThem, !names.by.isEmpty, credits.contains(where: { $0.unicodeScalars.contains { $0.value > 0x24F } }) { rank = 2 }
         else if close, byThem, score >= 70 { rank = 1 } else { continue }
         let kind = match.kind ?? match.group?.kind
         let others = match.others ?? match.group?.others ?? []
