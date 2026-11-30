@@ -1,28 +1,49 @@
 import OnePodCore
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 /// The screen is the player. Nothing is drawn around it, and the system bars stay out of the way.
 struct RootView: View {
     @Bindable var model: AppModel
 
+    /// What the keyboard covers, measured from the bottom edge of the screen. Zero while it is down.
+    @State private var keyboard: CGFloat = 0
+
     var body: some View {
         // The insets are read out here. A reader that ignores the safe area reports them as zero.
         GeometryReader { safe in
             let insets = safe.safeAreaInsets
             GeometryReader { geo in
-                DeviceView(
-                    model: model,
-                    layout: DeviceLayout.measure(
-                        canvas: geo.size,
-                        safeTop: insets.top,
-                        safeBottom: insets.bottom,
-                        material: model.navigation.settings.material,
-                        lowered: model.navigation.settings.lowered
-                    )
+                let settings = model.navigation.settings
+                let layout = DeviceLayout.measure(
+                    canvas: geo.size,
+                    safeTop: insets.top,
+                    safeBottom: insets.bottom,
+                    material: settings.material
                 )
+                let seat = DeviceLayout.measure(
+                    canvas: geo.size,
+                    safeTop: insets.top,
+                    safeBottom: max(insets.bottom, keyboard),
+                    material: settings.material,
+                    lowered: settings.lowered
+                )
+                // The player is laid out in one place and at one size, and moved from there whole.
+                DeviceView(model: model, layout: layout, place: layout.place(at: seat))
             }
             .ignoresSafeArea()
+        }
+        .ignoresSafeArea(.keyboard)
+        // Told before the keyboard moves, so the player sets off with it. A keyboard for one of the
+        // sheets is not the player's to answer.
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { notice in
+            guard let end = notice.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+                  let screen = notice.object as? UIScreen else { return }
+            keyboard = model.wantsKeyboard ? max(0, screen.bounds.maxY - end.minY) : 0
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            keyboard = 0
         }
         .background(Color.black)
         .statusBarHidden(true)
