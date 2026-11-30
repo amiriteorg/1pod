@@ -61,7 +61,7 @@ A click-wheel player for the music files you already own. This build is the firs
 9. Settings › Shell material and Shell.
 10. Extras › Camera. Take a photo, then find it under Photos.
 
-**Feedback email** hello@1pod.app. It is set in App Store Connect, and testers see it. Neither it nor privacy@1pod.app receives mail until Email Routing is turned on for 1pod.app in Cloudflare.
+**Feedback email** hello@1pod.app. It is set in App Store Connect, and testers see it. The owner turned on Email Routing for 1pod.app on 2026-11-30, and the domain has Cloudflare's mail records. Nobody has sent a test message to `hello@` or `privacy@` yet.
 
 ## App Review notes
 
@@ -87,27 +87,37 @@ That answer is correct as long as the app has no server of ours, no analytics SD
 
 **Export compliance:** `ITSAppUsesNonExemptEncryption` is `NO` in Info.plist. The app uses only the system's HTTPS.
 
-**Age rating:** 4+. The podcast directory can return any show, so "Unrestricted Web Access" is the honest answer if App Store Connect asks whether users can reach arbitrary third-party audio.
+**Age rating:** 9+, from the answers given on 2026-11-30. The app itself holds nothing to rate, so every content question is answered None, with two exceptions: profanity or crude humor, and mature or suggestive themes, are answered "infrequent or mild", because a podcast the listener chooses can carry either. Unrestricted web access is answered No. The app has no browser, and the podcast directory is not free navigation of the web. Advertising, gambling, messaging, user-generated content and the rest are No.
+
+**Content rights:** the app uses third-party content: podcasts, the CC BY photograph and the typeface. The declaration says so.
+
+**Price and availability:** free, in all 175 territories, and in new ones as Apple adds them.
+
+**Copyright:** 2026 1Pod contributors, the same holder as `LICENSE`.
 
 ## Where it stands
 
 As of 2026-11-30, done through the App Store Connect API:
 
-- Build 0.1 (20261130.44) is in the Internal group and the External group, and was submitted for Beta App Review. It is waiting for review.
-- The External group has a public link, limited to 100 testers: https://testflight.apple.com/join/N4tDauw6. It lets people in once Apple approves the build.
+- The first store version is 1.0. The project's version is 1.0 from build 20261130.0112 on. The two earlier builds are 0.1.
+- Builds 0.1 (20261130.44) and 1.0 (20261130.112) are in the Internal group and the External group, and both were submitted for Beta App Review. Both are waiting for review.
+- The External group has a public link, limited to 100 testers: https://testflight.apple.com/join/N4tDauw6. It lets people in once Apple approves a build.
 - Test information: the beta description, What to test, the feedback email, the marketing URL and the privacy policy URL.
-- The beta review contact is the account holder, with the review notes above.
-- The App Store listing for the version in preparation: subtitle, category Music, description, keywords, promotional text, support, marketing and privacy URLs, and the App Review contact and notes.
+- The beta review contact and the App Review contact are the account holder, with the review notes above.
+- The App Store listing for 1.0: subtitle, category Music, description, keywords, promotional text, the three URLs, the age rating answers, content rights, the copyright line, the price, availability, five 6.9-inch screenshots, and build 1.0 (20261130.112) attached.
+- The screenshots are in `Release/screenshots/6.9-inch/`. They are the app's own screen on an iPhone 17 Pro Max simulator, with the bundled demo recordings and nothing drawn around them.
+
+The listing has not been submitted for App Review.
 
 ## Still to do by hand
 
-1. Turn on Email Routing for 1pod.app in Cloudflare and forward `hello@` and `privacy@` to a real inbox. Both addresses are published.
-2. Decide the first store version. The listing in preparation says 1.0 and the builds say 0.1. A build can only be attached to a listing with the same version.
-3. Screenshots for the 6.9-inch iPhone. The listing has none, and it cannot be submitted without them.
-4. In App Store Connect: the age rating questions, App Privacy (Data Not Collected), content rights, the price, and the copyright line. The answers this document suggests are under "App Privacy answers".
+1. App Privacy. Apple's API cannot set it. In App Store Connect, open the app, choose App Privacy, answer "No, we do not collect data from this app", and publish. The reasons are under "App Privacy answers".
+2. If App Store Connect shows a notice about the Digital Services Act, declare the trader status under Business. Without it Apple does not distribute in the European Union.
+3. Send a message to `hello@1pod.app` and to `privacy@1pod.app` and check that both arrive.
+4. Run through "What to test" on a real iPhone before submitting for App Review. See `HANDOFF.md` for what has and has not been run on hardware.
 5. Choose the launch icon. Settings › App icon offers eight, all drawn by `Scripts/make-app-icon.swift`. The default is the boot wordmark.
-6. Run through "What to test" on a real iPhone. See `HANDOFF.md` for what has and has not been run on hardware.
-7. New builds: `ONEPOD_TEAM=<team id> Scripts/release.sh` runs the checks, archives and uploads. The build number is the date and time, `YYYYMMDD.HHMM`. Apple drops the leading zeros, so 20261130.0044 is listed as 20261130.44. A new build has to be added to the External group and submitted again.
+6. Submit for App Review: in App Store Connect, the 1.0 version, Add for Review. A newer build can replace the attached one first.
+7. New builds: `ONEPOD_TEAM=<team id> Scripts/release.sh` runs the checks, archives and uploads. The build number is the date and time, `YYYYMMDD.HHMM`. Apple drops the leading zeros, so 20261130.0044 is listed as 20261130.44. A new build has to be added to the External group. The first build of a new version also has to be submitted for beta review.
 
 ## What could stop a review
 
