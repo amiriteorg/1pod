@@ -105,14 +105,15 @@ As of 2026-11-30:
 - **Beta review.** Builds 0.1 (20261130.44) and 1.0 (20261130.112) are waiting for Beta App Review. Build 1.0 (20261130.132) is in the External group but cannot be submitted until the review of 20261130.112 ends: Apple takes one build of a version at a time.
 - The External group has a public link, limited to 100 testers: https://testflight.apple.com/join/N4tDauw6. It lets people in once Apple approves a build.
 - The Internal group gets every build as soon as it is processed.
-- Build 1.0 (20261130.1200), uploaded 2026-11-30, has the import, cover, Unplayed and long-name fixes and the music server. It goes to the Internal group. It has not been added to the External group, which needs the App Store Connect API key and is blocked by the beta review of 20261130.112 anyway. App Review stays on 20261130.132.
+- Build 1.0 (20261130.1200), uploaded 2026-11-30, has the import, cover, Unplayed and long-name fixes and the music server. It went to the Internal group. App Review stays on 20261130.132.
+- Build 1.0 (20261130.1330), uploaded 2026-11-30, adds covers from every kind of file, Wikidata as the second source, radio stations, the rebuilt page changes, and a lock screen that follows the music in the background. It goes to the Internal group. It has not been added to the External group, which needs the App Store Connect API key and is blocked by the beta review of 20261130.112 anyway.
 - The listing: subtitle, category Music, description, keywords, promotional text, the three URLs, the age rating answers, content rights, the copyright line, the price, availability, and five 6.9-inch screenshots. The screenshots are in `Release/screenshots/6.9-inch/`: the app's own screen on an iPhone 17 Pro Max simulator, with the bundled demo recordings and nothing drawn around them.
 - The beta review contact and the App Review contact are the account holder, with the review notes above.
 
 ## Still to do by hand
 
 1. Send a message to `hello@1pod.app` and to `privacy@1pod.app` and check that both arrive.
-2. When the beta review of 20261130.112 ends, add 20261130.1200 to the External group and submit it for beta review. It has everything 20261130.132 has, so 20261130.132 can be skipped.
+2. When the beta review of 20261130.112 ends, add 20261130.1330 to the External group and submit it for beta review. It has everything 20261130.132 and 20261130.1200 have, so both can be skipped.
 3. When Apple approves 1.0, add the App Store link to the menu on 1pod.app.
 4. Choose the launch icon. Settings › App icon offers eight, all drawn by `Scripts/make-app-icon.swift`. The default, and the one in review, is the boot wordmark.
 5. After 1.0 is approved, raise `MARKETING_VERSION` in `iOS/project.yml` and the project file before the next upload. Apple refuses new builds of a version that is on sale.
