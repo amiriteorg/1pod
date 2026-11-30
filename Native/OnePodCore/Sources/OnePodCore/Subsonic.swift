@@ -133,7 +133,7 @@ public struct ServerPlaylist: Equatable, Sendable, Identifiable {
 /// Where the listener is on the server. It carries its own title, so a page can name itself.
 public struct ServerPlace: Equatable, Hashable, Codable, Sendable {
     public enum Kind: String, Codable, Sendable {
-        case root, artists, artist, albums, album, playlists, playlist
+        case root, artists, artist, albums, album, playlists, playlist, radio
     }
 
     public var kind: Kind
@@ -378,6 +378,134 @@ public func parseServerPlaylist(_ data: Data) -> Result<[ServerSong], ServerFail
         var playlist: List
     }
     return open(data, as: Body.self).map { ($0.playlist.entry ?? []).compactMap(\.value) }
+}
+
+// MARK: Radio stations
+
+/// An internet radio station on the server's list. It plays from the station's own address, not
+/// from the server, so nothing about the account goes with the request.
+public struct ServerStation: Equatable, Sendable, Identifiable {
+    public var id: String
+    public var name: String
+    /// The address as the server has it, which can be anything.
+    public var address: String
+    public var cover: String?
+
+    public init(id: String, name: String, address: String, cover: String? = nil) {
+        self.id = id
+        self.name = name
+        self.address = address
+        self.cover = cover
+    }
+
+    public var host: String { URL(string: address)?.host ?? "" }
+    /// True when the station is listed with a plain address, which is never asked as it stands.
+    public var isPlain: Bool { address.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("http:") }
+}
+
+public func parseServerStations(_ data: Data) -> Result<[ServerStation], ServerFailure> {
+    struct Body: Decodable {
+        struct Entry: Decodable {
+            var id: Loose?
+            var name: String?
+            var streamUrl: String?
+            var coverArt: Loose?
+        }
+        struct List: Decodable { var internetRadioStation: [Entry]? }
+        var internetRadioStations: List
+    }
+    return open(data, as: Body.self).map { body in
+        (body.internetRadioStations.internetRadioStation ?? []).compactMap { entry in
+            let address = (entry.streamUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !address.isEmpty else { return nil }
+            let id = entry.id?.text ?? ""
+            return ServerStation(
+                id: id.isEmpty ? address : id,
+                name: clean(entry.name, or: URL(string: address)?.host ?? "Station"),
+                address: address,
+                cover: entry.coverArt.flatMap { $0.text.isEmpty ? nil : $0.text }
+            )
+        }
+    }
+}
+
+/// The addresses to try for a stream, all of them HTTPS. A station listed over plain HTTP is
+/// very often there over HTTPS as well: on the same port, or on the usual one.
+public func stationAddresses(_ text: String) -> [URL] {
+    guard var parts = URLComponents(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
+          let scheme = parts.scheme?.lowercased(), let host = parts.host, !host.isEmpty
+    else { return [] }
+    parts.fragment = nil
+    if scheme == "https" { return parts.url.map { [$0] } ?? [] }
+    guard scheme == "http" || scheme == "icy" else { return [] }
+    parts.scheme = "https"
+    var found: [URL] = []
+    if let port = parts.port, port != 80 {
+        if let url = parts.url { found.append(url) }
+    }
+    parts.port = nil
+    if let url = parts.url { found.append(url) }
+    return found
+}
+
+/// Whether an address, or what it answers with, is a list that names the stream and not the stream.
+public func isStationList(_ url: URL, contentType: String? = nil) -> Bool {
+    if ["pls", "m3u", "xspf", "asx"].contains(url.pathExtension.lowercased()) { return true }
+    let type = (contentType ?? "").lowercased()
+    if type.contains("apple.mpegurl") { return false }
+    return ["scpls", "mpegurl", "pls+xml", "xspf", "x-ms-asf", "x-ms-asx"].contains { type.contains($0) }
+}
+
+/// The stream addresses in a list, in order. An HLS list is a stream itself and gives none.
+public func parseStationList(_ data: Data) -> [String] {
+    let text = String(data: data.prefix(65_536), encoding: .utf8) ?? String(data: data.prefix(65_536), encoding: .isoLatin1) ?? ""
+    if text.contains("#EXT-X-") { return [] }
+    var found: [String] = []
+    func add(_ address: Substring) {
+        let trimmed = address.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "&amp;", with: "&")
+        let lower = trimmed.lowercased()
+        guard lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("icy://"), !found.contains(trimmed) else { return }
+        found.append(trimmed)
+    }
+    for line in text.split(whereSeparator: \.isNewline) {
+        let row = line.trimmingCharacters(in: .whitespaces)
+        if row.lowercased().hasPrefix("file"), let equals = row.firstIndex(of: "=") {
+            add(row[row.index(after: equals)...])
+        } else if !row.hasPrefix("#") {
+            add(Substring(row))
+        }
+    }
+    if found.isEmpty {
+        // XSPF and ASX: the address is in a tag or an attribute.
+        for pattern in [#"<location>\s*([^<]+)</location>"#, #"(?i)<ref\s+href\s*=\s*"([^"]+)""#] {
+            guard let search = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
+            for match in search.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+                if let range = Range(match.range(at: 1), in: text) { add(text[range]) }
+            }
+        }
+    }
+    return Array(found.prefix(8))
+}
+
+/// The station as Now Playing shows it.
+public func stationTrack(_ station: ServerStation) -> Track? {
+    guard let id = TrackID(rawValue: "radio-" + stableName(station.id)) else { return nil }
+    return Track(
+        id: id,
+        collection: .owned,
+        relativePath: "Radio/" + stableName(station.id),
+        byteLength: 0,
+        modifiedAtMillis: 0,
+        title: station.name,
+        artist: "Live radio",
+        album: station.host,
+        albumArtist: "",
+        disc: 1,
+        trackNumber: 0,
+        format: .mp3,
+        folder: "Radio",
+        available: true
+    )
 }
 
 // MARK: A song as a track

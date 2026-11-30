@@ -177,31 +177,65 @@ public func pickedFiles(at url: URL) -> PickedSelection? {
     return PickedSelection(isFolder: folder, files: files)
 }
 
-/// The picture an album folder carries beside its songs: cover.jpg, folder.jpg and the like.
-/// A folder holding exactly one picture is taken to mean that one.
+private let pictureEndings: Set<String> = ["jpg", "jpeg", "jpe", "jfif", "png", "webp", "gif", "bmp", "tif", "tiff", "heic", "avif"]
+
+/// The picture an album folder carries beside its songs: cover.jpg, folder.jpg and the many
+/// ways those are spelled. A folder holding exactly one picture is taken to mean that one.
 public func folderCover(in directory: URL) -> URL? {
     let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
     let pictures = names.filter { name in
-        !name.hasPrefix(".") && ["jpg", "jpeg", "png", "webp"].contains((name as NSString).pathExtension.lowercased())
+        !name.hasPrefix(".") && pictureEndings.contains((name as NSString).pathExtension.lowercased())
     }.sorted()
-    let wanted = ["cover", "folder", "front", "album", "albumart", "albumartsmall", "artwork"]
-    for stem in wanted {
-        if let match = pictures.first(where: { ($0 as NSString).deletingPathExtension.lowercased() == stem }) {
-            return directory.appendingPathComponent(match)
-        }
+    func stem(_ name: String) -> String { (name as NSString).deletingPathExtension.lowercased() }
+    for wanted in ["cover", "folder", "front", "album", "albumart", "artwork"] {
+        if let match = pictures.first(where: { stem($0) == wanted }) { return directory.appendingPathComponent(match) }
+    }
+    let album = SongIndex.words(directory.lastPathComponent)
+    let others: Set<String> = ["back", "rear", "inside", "inlay", "inner", "booklet", "disc", "disk", "cd", "label", "spine", "tray", "matrix", "small", "thumb"]
+    let clean = pictures.filter { name in !SongIndex.words(stem(name)).contains { others.contains($0) } }
+    // "Artist - Album (Front)", "cover_large", "AlbumArt_{...}_Large", or the album's own name.
+    for part in ["front", "cover", "folder", "albumart", "album art", "artwork"] {
+        if let match = clean.first(where: { stem($0).contains(part) }) { return directory.appendingPathComponent(match) }
+    }
+    if !album.isEmpty, let match = clean.first(where: { SongIndex.words(stem($0)) == album }) {
+        return directory.appendingPathComponent(match)
     }
     return pictures.count == 1 ? directory.appendingPathComponent(pictures[0]) : nil
 }
 
-/// The cover an album folder carries, as a picture. Nil when there is none, or when the file
-/// with a cover's name is not a picture or is too large to be one.
+/// True for a folder that is one disc of an album: "CD1", "Disc 2", "Disk 01", "Side A".
+func isDiscFolder(_ name: String) -> Bool {
+    name.range(of: #"^(cd|disc|disk|dvd|lp|vinyl|side)[ ._-]*([0-9]{1,2}|[a-h])$"#, options: [.regularExpression, .caseInsensitive]) != nil
+}
+
+/// The cover lying nearest a song, inside the folder that was picked: beside the song, in a
+/// folder of scans there, or, for one disc of an album, beside and in the album's folder.
+public func folderArtwork(for file: URL, within root: URL) -> EmbeddedArtwork? {
+    var directory = file.deletingLastPathComponent().standardizedFileURL
+    let top = root.standardizedFileURL.path
+    while true {
+        if let found = folderArtwork(in: directory) { return found }
+        guard isDiscFolder(directory.lastPathComponent), directory.path != top, directory.path.hasPrefix(top + "/") else { return nil }
+        directory.deleteLastPathComponent()
+    }
+}
+
+/// The cover an album folder carries, as a picture, from the folder itself or a folder of scans
+/// in it. Nil when there is none, or when a file with a cover's name is not a picture.
 public func folderArtwork(in directory: URL) -> EmbeddedArtwork? {
-    guard let file = folderCover(in: directory),
-          let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-          size > 0, size < EmbeddedArtwork.maxBytes,
-          let bytes = try? Data(contentsOf: file), EmbeddedArtwork.kind(of: bytes) != nil
-    else { return nil }
-    return EmbeddedArtwork(mime: "", bytes: bytes)
+    func read(_ file: URL?) -> EmbeddedArtwork? {
+        guard let file, let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              size > 0, size < EmbeddedArtwork.maxBytes,
+              let bytes = try? Data(contentsOf: file), EmbeddedArtwork.kind(of: bytes) != nil
+        else { return nil }
+        return EmbeddedArtwork(mime: "", bytes: bytes)
+    }
+    if let found = read(folderCover(in: directory)) { return found }
+    let names = ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []).sorted()
+    for name in names where ["artwork", "art", "cover", "covers", "scans", "scan", "images", "album art", "folder art"].contains(name.lowercased()) {
+        if let found = read(folderCover(in: directory.appendingPathComponent(name, isDirectory: true))) { return found }
+    }
+    return nil
 }
 
 public func libraryRelativePath(root: URL, file: URL) -> String {

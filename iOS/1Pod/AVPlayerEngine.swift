@@ -1,9 +1,26 @@
 import AVFoundation
 import OnePodCore
 
+/// Hears the song titles a radio station sends along with its sound.
+private final class TitleListener: NSObject, AVPlayerItemMetadataOutputPushDelegate {
+    let heard: (String) -> Void
+
+    init(_ heard: @escaping (String) -> Void) { self.heard = heard }
+
+    func metadataOutput(_ output: AVPlayerItemMetadataOutput, didOutputTimedMetadataGroups groups: [AVTimedMetadataGroup], from track: AVPlayerItemTrack?) {
+        for item in groups.flatMap(\.items) where item.identifier == .icyMetadataStreamTitle || item.identifier == .commonIdentifierTitle {
+            if let text = item.stringValue { heard(text) }
+        }
+    }
+}
+
 final class AVPlayerEngine: PlaybackEngine {
+    private var titles: TitleListener?
+    /// Called on the main queue with a title from the stream, and with nil when a new item is loaded.
+    var onStreamTitle: ((String?) -> Void)?
     private let player = AVPlayer()
     private var endObserver: NSObjectProtocol?
+    private var breakObserver: NSObjectProtocol?
     private var timeObserver: Any?
     private var rateObservation: NSKeyValueObservation?
     private var itemObservation: NSKeyValueObservation?
@@ -35,10 +52,23 @@ final class AVPlayerEngine: PlaybackEngine {
     deinit {
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        if let breakObserver { NotificationCenter.default.removeObserver(breakObserver) }
     }
 
     func load(_ url: URL) throws {
         let item = AVPlayerItem(url: url)
+        titles = nil
+        if !url.isFileURL {
+            let listener = TitleListener { [weak self, weak item] text in
+                guard let self, let item, self.player.currentItem === item else { return }
+                self.onStreamTitle?(text)
+            }
+            let output = AVPlayerItemMetadataOutput(identifiers: nil)
+            output.setDelegate(listener, queue: .main)
+            item.add(output)
+            titles = listener
+        }
+        onStreamTitle?(nil)
         player.replaceCurrentItem(with: item)
         loadedURL = url
         failed = false
@@ -51,6 +81,17 @@ final class AVPlayerEngine: PlaybackEngine {
             queue: .main
         ) { [weak self] _ in
             self?.onEnded?()
+        }
+        // A stream whose connection is lost part way through says so here, and not by its status.
+        if let breakObserver { NotificationCenter.default.removeObserver(breakObserver) }
+        breakObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, self.loadedURL == url else { return }
+            self.failed = true
+            self.onChange?()
         }
         itemObservation = item.observe(\.status) { [weak self] observed, _ in
             let broke = observed.status == .failed
@@ -68,6 +109,9 @@ final class AVPlayerEngine: PlaybackEngine {
     }
 
     func pause() { player.pause() }
+
+    /// True only while sound is moving: not while it loads.
+    var isAdvancing: Bool { player.timeControlStatus == .playing }
 
     /// True from the moment play is asked for, so the display does not show Paused while audio buffers.
     var isPlaying: Bool {

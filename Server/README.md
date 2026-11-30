@@ -49,6 +49,7 @@ Do not put a music server behind Cloudflare's proxy or a Cloudflare Tunnel. Clou
 - A song plays straight from the server. Nothing is kept on the phone.
 - Keep on this iPhone, at the top of an album or playlist, copies it into the phone's own collection, so it plays with the radios off.
 - Songs heard to the end, or past half, count as played on the server too, so Recently Played and Most Played follow you.
+- Radio plays the stations added in Navidrome (Radios, in its menu; only an admin can add them). 1Pod plays a station over HTTPS only. One listed with an http address is tried over HTTPS, which works for most.
 - Disconnect is at the bottom of the Music server page.
 
 ## What 1Pod keeps

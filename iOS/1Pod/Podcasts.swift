@@ -35,6 +35,8 @@ final class PodcastLibrary {
     var keyIndex = SearchKeys.start
 
     /// Called on the main actor with the episode, its show, and the downloaded file.
+    /// Called when a show's cover has arrived.
+    @ObservationIgnored var onCover: (() -> Void)?
     @ObservationIgnored var onDownloaded: ((PodcastEpisode, PodcastRef, URL) -> Void)?
     @ObservationIgnored var onFailed: ((PodcastEpisode) -> Void)?
 
@@ -109,7 +111,9 @@ final class PodcastLibrary {
                 return
             }
             try? bytes.write(to: local, options: .atomic)
+            await PageClock.settled()
             covers[feed] = image
+            onCover?()
         }
         return nil
     }
@@ -184,6 +188,7 @@ final class PodcastLibrary {
             do {
                 let (data, _) = try await URLSession.shared.data(for: Self.request(secureURL(address)))
                 let feed = await Task.detached { parsePodcastFeed(data) }.value
+                await PageClock.settled()
                 guard !feed.episodes.isEmpty else {
                     if episodes[show.feed] == nil { failed.insert(show.feed) }
                     return

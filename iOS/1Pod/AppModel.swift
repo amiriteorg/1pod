@@ -52,13 +52,31 @@ final class AppModel {
     /// Songs from the music server that have been put on a list to play, by track id.
     private var serverTracks: [String: (track: Track, song: ServerSong)] = [:]
     @ObservationIgnored private var serverJob: Task<Void, Never>?
+    /// What was worked out for the loaded track's length.
+    @ObservationIgnored private var expected: (id: TrackID, seconds: TimeInterval)?
+    /// Opens a page that is waiting a moment for what it shows.
+    @ObservationIgnored private var opening: Task<Void, Never>?
+    /// Stations that have been put on a list to play, by track id.
+    private var radioTracks: [String: (track: Track, station: ServerStation)] = [:]
+    /// The addresses left to try for a station, the one in use first.
+    @ObservationIgnored private var radioChoices: [String: [URL]] = [:]
+    /// Stations whose answer has been looked at for a list already.
+    @ObservationIgnored private var radioInspected: Set<String> = []
+    @ObservationIgnored private var tuning: Task<Void, Never>?
+    @ObservationIgnored private var lastReconnect = Date.distantPast
+    /// What the station says it is playing.
+    private(set) var radioTitle = ""
     /// The server song whose stream failed, so the notice is given once.
     @ObservationIgnored private var streamFailure: TrackID?
     private var cloudSiblings: [CloudItem] = []
     private var cloudJob: Task<Void, Never>?
     private var importJob: Task<Void, Never>?
+    /// What the lock screen was told last.
+    @ObservationIgnored private var gate = NowPlayingGate()
+    /// Held while one track gives way to the next, so the app is not put to sleep in between.
+    @ObservationIgnored private var awake = UIBackgroundTaskIdentifier.invalid
     /// The sleeve drawn for a track with no cover, as a picture for the lock screen.
-    @ObservationIgnored private var blankSleeve: UIImage?
+    @ObservationIgnored private lazy var blankSleeve = Self.drawBlankSleeve()
     /// The playing track's cover at full size, read from its file for the lock screen.
     @ObservationIgnored private var sharpCover: (id: TrackID, image: UIImage?)?
     @ObservationIgnored private var sharpJob: Task<Void, Never>?
@@ -91,20 +109,36 @@ final class AppModel {
     private var session = PlaybackSession()
     private var seekIdle: Task<Void, Never>?
 
-    var navigation: NavigationState
+    var navigation: NavigationState {
+        didSet {
+            if navigation.page.screen != oldValue.page.screen { PageClock.pageChanged() }
+        }
+    }
     /// True when the last page change went deeper, false when it came back. The LCD slides to match.
     private(set) var forward = true
     /// What the engine last reported. Views read these, so they update as audio moves.
     private(set) var isPlaying = false
     private(set) var elapsed: TimeInterval = 0
     private(set) var duration: TimeInterval = 0
-    /// True while the loaded song streams from the music server instead of playing from the phone.
-    private(set) var streaming = false
+    /// Where the loaded sound comes from, for the title bar.
+    private(set) var source = "LOCAL"
     /// The phone's own charge, 0 to 1, for the battery in the title bar.
     private(set) var battery = 1.0
-    var owned: [Track]
+    var owned: [Track] {
+        didSet {
+            guard owned != oldValue else { return }
+            mates = AlbumMates(owned)
+            indexed = nil
+        }
+    }
+    /// Which songs belong to one album, for lending each other a cover.
+    @ObservationIgnored private var mates = AlbumMates([])
     var demo: [Track]
-    var notice = ""
+    var notice = "" {
+        didSet { notices += 1 }
+    }
+    /// Goes up with each notice, so the same one given again is shown again.
+    private(set) var notices = 0
     var showFileImporter = false
     var showFolderImporter = false
 
@@ -124,6 +158,7 @@ final class AppModel {
         if let found = tracks.first(where: { $0.id == id }) { return found }
         if let found = cloudTracks[id.rawValue]?.track { return found }
         if let found = serverTracks[id.rawValue]?.track { return found }
+        if let found = radioTracks[id.rawValue]?.track { return found }
         return owned.first { $0.id == id } ?? demo.first { $0.id == id }
     }
 
@@ -153,7 +188,9 @@ final class AppModel {
         let ownedTracks = (try? store.ownedTracks()) ?? []
         self.audioDirectory = directory
         self.demo = demoTracks
-        self.owned = Self.labelled(ownedTracks, by: podcasts)
+        let labelled = Self.labelled(ownedTracks, by: podcasts)
+        self.owned = labelled
+        self.mates = AlbumMates(labelled)
         let settings = (try? store.loadSettings()) ?? PlayerSettings()
         let checkpoint = try? store.loadCheckpoint()
         self.navigation = NavigationState.launch(
@@ -170,11 +207,22 @@ final class AppModel {
             try? playback.restore(checkpoint, track: track, url: url)
             if let feed = podcasts.show(of: track.id) { queue = episodeTracks(of: feed) }
         }
+        // Told on the main queue, and acted on there and then. In the background every moment
+        // with no sound is one in which the phone may put the app to sleep.
         engine.onEnded = { [weak self] in
-            Task { @MainActor in self?.trackEnded() }
+            MainActor.assumeIsolated { self?.trackEnded() }
         }
         engine.onChange = { [weak self] in
             MainActor.assumeIsolated { self?.refreshPlayback() }
+        }
+        engine.onStreamTitle = { [weak self] title in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let said = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard said != self.radioTitle else { return }
+                self.radioTitle = self.playback.track?.id.isRadio == true || title == nil ? said : ""
+                self.publishNowPlaying()
+            }
         }
         haptics.strength = Float(settings.hapticStrength.scale)
         extras.onGameEvent = { [weak self] feedback in self?.feel(feedback) }
@@ -184,6 +232,8 @@ final class AppModel {
             self.owned = Self.labelled(self.owned, by: self.podcasts)
         }
         lookup.onArrival = { [weak self] in self?.publishNowPlaying() }
+        server.onArrival = { [weak self] in self?.publishNowPlaying() }
+        podcasts.onCover = { [weak self] in self?.publishNowPlaying() }
         // The home menu has a Music server row while the listener is signed in to one.
         navigation.settings.server = server.account != nil
         server.onAccountChange = { [weak self] in
@@ -202,6 +252,16 @@ final class AppModel {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.screenBrightness = Double(UIScreen.main.brightness) }
+        }
+        for name in [UIApplication.didEnterBackgroundNotification, UIApplication.willEnterForegroundNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.refreshPlayback()
+                    self.gate.reset()
+                    self.publishNowPlaying()
+                }
+            }
         }
         UIDevice.current.isBatteryMonitoringEnabled = true
         readBattery()
@@ -233,32 +293,60 @@ final class AppModel {
     }
 
     /// Copies one picked file to the scratch folder and reads its tags and cover from the copy.
-    /// `take` skips the copy for a file that is already the app's own to move. With `folderArt`
-    /// a song with no picture of its own takes the cover.jpg lying beside it.
-    nonisolated private static func stage(_ file: URL, into scratch: URL, take: Bool = false, folderArt: Bool = false) -> Result<StagedFile, Error> {
+    /// `take` skips the copy for a file that is already the app's own to move. Given the folder
+    /// that was picked, a song with no picture of its own takes the cover lying beside it.
+    nonisolated private static func stage(_ file: URL, into scratch: URL, take: Bool = false, pickedFolder: URL? = nil) -> Result<StagedFile, Error> {
         Result {
             let copy = take ? file : try stageCopy(of: file, into: scratch)
             var tags = readTags(file: copy)
-            if tags.artwork == nil, folderArt { tags.artwork = folderArtwork(in: file.deletingLastPathComponent()) }
+            if tags.artwork == nil, let pickedFolder { tags.artwork = folderArtwork(for: file, within: pickedFolder) }
             tags.artwork = tags.artwork.map { shrunkCover($0) }
             return StagedFile(copy: copy, tags: tags)
         }
     }
 
-    /// Songs whose cover the library does not hold yet have it read out of their files, in the
-    /// background and one at a time. After the first run of this version that is every song the
-    /// old eight-megabyte limit pushed out. On later launches there is nothing to do.
+    /// Songs the library has no cover for and has not looked for one in are read again, in the
+    /// background and one at a time, for their cover and for names an older version could not
+    /// read. It happens once after an update that reads more. Then there is nothing to do.
     private func fillCovers() {
-        guard coverJob == nil, let backlog = try? store.artworkBacklog(), !backlog.isEmpty else { return }
+        guard coverJob == nil else { return }
+        guard let backlog = try? store.artworkBacklog(), !backlog.isEmpty else {
+            prefetchCovers()
+            return
+        }
         coverJob = Task { [weak self] in
-            for item in backlog {
-                let found = await Self.offMain { readTags(file: item.file).artwork.map { shrunkCover($0) } }
+            var renamed = 0
+            for (count, item) in backlog.enumerated() {
+                let tags = await Self.offMain { () -> AudioTags in
+                    var tags = readTags(file: item.file)
+                    tags.artwork = tags.artwork.map { shrunkCover($0) }
+                    return tags
+                }
                 guard let self, !Task.isCancelled else { return }
-                try? self.store.settleArtwork(found, for: item.id)
-                if found != nil { self.lookup.found(coverFor: item.id) }
+                if (try? self.store.settle(tags, for: item.id)) == true { renamed += 1 }
+                if tags.artwork != nil { self.lookup.found(coverFor: item.id) }
+                if renamed > 0, count % 40 == 39 || count == backlog.count - 1 {
+                    renamed = 0
+                    self.owned = Self.labelled((try? self.store.ownedTracks()) ?? self.owned, by: self.podcasts)
+                }
             }
             self?.coverJob = nil
+            self?.prefetchCovers()
         }
+    }
+
+    /// With Online lookup on, every album with no cover is looked for, not only the one on screen.
+    private func prefetchCovers() {
+        guard navigation.settings.lookup, let have = try? store.tracksWithArtwork() else { return }
+        var seen: Set<String> = []
+        var wanted: [(artist: String, album: String)] = []
+        for track in owned where !have.contains(track.id) && !podcasts.holds(track.id) {
+            guard let names = coverNames(track), seen.insert(coverCacheKey(artist: names.artist, album: names.album)).inserted,
+                  !mates.others(of: track).contains(where: { have.contains($0) })
+            else { continue }
+            wanted.append(names)
+        }
+        lookup.prefetch(wanted)
     }
 
     func send(_ command: NavCommand) {
@@ -277,6 +365,9 @@ final class AppModel {
             forward = step.state.backStack.count >= before.backStack.count
         }
         navigation = step.state
+        if navigation.settings.lookup != before.settings.lookup {
+            if navigation.settings.lookup { prefetchCovers() } else { lookup.stopFetching() }
+        }
         haptics.strength = Float(navigation.settings.hapticStrength.scale)
         feel(step.effect.feedback, command: command, moved: step.state != before)
         switch step.effect.present {
@@ -285,8 +376,8 @@ final class AppModel {
         case nil: break
         }
         if let transport = step.effect.transport { apply(transport) }
-        try? store.saveSettings(navigation.settings)
-        try? store.saveCollection(navigation.collection)
+        if navigation.settings != before.settings { try? store.saveSettings(navigation.settings) }
+        if navigation.collection != before.collection { try? store.saveCollection(navigation.collection) }
         if navigation.collection == .owned, navigation.selectedTrackID == nil {
             navigation.selectedTrackID = owned.first?.id
         }
@@ -306,7 +397,9 @@ final class AppModel {
             if case .cloud(let path, _) = navigation.page { cloud.list(path) }
             if case .server(let place, _) = navigation.page { server.list(place) }
         }
-        publishNowPlaying()
+        if step.effect.transport != nil || navigation.selectedTrackID != before.selectedTrackID || navigation.collection != before.collection {
+            publishNowPlaying()
+        }
         refreshPlayback()
         leaveSeekWhenIdle()
     }
@@ -426,6 +519,15 @@ final class AppModel {
             rating = false
             return false
         }
+        if playback.track?.id.isRadio == true, shownTrack?.id.isRadio == true {
+            // A station has nothing to seek in and no stars.
+            switch command {
+            case .select, .wheel:
+                if navigation.settings.haptics { haptics.bump() }
+                return true
+            default: break
+            }
+        }
         if rating {
             // The wheel sets the stars. So do the two side buttons, one star at a time.
             var steps = 0
@@ -504,13 +606,19 @@ final class AppModel {
     func cover(for track: Track?) -> UIImage? {
         guard let track, track.collection == .owned else { return nil }
         if let streamed = serverTracks[track.id.rawValue] { return server.cover(streamed.song.cover) }
+        if track.id.isRadio { return server.cover(radioTracks[track.id.rawValue]?.station.cover) }
         if let fetched = cloudTracks[track.id.rawValue] {
             return lookup.embedded(track.id, read: { self.embeddedArt(in: self.cloud.local(fetched.item)) })
-                ?? lookup.cover(artist: track.groupingArtist, album: track.album, fetch: navigation.settings.lookup)
+                ?? coverNames(track).flatMap { lookup.cover(artist: $0.artist, album: $0.album, fetch: navigation.settings.lookup) }
         }
         if let embedded = lookup.embedded(track.id, read: { try? self.store.artwork(for: track.id) }) { return embedded }
         if let show = podcasts.cover(forTrack: track.id) { return show }
-        return lookup.cover(artist: track.groupingArtist, album: track.album, fetch: navigation.settings.lookup)
+        // A song with no picture takes one from another song of its album.
+        for id in mates.others(of: track) {
+            if let lent = lookup.embedded(id, read: { try? self.store.artwork(for: id) }) { return lent }
+        }
+        guard let names = coverNames(track) else { return nil }
+        return lookup.cover(artist: names.artist, album: names.album, fetch: navigation.settings.lookup)
     }
 
     /// Pages whose rows live in the app, so the wheel is read here instead of in the reducer.
@@ -698,9 +806,27 @@ final class AppModel {
         navigation.page = page
     }
 
+    /// Opens a page once it has something to show, or after a quarter of a second. A server that
+    /// is near answers in less, and its list is there when the page slides in.
+    private func openWhenReady(_ page: Page, ready: @escaping @MainActor () -> Bool) {
+        opening?.cancel()
+        guard !ready() else {
+            open(page)
+            return
+        }
+        let from = navigation.page
+        opening = Task { [weak self] in
+            let limit = Date.now.addingTimeInterval(0.25)
+            while !ready(), Date.now < limit, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(12)) }
+            // The listener may have gone elsewhere in the meantime.
+            guard let self, !Task.isCancelled, self.navigation.page.screen == from.screen else { return }
+            self.open(page)
+        }
+    }
+
     private func openShow(_ show: PodcastRef) {
-        open(.podcastShow(show, index: 0))
         podcasts.refresh(show)
+        openWhenReady(.podcastShow(show, index: 0)) { self.podcasts.episodes[show.feed] != nil || self.podcasts.failed.contains(show.feed) }
     }
 
     private func moveRow(by steps: Int, count: Int) {
@@ -783,6 +909,7 @@ final class AppModel {
         case connect
         case open(ServerPlace)
         case play(ServerSong)
+        case tune(ServerStation)
         case keep
         case reload
         case disconnect
@@ -806,9 +933,12 @@ final class AppModel {
                 case .song(let song):
                     let here = serverTrackID(song) == playing
                     entries.append((LCDRow(title: song.title, hint: here ? "▶" : clock(TimeInterval(song.seconds))), .play(song)))
+                case .station(let station):
+                    let here = stationTrack(station)?.id == playing
+                    entries.append((LCDRow(title: station.name, hint: here ? "▶" : ""), .tune(station)))
                 }
             }
-            if found.isEmpty { entries.append((LCDRow(title: "Nothing here"), .nothing)) }
+            if found.isEmpty { entries.append((LCDRow(title: place.kind == .radio ? "No stations on this server" : "Nothing here"), .nothing)) }
         } else {
             let line = server.failed[place.key].map { "\($0) Press to retry." } ?? "Loading…"
             entries.append((LCDRow(title: line), .reload))
@@ -822,10 +952,12 @@ final class AppModel {
         case .connect:
             showServerSetup = true
         case .open(let next):
-            open(.server(next, index: 0))
             server.list(next)
+            openWhenReady(.server(next, index: 0)) { self.server.entries(next) != nil || self.server.failed[next.key] != nil }
         case .play(let song):
             playServer(song, among: server.songs(place))
+        case .tune(let station):
+            tune(station, among: server.stations(place))
         case .keep:
             keepOnPhone(place)
         case .reload:
@@ -833,9 +965,12 @@ final class AppModel {
         case .disconnect:
             server.disconnect()
             serverTracks = [:]
-            // A song from the server that is still loaded is put away, so nothing streams after
-            // signing out. The player is left paused on the first song on the phone.
-            if playback.track?.id.isFromServer == true {
+            radioTracks = [:]
+            radioChoices = [:]
+            tuning?.cancel()
+            // A song or a station from the server that is still loaded is put away, so nothing
+            // streams after signing out. The player is left paused on the first song on the phone.
+            if playback.track?.id.isFromServer == true || playback.track?.id.isRadio == true {
                 playback.pause()
                 queue = nil
                 if let first = tracks.first, let url = fileURL(first) {
@@ -862,6 +997,117 @@ final class AppModel {
         guard let track = list.first(where: { serverTrackID(song) == $0.id }) else { return }
         streamFailure = nil
         play(track, in: list)
+    }
+
+    /// Tunes to a station. Next and previous move along the list it is on.
+    private func tune(_ station: ServerStation, among stations: [ServerStation]) {
+        let list = stations.compactMap { item -> Track? in
+            guard let track = stationTrack(item) else { return nil }
+            radioTracks[track.id.rawValue] = (track, item)
+            return track
+        }
+        guard let wanted = stationTrack(station), let track = list.first(where: { $0.id == wanted.id }) else { return }
+        tune(to: track, in: list, show: true)
+    }
+
+    /// `show` opens Now Playing, as choosing a station does. Skipping leaves the screen as it is.
+    private func tune(to track: Track, in list: [Track], show: Bool) {
+        func start() {
+            if show {
+                play(track, in: list)
+            } else {
+                queueForNextPlay = list
+                apply(.play(track.id))
+                publishNowPlaying()
+            }
+        }
+        tuning?.cancel()
+        guard let station = radioTracks[track.id.rawValue]?.station else { return }
+        if playback.track?.id == track.id, playback.engine.isPlaying, radioChoices[track.id.rawValue]?.isEmpty == false {
+            start()
+            return
+        }
+        streamFailure = nil
+        radioInspected.remove(track.id.rawValue)
+        let direct = stationAddresses(station.address)
+        guard let first = direct.first else {
+            notice = "\(station.name) has no address 1Pod can play."
+            return
+        }
+        guard isStationList(first) else {
+            radioChoices[track.id.rawValue] = direct
+            start()
+            return
+        }
+        // The address is a list that names the stream. It is read before anything plays.
+        notice = "Tuning to \(station.name)…"
+        tuning = Task { [weak self] in
+            var choices: [URL] = []
+            for url in direct where choices.isEmpty { choices = await self?.server.addresses(inListAt: url) ?? [] }
+            guard let self, !Task.isCancelled else { return }
+            self.notice = ""
+            self.radioInspected.insert(track.id.rawValue)
+            // Where the list could not be read, the player is given it as it is.
+            self.radioChoices[track.id.rawValue] = choices.isEmpty ? direct : choices
+            start()
+        }
+    }
+
+    /// A station's address did not play. The next one is tried, then whether its answer is a list
+    /// under another name, and then it is given up on and said so.
+    private func radioFailed(_ track: Track) {
+        guard streamFailure != track.id else { return }
+        stayAwake()
+        let key = track.id.rawValue
+        // It was playing and the connection was lost: the same address again, unless that just happened.
+        if elapsed > 3, let url = radioChoices[key]?.first, Date.now.timeIntervalSince(lastReconnect) > 10 {
+            lastReconnect = .now
+            elapsed = 0
+            try? engine.load(url)
+            try? playback.play(track, url: url, collection: track.collection)
+            return
+        }
+        var left = radioChoices[key] ?? []
+        let failed = left.isEmpty ? nil : left.removeFirst()
+        func turn(to choices: [URL]) {
+            radioChoices[key] = choices
+            guard let url = choices.first else { return }
+            try? engine.load(url)
+            try? playback.play(track, url: url, collection: track.collection)
+        }
+        if !left.isEmpty {
+            turn(to: left)
+            return
+        }
+        streamFailure = track.id
+        let station = radioTracks[key]?.station
+        tuning?.cancel()
+        tuning = Task { [weak self] in
+            if let failed, self?.radioInspected.insert(key).inserted == true {
+                let more = await self?.server.addresses(inListAt: failed) ?? []
+                guard let self, !Task.isCancelled, self.playback.track?.id == track.id else { return }
+                if !more.isEmpty {
+                    self.streamFailure = nil
+                    turn(to: more)
+                    return
+                }
+            }
+            guard let self, !Task.isCancelled, self.playback.track?.id == track.id else { return }
+            self.playback.pause()
+            self.refreshPlayback()
+            self.notice = station?.isPlain == true
+                ? "\(track.title) is only offered without encryption, which 1Pod does not play."
+                : "Could not play \(track.title)."
+        }
+    }
+
+    /// Moves to the next or previous station on the list that is playing.
+    private func tune(by delta: Int) {
+        let list = playingList.filter(\.id.isRadio)
+        guard !list.isEmpty else { return }
+        let current = list.firstIndex { $0.id == playback.track?.id } ?? 0
+        let next = ((current + delta) % list.count + list.count) % list.count
+        tune(to: list[next], in: list, show: false)
     }
 
     /// Copies an album or playlist from the server into the library, so it plays with the radios off.
@@ -970,8 +1216,8 @@ final class AppModel {
         case .addFolder(let folder):
             addCloudFolder(folder)
         case .open(let item):
-            open(.cloud(item.path, index: 0))
             cloud.list(item.path)
+            openWhenReady(.cloud(item.path, index: 0)) { self.cloud.listings[item.path] != nil || self.cloud.failed.contains(item.path) }
         case .play(let item):
             playCloud(item, among: (cloud.listings[path] ?? []).filter { !$0.isFolder })
         case .reload(let folder):
@@ -1142,22 +1388,43 @@ final class AppModel {
     }
 
     private func refreshPlayback() {
-        let fromServer = playback.track?.id.isFromServer == true
-        if fromServer != streaming { streaming = fromServer }
+        let from = playback.track?.id.isRadio == true ? "RADIO" : playback.track?.id.isFromServer == true ? "SERVER" : "LOCAL"
+        if from != source { source = from }
         let playing = playback.engine.isPlaying
         let position = playback.engine.position
-        let length = playback.engine.duration
+        let length = playback.engine.duration > 0 ? playback.engine.duration : expectedDuration()
         if playing != isPlaying {
             isPlaying = playing
             publishNowPlaying()
         }
         if abs(position - elapsed) > 0.05 { elapsed = position }
         if abs(length - duration) > 0.01 { duration = length }
+        // The lock screen moves its playhead by itself. Where that is no longer where the sound
+        // is, or a length has become known, it is told again.
+        if let track = playback.track ?? currentTrack, gate.isStale(info(for: track), now: ProcessInfo.processInfo.systemUptime) {
+            publishNowPlaying()
+        }
         // A stream that could not be opened says so, once, instead of sitting at 0:00.
+        if engine.failed, let track = playback.track, track.id.isRadio { radioFailed(track) }
         if engine.failed, let track = playback.track, track.id.isFromServer, streamFailure != track.id {
             streamFailure = track.id
             notice = "Could not play \(track.title) from \(server.host.isEmpty ? "the server" : server.host)."
         }
+    }
+
+    /// How long the loaded track plays, before the player has found out for itself. Read from the
+    /// file's header or the server's catalog, so Now Playing has it when it slides in.
+    private func expectedDuration() -> TimeInterval {
+        guard let track = playback.track, !track.id.isRadio else { return 0 }
+        if let known = expected, known.id == track.id { return known.seconds }
+        var seconds: TimeInterval = 0
+        if let streamed = serverTracks[track.id.rawValue] {
+            seconds = TimeInterval(streamed.song.seconds)
+        } else if let url = fileURL(track), url.isFileURL {
+            seconds = audioDuration(file: url) ?? 0
+        }
+        expected = (track.id, seconds)
+        return seconds
     }
 
     private func readBattery() {
@@ -1192,6 +1459,7 @@ final class AppModel {
         var results: [ImportItemResult] = []
         var total = urls.count
         var done = 0
+        var covers = 0
         importing = ImportProgress(done: 0, total: total)
         for url in urls {
             guard url.startAccessingSecurityScopedResource() else {
@@ -1214,12 +1482,19 @@ final class AppModel {
                 done += 1
                 importing = ImportProgress(done: done, total: total)
                 let name = file.fileURL.lastPathComponent
+                let folder: URL? = picked.isFolder ? url : nil
                 if let id = try? store.imported(relativePath: file.relativePath, byteLength: file.byteLength, modifiedAtMillis: file.modifiedAtMillis) {
                     results.append(.duplicate(id))
+                    // Here already, but with no cover: picking its folder again is a way to give it the one lying beside it.
+                    if let folder, (try? store.hasArtwork(id)) != true,
+                       let found = await Self.offMain({ folderArtwork(for: file.fileURL, within: folder).map { shrunkCover($0) } }) {
+                        try? store.settleArtwork(found, for: id)
+                        lookup.found(coverFor: id)
+                        covers += 1
+                    }
                     continue
                 }
-                let folderArt = picked.isFolder
-                switch await Self.offMain({ Self.stage(file.fileURL, into: scratch, folderArt: folderArt) }) {
+                switch await Self.offMain({ Self.stage(file.fileURL, into: scratch, pickedFolder: folder) }) {
                 case .success(let ready):
                     let source = ImportSource(relativePath: file.relativePath, modifiedAtMillis: file.modifiedAtMillis, fileURL: ready.copy, staged: true, tags: ready.tags)
                     let report = (try? store.import([source])) ?? ImportReport(results: [.failed(filename: name, reason: .unreadable)])
@@ -1235,7 +1510,8 @@ final class AppModel {
         importing = nil
         let report = ImportReport(results: results)
         owned = Self.labelled((try? store.ownedTracks()) ?? owned, by: podcasts)
-        notice = importSummary(report)
+        notice = importSummary(report) + (covers > 0 ? " · \(covers) \(covers == 1 ? "cover" : "covers") found" : "")
+        prefetchCovers()
         // The songs open on screen when the listener is still where the import began. Anywhere
         // else they are left to what they are doing.
         if navigation.page.screen == cameFrom.screen { send(.importFinished(added: report.added.count)) }
@@ -1284,10 +1560,13 @@ final class AppModel {
             return cloud.isLocal(fetched.item) ? cloud.local(fetched.item) : nil
         }
         if let streamed = serverTracks[track.id.rawValue] { return server.streamURL(streamed.song) }
+        if track.id.isRadio { return radioChoices[track.id.rawValue]?.first }
         return try? store.fileURL(for: track.id)
     }
 
     private func apply(_ request: TransportRequest) {
+        // However it was asked for, from the wheel or from the lock screen, the lock screen is told.
+        defer { publishNowPlaying() }
         switch request {
         case .toggle:
             if playback.engine.isPlaying {
@@ -1297,16 +1576,28 @@ final class AppModel {
                 return
             }
         case .play(let id):
+            stayAwake()
             // A track chosen from a playlist or a search plays on through that list.
             queue = queueForNextPlay
             queueForNextPlay = nil
             guard let track = resolve(id), let url = fileURL(track) else { return }
             if playback.track?.id != track.id { countIfHeard() }
+            // Chosen again, a stream that failed is opened again, and so is a station that was paused.
+            if playback.track?.id == track.id, engine.failed || (track.id.isRadio && !playback.engine.isPlaying) {
+                streamFailure = nil
+                try? engine.load(url)
+            }
             try? playback.play(track, url: url, collection: track.collection)
             navigation.selectedTrackID = id
             navigation.surface = .player
             if let fetched = cloudTracks[id.rawValue] { fetchNextCloudFile(after: fetched.item) }
+        case .skip(let delta) where playback.track?.id.isRadio == true:
+            tune(by: delta)
+        case .seek where playback.track?.id.isRadio == true:
+            // There is nowhere to seek to in a live stream.
+            if navigation.settings.haptics { haptics.bump() }
         case .skip(let delta):
+            stayAwake()
             if delta > 0 { countIfHeard() }
             try? playback.skip(delta: delta, tracks: playingList, url: { self.fileURL($0) })
             navigation.selectedTrackID = playback.track?.id ?? navigation.selectedTrackID
@@ -1347,10 +1638,13 @@ final class AppModel {
         // no longer the track the engine has loaded.
         if let track = currentTrack ?? playback.track, let url = fileURL(track) {
             if playback.track?.id != track.id { countIfHeard() }
-            // A stream that failed is opened again, so Play works once the server is back.
-            if engine.failed, playback.track?.id == track.id {
+            // A stream that failed is opened again, so Play works once the server is back. A
+            // station is always opened again: what was heard before the pause is in the past.
+            if engine.failed || track.id.isRadio, playback.track?.id == track.id {
+                let reached = elapsed
                 streamFailure = nil
                 try? engine.load(url)
+                if !track.id.isRadio, reached > 1 { engine.seek(to: reached) }
             }
             try? playback.play(track, url: url, collection: track.collection)
             navigation.selectedTrackID = track.id
@@ -1368,12 +1662,27 @@ final class AppModel {
     }
 
     private func seekAbsolute(_ time: TimeInterval) {
+        guard playback.track?.id.isRadio != true else { return }
         playback.seek(to: time)
         persistPlayback()
         publishNowPlaying()
     }
 
     private func trackEnded() {
+        stayAwake()
+        if let track = playback.track, track.id.isRadio {
+            // A station does not end. Its connection did, so it is made again, unless that just happened.
+            guard let url = fileURL(track), Date.now.timeIntervalSince(lastReconnect) > 10 else {
+                playback.pause()
+                refreshPlayback()
+                notice = "\(track.title) stopped."
+                return
+            }
+            lastReconnect = .now
+            try? engine.load(url)
+            try? playback.play(track, url: url, collection: track.collection)
+            return
+        }
         countPlay(of: playback.track)
         try? playback.advanceAfterEnd(tracks: playingList, url: { self.fileURL($0) })
         navigation.selectedTrackID = playback.track?.id ?? navigation.selectedTrackID
@@ -1391,26 +1700,61 @@ final class AppModel {
         refreshPlayback()
     }
 
+    /// What the lock screen, the Dynamic Island and the rest are told about a track.
+    private func info(for track: Track) -> NowPlayingInfo {
+        // They lead with the song a station says it is playing.
+        var shown = track
+        if track.id.isRadio, !radioTitle.isEmpty {
+            shown.title = radioTitle
+            shown.artist = track.title
+        }
+        let known = playback.engine.duration
+        return nowPlayingInfo(
+            track: shown,
+            position: playback.engine.position,
+            duration: known > 0 ? known : expectedDuration(),
+            playing: playback.engine.isPlaying
+        )
+    }
+
     private func publishNowPlaying() {
         guard let track = playback.track ?? currentTrack else { return }
         let list = playingList
-        system.update(
-            nowPlayingInfo(
-                track: track,
-                position: playback.engine.position,
-                duration: playback.engine.duration,
-                playing: playback.engine.isPlaying
-            ),
-            cover: systemCover(for: track),
-            index: list.firstIndex { $0.id == track.id },
-            count: list.count
-        )
+        let index = list.firstIndex { $0.id == track.id }
+        let cover = systemCover(for: track)
+        let info = info(for: track)
+        let extra = "\(track.id.rawValue)|\(cover?.key ?? "")|\(index ?? -1)|\(list.count)"
+        guard gate.pass(info, extra: extra, now: ProcessInfo.processInfo.systemUptime) else { return }
+        system.update(info, cover: cover, index: index, count: list.count, live: track.id.isRadio)
+    }
+
+    /// Asks the phone for a little time while a track gives way to the next. With the app in the
+    /// background and no sound, it could otherwise be put to sleep before the next one starts.
+    private func stayAwake() {
+        guard awake == .invalid else { return }
+        awake = UIApplication.shared.beginBackgroundTask(withName: "next track") { [weak self] in
+            MainActor.assumeIsolated { self?.letSleep() }
+        }
+        Task { [weak self] in
+            for _ in 0..<100 {
+                try? await Task.sleep(for: .milliseconds(200))
+                guard let self, self.awake != .invalid else { return }
+                if self.engine.isAdvancing || !self.engine.isPlaying { break }
+            }
+            self?.letSleep()
+        }
+    }
+
+    private func letSleep() {
+        guard awake != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(awake)
+        awake = .invalid
     }
 
     /// The picture iOS shows for a track outside the app: on the lock screen, in Control Center
     /// and in the Dynamic Island. It is the cover the LCD shows. A track with none gets the same
     /// sleeve the LCD draws for it, so those screens are never left with an empty square.
-    private func systemCover(for track: Track) -> (key: String, image: UIImage) {
+    private func systemCover(for track: Track) -> (key: String, image: UIImage)? {
         if let sharp = sharpCover, sharp.id == track.id, let image = sharp.image {
             return (track.id.rawValue + "/full", image)
         }
@@ -1421,12 +1765,29 @@ final class AppModel {
         if let name = sleeveAsset(track.album), let image = UIImage(named: name) {
             return ("sleeve/" + name, image)
         }
-        if blankSleeve == nil {
-            let renderer = ImageRenderer(content: SleeveArt(album: "", missing: true, image: nil).frame(width: 600, height: 600))
-            renderer.scale = 1
-            blankSleeve = renderer.uiImage
+        return ("sleeve/blank", blankSleeve)
+    }
+
+    /// The sleeve the LCD draws for a file with no cover, drawn here without the graphics
+    /// processor, which an app in the background may not use.
+    private static func drawBlankSleeve() -> UIImage {
+        let side: CGFloat = 600
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { context in
+            let pen = context.cgContext
+            pen.setFillColor(UIColor(Theme.lcdTitle).cgColor)
+            pen.fill(CGRect(x: 0, y: 0, width: side, height: side))
+            pen.setStrokeColor(UIColor(Theme.lcdRule).cgColor)
+            pen.setLineWidth(side * 0.02)
+            for ring in 1..<6 {
+                let inset = CGFloat(ring) * side * 0.075
+                pen.strokeEllipse(in: CGRect(x: 0, y: 0, width: side, height: side).insetBy(dx: inset, dy: inset))
+            }
+            pen.setFillColor(UIColor(Theme.lcdInk).withAlphaComponent(0.8).cgColor)
+            pen.fillEllipse(in: CGRect(x: side * 0.45, y: side * 0.45, width: side * 0.1, height: side * 0.1))
         }
-        return ("sleeve/blank", blankSleeve ?? UIImage())
     }
 
     /// The library keeps covers small. The lock screen can show one across the whole display, so

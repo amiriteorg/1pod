@@ -29,7 +29,7 @@ What is in it:
 • Playlists that build themselves: Today's Mix, Recently Added, Most Played, Top Rated and more
 • Podcasts: search, follow, download and listen offline, kept apart from your music
 • Nextcloud: browse your own server, play from it, or add whole folders to the phone
-• Your own music server (Navidrome or any Subsonic server): stream your artists, albums and playlists, or keep them on the phone
+• Your own music server (Navidrome or any Subsonic server): stream your artists, albums, playlists and radio stations, or keep music on the phone
 • Two bodies, clear plastic that shows the parts inside or anodized metal, in six colors each
 • Night dim for dark rooms
 • Extras: a camera, a clock with a stopwatch, and a game
@@ -68,7 +68,7 @@ A click-wheel player for the music files you already own. This build is the firs
 
 1Pod plays audio files the user imports through the system file picker. No account is needed. Three short demo recordings are bundled, so the app can be reviewed without importing anything: open it and press play.
 
-The app uses the network only for user-initiated features: the podcast directory (iTunes Search API), the feeds and audio of podcasts the user opens, an optional cover and artist lookup (MusicBrainz, Cover Art Archive) that is off by default, and the user's own Nextcloud server or music server if they connect one.
+The app uses the network only for user-initiated features: the podcast directory (iTunes Search API), the feeds and audio of podcasts the user opens, an optional cover and artist lookup (MusicBrainz, Wikidata, Cover Art Archive) that is off by default, and the user's own Nextcloud server or music server if they connect one.
 
 Nextcloud and music server sign-ins are optional and are not accounts with us. A music server is one the user runs, such as Navidrome. It uses Nextcloud's standard login flow in the browser, on the user's own server. To review it without a server, skip it: nothing else depends on it.
 

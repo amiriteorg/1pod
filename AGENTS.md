@@ -83,13 +83,13 @@ The iPhone product is native SwiftUI. Do not put a WKWebView wrapper back around
 
 The bundle identifier is `app.1pod.player`, from the project's domain 1pod.app. The display name is 1Pod. The deployment target is iOS 17.
 
-Playback of owned files has to work with the radios off. `PlaybackController` plays file addresses, and an HTTPS address only for a track whose id says it is from the music server. Do not add analytics, and do not add an account with us. The network is used in four places, and only when the listener asks:
+Playback of owned files has to work with the radios off. `PlaybackController` plays file addresses, and an HTTPS address only for a track whose id says it is a song from the music server or a radio station on its list. Do not add analytics, and do not add an account with us. The network is used in four places, and only when the listener asks:
 
 - Podcasts. A search sends the search text to the iTunes directory. Opening a show fetches its feed. Choosing an episode downloads it, and the file is then imported like any other owned file.
-- Online lookup, which is off until it is switched on in Settings. It sends artist and album names to MusicBrainz and fetches covers from the Cover Art Archive, one request a second.
+- Online lookup, which is off until it is switched on in Settings. It sends artist and album names to MusicBrainz, and to Wikidata where MusicBrainz has no answer, one request a second, and fetches covers from the Cover Art Archive. Nothing else is sent: not song titles, not file names. The owner left both choices open on 2026-11-30, and these are the ones made: an open catalogue as the second source, and no song titles.
 
 - Nextcloud, if the listener connects their own server. Sign-in is Nextcloud's browser flow, which hands back a revocable app password. It is kept in the keychain, on the device only. HTTPS only: a plain HTTP address is refused. Requests go to that server and nowhere else.
-- A music server of the listener's own, such as Navidrome, through the Subsonic API. The password is turned into the API's salted token and not kept. The token is in the keychain, on the device only. HTTPS only. Songs stream from it and are not kept unless the listener chooses Keep on this iPhone. A song that counts as played is reported to that server. Requests go to that server and nowhere else.
+- A music server of the listener's own, such as Navidrome, through the Subsonic API. The password is turned into the API's salted token and not kept. The token is in the keychain, on the device only. HTTPS only. Songs stream from it and are not kept unless the listener chooses Keep on this iPhone. A song that counts as played is reported to that server. Requests go to that server and nowhere else, but one: a radio station on the server's list is asked for directly, at its own address, when the listener tunes to it. HTTPS only, and nothing about the account goes with it.
 
 Anything else that would reach the network needs the owner's say first.
 
