@@ -382,6 +382,8 @@ struct SnakeGame: Equatable {
     private(set) var best = 0
     var phase: Phase = .ready
     private var turned = false
+    /// A turn asked for after this move's turn. It is taken on the next move instead of being lost.
+    private var queued = 0
     private var seed: UInt64
 
     init(seed: UInt64 = UInt64(Date().timeIntervalSince1970 * 1000), best: Int = 0) {
@@ -392,14 +394,19 @@ struct SnakeGame: Equatable {
         self.best = best
     }
 
-    /// Seconds per move. It tightens every four points and stops at a pace a thumb can keep.
+    /// Seconds per move. It tightens every five points and stops at a pace a thumb on a wheel can keep.
     var interval: TimeInterval {
-        max(0.07, 0.17 - Double(score / 4) * 0.012)
+        max(0.11, 0.22 - Double(score / 5) * 0.01)
     }
 
     /// One quarter turn per move, so two quick presses cannot fold the snake onto itself.
+    /// A second turn inside the same move waits for the next one, which is how a U-turn is made.
     mutating func turn(_ direction: Int) {
-        guard phase == .running, !turned, direction != 0 else { return }
+        guard phase == .running, direction != 0 else { return }
+        guard !turned else {
+            queued = direction
+            return
+        }
         heading = direction > 0 ? Cell(x: -heading.y, y: heading.x) : Cell(x: heading.y, y: -heading.x)
         turned = true
     }
@@ -412,16 +419,24 @@ struct SnakeGame: Equatable {
         if outside || body.dropLast().contains(next) {
             phase = .over
             best = max(best, score)
+            queued = 0
             return .died
         }
         body.insert(next, at: 0)
+        var outcome = Outcome.moved
         if next == food {
             score += 1
             placeFood()
-            return .ate
+            outcome = .ate
+        } else {
+            body.removeLast()
         }
-        body.removeLast()
-        return .moved
+        if queued != 0 {
+            let direction = queued
+            queued = 0
+            turn(direction)
+        }
+        return outcome
     }
 
     private mutating func placeFood() {

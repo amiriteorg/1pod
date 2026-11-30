@@ -33,15 +33,27 @@ In the Simulator, on the same iPhone 17 Pro: Settings › Haptic strength steps 
 
 The app is version 1.0 from build 20261130.0112 on. That build is attached to the App Store listing, which is filled in but not submitted. `Release/TestFlight.md` has the state and what is left.
 
+## On the owner's phone
+
+On 2026-11-30 the owner used the TestFlight builds on an iPhone 18 Pro Max through the night and reported this. They did not name the build or the iOS version.
+
+- The haptics feel right.
+- The Extras work. Snake is hard.
+- Podcast search works.
+- Importing songs and a folder of music works.
+
+Snake was hard for a reason. It took one turn per move and dropped a second one, so a quick U-turn beside a wall lost its second half. A second turn now waits for the next move. The pace also starts at 0.22 seconds a move instead of 0.17, and stops at 0.11 instead of 0.07. `SnakeGame` has no test target, so this was checked by compiling the struct on its own with a small test that failed before the change and passes after. It has not been played on a phone since.
+
 ## Not verified
 
-None of these have been run.
+Nobody has run or reported on these.
 
-- anything on a physical iPhone, including signing
-- haptics, the three haptic strengths, the click sound over music, and device motion driving the light (the Simulator has none of them)
-- the camera feed and saving a photo (the Simulator has no camera)
+- whether the wheel now stays fixed to the case as the phone tilts, which was the complaint about build 1
+- each of the three haptic strengths, the click sound over music, and device motion driving the light
+- the camera by name: the owner said the Extras work without saying which
 - the lock screen and Now Playing controls, route changes, interruptions
-- the document picker, folder import, and security-scoped bookmarks in the new shell
+- adding the same files twice, and playback after the originals are moved
+- downloading a podcast episode, playing it offline, and its name on Now Playing on the phone
 - Online lookup for covers and artist details against the live services (parsing is unit-tested)
 - Nextcloud against a real server: sign-in, listing, playing a file, adding a folder (addresses and parsing are unit-tested)
 - VoiceOver and a hardware keyboard

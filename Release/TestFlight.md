@@ -114,7 +114,7 @@ The listing has not been submitted for App Review.
 1. App Privacy. Apple's API cannot set it. In App Store Connect, open the app, choose App Privacy, answer "No, we do not collect data from this app", and publish. The reasons are under "App Privacy answers".
 2. If App Store Connect shows a notice about the Digital Services Act, declare the trader status under Business. Without it Apple does not distribute in the European Union.
 3. Send a message to `hello@1pod.app` and to `privacy@1pod.app` and check that both arrive.
-4. Run through "What to test" on a real iPhone before submitting for App Review. See `HANDOFF.md` for what has and has not been run on hardware.
+4. The owner has used the app on an iPhone 18 Pro Max and reported that haptics, the Extras, podcast search and importing work. `HANDOFF.md` lists what nobody has reported on yet, the lock screen controls and Nextcloud among them.
 5. Choose the launch icon. Settings › App icon offers eight, all drawn by `Scripts/make-app-icon.swift`. The default is the boot wordmark.
 6. Submit for App Review: in App Store Connect, the 1.0 version, Add for Review. A newer build can replace the attached one first.
 7. New builds: `ONEPOD_TEAM=<team id> Scripts/release.sh` runs the checks, archives and uploads. The build number is the date and time, `YYYYMMDD.HHMM`. Apple drops the leading zeros, so 20261130.0044 is listed as 20261130.44. A new build has to be added to the External group. The first build of a new version also has to be submitted for beta review.
