@@ -1,0 +1,450 @@
+import Foundation
+#if canImport(CryptoKit)
+import CryptoKit
+#endif
+
+// A music server of the listener's own: Navidrome, or anything else that speaks the Subsonic
+// API. This file only builds addresses and reads replies. The app's `MusicServer.swift` is the
+// one place that sends a request, and it sends them to that one server.
+
+/// An account on the server. The password is not kept. What is kept is what the API asks for
+/// in its place: a salt, and the MD5 of the password followed by the salt.
+public struct ServerAccount: Equatable, Codable, Sendable {
+    public var server: URL
+    public var user: String
+    public var token: String
+    public var salt: String
+
+    public init(server: URL, user: String, token: String, salt: String) {
+        self.server = server
+        self.user = user
+        self.token = token
+        self.salt = salt
+    }
+
+    /// Works out the token from a password, which is then let go.
+    public init?(server: URL, user: String, password: String, salt: String) {
+        let name = user.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !password.isEmpty, salt.count >= 6, salt.allSatisfy({ $0.isLetter || $0.isNumber }) else { return nil }
+        guard let token = md5Hex(password + salt) else { return nil }
+        self.init(server: server, user: name, token: token, salt: salt)
+    }
+}
+
+func md5Hex(_ text: String) -> String? {
+    #if canImport(CryptoKit)
+    return Insecure.MD5.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    #else
+    return nil
+    #endif
+}
+
+/// Reads a server address the way people type one. Plain HTTP is refused: the token goes out
+/// with every request, and anyone on the network who read it could use the account.
+public func musicServerURL(_ typed: String) -> URL? {
+    var text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty else { return nil }
+    if !text.contains("://") { text = "https://" + text }
+    guard var parts = URLComponents(string: text), parts.scheme?.lowercased() == "https", let host = parts.host, !host.isEmpty else { return nil }
+    parts.user = nil
+    parts.password = nil
+    parts.query = nil
+    parts.fragment = nil
+    var path = parts.path
+    // The address bar of the server's own web player ends in one of these.
+    for tail in ["/app/", "/app", "/rest", "/login"] where path.lowercased().hasSuffix(tail) {
+        path = String(path.dropLast(tail.count))
+    }
+    while path.hasSuffix("/") { path.removeLast() }
+    parts.path = path
+    return parts.url
+}
+
+/// The address of one API call. `view` is its name, such as "getAlbum". The account's name,
+/// token and salt ride along, with the API version and the name this client goes by.
+public func serverRequestURL(_ account: ServerAccount, _ view: String, _ items: [(String, String)] = [], json: Bool = true) -> URL? {
+    guard !view.isEmpty, view.allSatisfy({ $0.isLetter || $0.isNumber }) else { return nil }
+    guard var parts = URLComponents(url: account.server.appendingPathComponent("rest").appendingPathComponent(view + ".view"), resolvingAgainstBaseURL: false) else { return nil }
+    var query = [
+        URLQueryItem(name: "u", value: account.user),
+        URLQueryItem(name: "t", value: account.token),
+        URLQueryItem(name: "s", value: account.salt),
+        URLQueryItem(name: "v", value: "1.16.1"),
+        URLQueryItem(name: "c", value: "1Pod"),
+    ]
+    if json { query.append(URLQueryItem(name: "f", value: "json")) }
+    query += items.map { URLQueryItem(name: $0.0, value: $0.1) }
+    parts.queryItems = query
+    // A plus sign in a query means a space to these servers, so it is spelled out.
+    parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+    return parts.url
+}
+
+/// The song's own file, as it sits on the server, not a re-encoded copy.
+public func serverSongURL(_ account: ServerAccount, song: ServerSong) -> URL? {
+    serverRequestURL(account, "stream", [("id", song.id), ("format", "raw")], json: false)
+}
+
+public func serverCoverURL(_ account: ServerAccount, cover: String, size: Int = 600) -> URL? {
+    guard !cover.isEmpty else { return nil }
+    return serverRequestURL(account, "getCoverArt", [("id", cover), ("size", String(max(64, min(size, 1500))))], json: false)
+}
+
+// MARK: What the server holds
+
+public struct ServerArtist: Equatable, Sendable, Identifiable {
+    public var id: String
+    public var name: String
+    public var albumCount: Int
+}
+
+public struct ServerAlbum: Equatable, Sendable, Identifiable {
+    public var id: String
+    public var name: String
+    public var artist: String
+    public var year: Int?
+    public var songCount: Int
+    public var cover: String?
+}
+
+public struct ServerSong: Equatable, Sendable, Identifiable {
+    public var id: String
+    public var title: String
+    public var artist: String
+    public var album: String
+    public var albumArtist: String
+    public var track: Int
+    public var disc: Int
+    public var seconds: Int
+    /// The file's extension, as the server reports it.
+    public var suffix: String
+    public var byteLength: Int64
+    public var cover: String?
+
+    public var format: AudioFormat { AudioFormat.from(extension: suffix) ?? .mp3 }
+}
+
+public struct ServerPlaylist: Equatable, Sendable, Identifiable {
+    public var id: String
+    public var name: String
+    public var songCount: Int
+}
+
+/// Where the listener is on the server. It carries its own title, so a page can name itself.
+public struct ServerPlace: Equatable, Hashable, Codable, Sendable {
+    public enum Kind: String, Codable, Sendable {
+        case root, artists, artist, albums, album, playlists, playlist
+    }
+
+    public var kind: Kind
+    /// The artist, album or playlist, or for `albums` which list: newest, recent, frequent, random.
+    public var id: String
+    public var title: String
+
+    public init(kind: Kind, id: String = "", title: String) {
+        self.kind = kind
+        self.id = id
+        self.title = title
+    }
+
+    public static let root = ServerPlace(kind: .root, title: "Music server")
+
+    /// Names the listing this place shows.
+    public var key: String { kind.rawValue + "/" + id }
+}
+
+public enum ServerFailure: Error, Equatable, Sendable {
+    /// The name or the password is wrong.
+    case wrongPassword
+    /// The account is not allowed to do this, or the server wants a kind of sign-in this app does not do.
+    case notAllowed(String)
+    case notFound
+    /// The server answered, but not in a way that could be read as this API.
+    case notThisKindOfServer
+    case other(String)
+}
+
+/// The call the server wraps every answer in.
+private struct Envelope<Body: Decodable>: Decodable {
+    struct Failure: Decodable {
+        var code: Int?
+        var message: String?
+    }
+
+    struct Inner: Decodable {
+        var status: String
+        var error: Failure?
+        var body: Body?
+
+        private struct AnyKey: CodingKey {
+            var stringValue: String
+            var intValue: Int? { nil }
+            init?(stringValue: String) { self.stringValue = stringValue }
+            init?(intValue: Int) { nil }
+        }
+
+        init(from decoder: Decoder) throws {
+            let box = try decoder.container(keyedBy: AnyKey.self)
+            status = try box.decode(String.self, forKey: AnyKey(stringValue: "status")!)
+            error = try box.decodeIfPresent(Failure.self, forKey: AnyKey(stringValue: "error")!)
+            body = try? Body(from: decoder)
+        }
+    }
+
+    var response: Inner
+    enum CodingKeys: String, CodingKey { case response = "subsonic-response" }
+}
+
+private func open<Body: Decodable>(_ data: Data, as: Body.Type) -> Result<Body, ServerFailure> {
+    guard let envelope = try? JSONDecoder().decode(Envelope<Body>.self, from: data) else { return .failure(.notThisKindOfServer) }
+    let reply = envelope.response
+    guard reply.status == "ok" else {
+        let message = reply.error?.message ?? ""
+        switch reply.error?.code {
+        case 40: return .failure(.wrongPassword)
+        case 41, 50: return .failure(.notAllowed(message))
+        case 70: return .failure(.notFound)
+        default: return .failure(.other(message))
+        }
+    }
+    guard let body = reply.body else { return .failure(.notThisKindOfServer) }
+    return .success(body)
+}
+
+/// Some servers send ids and counts as numbers and some as text. Either is read.
+private struct Loose: Decodable {
+    var text: String
+
+    init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        if let string = try? value.decode(String.self) {
+            text = string
+        } else if let number = try? value.decode(Int64.self) {
+            text = String(number)
+        } else if let number = try? value.decode(Double.self) {
+            text = String(Int64(number))
+        } else {
+            text = ""
+        }
+    }
+
+    var int: Int { Int(text) ?? 0 }
+}
+
+private struct ArtistBody: Decodable {
+    var id: Loose
+    var name: String?
+    var albumCount: Loose?
+    var album: [AlbumBody]?
+
+    var value: ServerArtist? {
+        guard !id.text.isEmpty else { return nil }
+        return ServerArtist(id: id.text, name: clean(name, or: "Unknown artist"), albumCount: albumCount?.int ?? 0)
+    }
+}
+
+private struct AlbumBody: Decodable {
+    var id: Loose
+    var name: String?
+    var title: String?
+    var artist: String?
+    var year: Loose?
+    var songCount: Loose?
+    var coverArt: Loose?
+    var song: [SongBody]?
+
+    var value: ServerAlbum? {
+        guard !id.text.isEmpty else { return nil }
+        let when = year?.int ?? 0
+        return ServerAlbum(
+            id: id.text,
+            name: clean(name ?? title, or: "Untitled"),
+            artist: clean(artist, or: "Unknown artist"),
+            year: when > 0 ? when : nil,
+            songCount: songCount?.int ?? song?.count ?? 0,
+            cover: coverArt.flatMap { $0.text.isEmpty ? nil : $0.text }
+        )
+    }
+}
+
+private struct SongBody: Decodable {
+    var id: Loose
+    var title: String?
+    var artist: String?
+    var album: String?
+    var displayAlbumArtist: String?
+    var track: Loose?
+    var discNumber: Loose?
+    var duration: Loose?
+    var suffix: String?
+    var size: Loose?
+    var coverArt: Loose?
+    var isDir: Bool?
+
+    var value: ServerSong? {
+        guard !id.text.isEmpty, isDir != true else { return nil }
+        return ServerSong(
+            id: id.text,
+            title: clean(title, or: "Untitled"),
+            artist: clean(artist, or: "Unknown artist"),
+            album: clean(album, or: "Untitled"),
+            albumArtist: clean(displayAlbumArtist, or: ""),
+            track: max(0, track?.int ?? 0),
+            disc: max(1, discNumber?.int ?? 1),
+            seconds: max(0, duration?.int ?? 0),
+            suffix: (suffix ?? "").lowercased(),
+            byteLength: Int64(size?.text ?? "") ?? 0,
+            cover: coverArt.flatMap { $0.text.isEmpty ? nil : $0.text }
+        )
+    }
+}
+
+private func clean(_ text: String?, or fallback: String) -> String {
+    let trimmed = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty ? fallback : trimmed
+}
+
+/// Whether the account is good. Nil means it is.
+public func parseServerPing(_ data: Data) -> ServerFailure? {
+    struct Body: Decodable {}
+    if case .failure(let failure) = open(data, as: Body.self) { return failure }
+    return nil
+}
+
+public func parseServerArtists(_ data: Data) -> Result<[ServerArtist], ServerFailure> {
+    struct Body: Decodable {
+        struct Index: Decodable { var artist: [ArtistBody]? }
+        struct Artists: Decodable { var index: [Index]? }
+        var artists: Artists
+    }
+    return open(data, as: Body.self).map { body in
+        (body.artists.index ?? []).flatMap { $0.artist ?? [] }.compactMap(\.value)
+    }
+}
+
+/// An artist's albums, oldest first where the server knows the year.
+public func parseServerArtist(_ data: Data) -> Result<[ServerAlbum], ServerFailure> {
+    struct Body: Decodable { var artist: ArtistBody }
+    return open(data, as: Body.self).map { body in
+        (body.artist.album ?? []).compactMap(\.value).enumerated().sorted { lhs, rhs in
+            let a = lhs.element.year ?? Int.max, b = rhs.element.year ?? Int.max
+            return a != b ? a < b : lhs.offset < rhs.offset
+        }.map(\.element)
+    }
+}
+
+/// One of the server's album lists: newest, recently played and so on.
+public func parseServerAlbums(_ data: Data) -> Result<[ServerAlbum], ServerFailure> {
+    struct Body: Decodable {
+        struct List: Decodable { var album: [AlbumBody]? }
+        var albumList2: List
+    }
+    return open(data, as: Body.self).map { ($0.albumList2.album ?? []).compactMap(\.value) }
+}
+
+/// An album's songs, in disc and track order.
+public func parseServerAlbum(_ data: Data) -> Result<[ServerSong], ServerFailure> {
+    struct Body: Decodable { var album: AlbumBody }
+    return open(data, as: Body.self).map { body in
+        (body.album.song ?? []).compactMap(\.value).enumerated().sorted { lhs, rhs in
+            if lhs.element.disc != rhs.element.disc { return lhs.element.disc < rhs.element.disc }
+            if lhs.element.track != rhs.element.track { return lhs.element.track < rhs.element.track }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
+    }
+}
+
+public func parseServerPlaylists(_ data: Data) -> Result<[ServerPlaylist], ServerFailure> {
+    struct Body: Decodable {
+        struct Entry: Decodable {
+            var id: Loose
+            var name: String?
+            var songCount: Loose?
+        }
+        struct List: Decodable { var playlist: [Entry]? }
+        var playlists: List
+    }
+    return open(data, as: Body.self).map { body in
+        (body.playlists.playlist ?? []).compactMap { entry in
+            entry.id.text.isEmpty ? nil : ServerPlaylist(id: entry.id.text, name: clean(entry.name, or: "Untitled"), songCount: entry.songCount?.int ?? 0)
+        }
+    }
+}
+
+/// A playlist's songs, in the order the playlist keeps them.
+public func parseServerPlaylist(_ data: Data) -> Result<[ServerSong], ServerFailure> {
+    struct Body: Decodable {
+        struct List: Decodable { var entry: [SongBody]? }
+        var playlist: List
+    }
+    return open(data, as: Body.self).map { ($0.playlist.entry ?? []).compactMap(\.value) }
+}
+
+// MARK: A song as a track
+
+/// A name that depends only on what it is given, with nothing in it but hex. Used for ids and
+/// for file names, so nothing the server sends becomes part of a path.
+public func stableName(_ text: String) -> String {
+    var hash: UInt64 = 0xCBF2_9CE4_8422_2325
+    for byte in text.utf8 {
+        hash ^= UInt64(byte)
+        hash = hash &* 0x0000_0100_0000_01B3
+    }
+    return String(hash, radix: 16)
+}
+
+/// The id a song from the server plays under while it is not part of the library.
+public func serverTrackID(_ song: ServerSong) -> TrackID? {
+    TrackID(rawValue: "server-" + stableName(song.id))
+}
+
+/// Where a song is filed when it is added to the library: artist, album, then its number and
+/// title. Slashes and dots that could climb out of a folder are taken out of every part.
+public func serverLibraryPath(_ song: ServerSong) -> String {
+    func part(_ text: String, or fallback: String) -> String {
+        var name = text.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: "\\", with: "-").replacingOccurrences(of: ":", with: "-")
+        name = name.trimmingCharacters(in: CharacterSet(charactersIn: ". ").union(.whitespacesAndNewlines).union(.controlCharacters))
+        name = String(name.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) })
+        return name.isEmpty ? fallback : String(name.prefix(120))
+    }
+    let by = part(song.albumArtist.isEmpty ? song.artist : song.albumArtist, or: "Unknown artist")
+    let album = part(song.album, or: "Untitled")
+    let number = song.track > 0 ? String(format: "%02d ", song.track) : ""
+    let disc = song.disc > 1 ? "\(song.disc)-" : ""
+    let suffix = part(song.suffix, or: "mp3").lowercased().filter { $0.isLetter || $0.isNumber }
+    return "\(by)/\(album)/\(disc)\(number)\(part(song.title, or: "Untitled")).\(suffix.isEmpty ? "mp3" : suffix)"
+}
+
+/// The song as the menus and Now Playing show it. Its names come from the server's catalog.
+public func serverTrack(_ song: ServerSong) -> Track? {
+    guard let id = serverTrackID(song) else { return nil }
+    let path = serverLibraryPath(song)
+    return Track(
+        id: id,
+        collection: .owned,
+        relativePath: path,
+        byteLength: song.byteLength,
+        modifiedAtMillis: 0,
+        title: song.title,
+        artist: song.artist,
+        album: song.album,
+        albumArtist: song.albumArtist,
+        disc: song.disc,
+        trackNumber: song.track,
+        format: song.format,
+        folder: (path as NSString).deletingLastPathComponent,
+        available: true
+    )
+}
+
+/// The song's names as tags, for when it is added to the library.
+public func serverTags(_ song: ServerSong) -> AudioTags {
+    AudioTags(
+        title: song.title,
+        artist: song.artist,
+        album: song.album,
+        albumArtist: song.albumArtist.isEmpty ? nil : song.albumArtist,
+        disc: song.disc,
+        trackNumber: song.track > 0 ? song.track : nil
+    )
+}

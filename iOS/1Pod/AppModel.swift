@@ -26,6 +26,9 @@ final class AppModel {
     let podcasts: PodcastLibrary
     let lookup: Lookup
     let cloud = CloudLibrary()
+    let server = MusicServer()
+    /// Shows the sheet for signing in to a music server.
+    var showServerSetup = false
     /// Shows the sheet for typing a Nextcloud address.
     var showCloudSetup = false
     /// The icon in use: nil is the default, otherwise the name of its set in the asset catalog.
@@ -46,6 +49,11 @@ final class AppModel {
         }
     }
     private var cloudTracks: [String: (track: Track, item: CloudItem)] = [:]
+    /// Songs from the music server that have been put on a list to play, by track id.
+    private var serverTracks: [String: (track: Track, song: ServerSong)] = [:]
+    @ObservationIgnored private var serverJob: Task<Void, Never>?
+    /// The server song whose stream failed, so the notice is given once.
+    @ObservationIgnored private var streamFailure: TrackID?
     private var cloudSiblings: [CloudItem] = []
     private var cloudJob: Task<Void, Never>?
     private var importJob: Task<Void, Never>?
@@ -90,6 +98,8 @@ final class AppModel {
     private(set) var isPlaying = false
     private(set) var elapsed: TimeInterval = 0
     private(set) var duration: TimeInterval = 0
+    /// True while the loaded song streams from the music server instead of playing from the phone.
+    private(set) var streaming = false
     /// The phone's own charge, 0 to 1, for the battery in the title bar.
     private(set) var battery = 1.0
     var owned: [Track]
@@ -113,6 +123,7 @@ final class AppModel {
         if let found = queueForNextPlay?.first(where: { $0.id == id }) ?? queue?.first(where: { $0.id == id }) { return found }
         if let found = tracks.first(where: { $0.id == id }) { return found }
         if let found = cloudTracks[id.rawValue]?.track { return found }
+        if let found = serverTracks[id.rawValue]?.track { return found }
         return owned.first { $0.id == id } ?? demo.first { $0.id == id }
     }
 
@@ -173,6 +184,14 @@ final class AppModel {
             self.owned = Self.labelled(self.owned, by: self.podcasts)
         }
         lookup.onArrival = { [weak self] in self?.publishNowPlaying() }
+        // The home menu has a Music server row while the listener is signed in to one.
+        navigation.settings.server = server.account != nil
+        server.onAccountChange = { [weak self] in
+            guard let self else { return }
+            self.navigation.settings.server = self.server.account != nil
+            try? self.store.saveSettings(self.navigation.settings)
+            if self.server.account != nil, case .server(let place, _) = self.navigation.page { self.server.list(place) }
+        }
         podcasts.onFailed = { [weak self] episode in
             self?.notice = "Could not download \(episode.title)."
         }
@@ -285,6 +304,7 @@ final class AppModel {
             if case .nowPlaying = navigation.page {} else { rating = false }
             if case .artistInfo(let name) = navigation.page, navigation.settings.lookup { lookup.findArtist(name) }
             if case .cloud(let path, _) = navigation.page { cloud.list(path) }
+            if case .server(let place, _) = navigation.page { server.list(place) }
         }
         publishNowPlaying()
         refreshPlayback()
@@ -325,6 +345,8 @@ final class AppModel {
             return playlistTracks(kind).map { LCDRow(title: $0.title, hint: shownArtist($0.artist)) }
         case .cloud(let path, _):
             return cloudEntries(path).map(\.row)
+        case .server(let place, _):
+            return serverEntries(place).map(\.row)
         case .icons:
             return Self.icons.map { LCDRow(title: $0.title, hint: $0.set == iconSet ? "✓" : "", thumb: .image(UIImage(named: "IconPreview-\($0.key)"))) }
         case .podcastSearch, .search, .artistInfo, .about:
@@ -378,6 +400,7 @@ final class AppModel {
         guard let track else { return }
         recordPlay(&history, track: track.id, atMillis: Int64(Date().timeIntervalSince1970 * 1000))
         saveHistory()
+        if let streamed = serverTracks[track.id.rawValue] { server.scrobble(streamed.song) }
     }
 
     /// Counts the track that is playing if at least half of it has been heard. Called whenever
@@ -480,6 +503,7 @@ final class AppModel {
     /// A cover for an owned track: the picture inside the file first, then one found online if that is switched on.
     func cover(for track: Track?) -> UIImage? {
         guard let track, track.collection == .owned else { return nil }
+        if let streamed = serverTracks[track.id.rawValue] { return server.cover(streamed.song.cover) }
         if let fetched = cloudTracks[track.id.rawValue] {
             return lookup.embedded(track.id, read: { self.embeddedArt(in: self.cloud.local(fetched.item)) })
                 ?? lookup.cover(artist: track.groupingArtist, album: track.album, fetch: navigation.settings.lookup)
@@ -580,6 +604,16 @@ final class AppModel {
                 if Self.icons.indices.contains(index) { useIcon(Self.icons[index].set) }
             } else {
                 moveRow(by: steps, count: Self.icons.count)
+            }
+            return true
+
+        case .server(let place, let index):
+            let entries = serverEntries(place)
+            if isSelect {
+                pressFeedback()
+                if entries.indices.contains(index) { perform(entries[index].action, on: place) }
+            } else {
+                moveRow(by: steps, count: entries.count)
             }
             return true
 
@@ -741,6 +775,155 @@ final class AppModel {
     /// The downloaded episodes of a show, newest first. Next and previous move through these.
     private func episodeTracks(of feed: String) -> [Track] {
         (podcasts.episodes[feed] ?? []).compactMap { ownedTrack(for: $0) }
+    }
+
+    // MARK: Music server
+
+    private enum ServerAction {
+        case connect
+        case open(ServerPlace)
+        case play(ServerSong)
+        case keep
+        case reload
+        case disconnect
+        case nothing
+    }
+
+    /// The rows of a music server page, each with what the center does on it.
+    private func serverEntries(_ place: ServerPlace) -> [(row: LCDRow, action: ServerAction)] {
+        guard server.account != nil else { return [(LCDRow(title: "Connect to a music server", hint: "›"), .connect)] }
+        var entries: [(LCDRow, ServerAction)] = []
+        if place.kind == .album || place.kind == .playlist, !server.songs(place).isEmpty {
+            entries.append((LCDRow(title: "Keep on this iPhone", hint: server.work[place.key] ?? "↓"), .keep))
+        }
+        if let found = server.entries(place) {
+            let playing = playback.track?.id
+            for entry in found {
+                switch entry {
+                case .place(let next, let hint, let cover):
+                    let thumb: LCDRow.Thumb = next.kind == .album ? .image(server.cover(cover)) : .none
+                    entries.append((LCDRow(title: next.title, hint: hint, thumb: thumb), .open(next)))
+                case .song(let song):
+                    let here = serverTrackID(song) == playing
+                    entries.append((LCDRow(title: song.title, hint: here ? "▶" : clock(TimeInterval(song.seconds))), .play(song)))
+                }
+            }
+            if found.isEmpty { entries.append((LCDRow(title: "Nothing here"), .nothing)) }
+        } else {
+            let line = server.failed[place.key].map { "\($0) Press to retry." } ?? "Loading…"
+            entries.append((LCDRow(title: line), .reload))
+        }
+        if place.kind == .root { entries.append((LCDRow(title: "Disconnect", hint: server.host), .disconnect)) }
+        return entries
+    }
+
+    private func perform(_ action: ServerAction, on place: ServerPlace) {
+        switch action {
+        case .connect:
+            showServerSetup = true
+        case .open(let next):
+            open(.server(next, index: 0))
+            server.list(next)
+        case .play(let song):
+            playServer(song, among: server.songs(place))
+        case .keep:
+            keepOnPhone(place)
+        case .reload:
+            server.list(place, force: true)
+        case .disconnect:
+            server.disconnect()
+            serverTracks = [:]
+            // A song from the server that is still loaded is put away, so nothing streams after
+            // signing out. The player is left paused on the first song on the phone.
+            if playback.track?.id.isFromServer == true {
+                playback.pause()
+                queue = nil
+                if let first = tracks.first, let url = fileURL(first) {
+                    try? playback.restore(PlaybackCheckpoint(collection: first.collection, trackID: first.id, position: 0, wasPlaying: false), track: first, url: url)
+                }
+                navigation.selectedTrackID = tracks.first?.id
+                persistPlayback()
+                publishNowPlaying()
+            }
+            navigation.page = .server(.root, index: 0)
+        case .nothing:
+            break
+        }
+    }
+
+    /// Plays a song from the server, and the rest of its album or playlist after it. They stream:
+    /// nothing is downloaded first, and nothing is kept.
+    private func playServer(_ song: ServerSong, among songs: [ServerSong]) {
+        let list = songs.compactMap { item -> Track? in
+            guard let track = serverTrack(item) else { return nil }
+            serverTracks[track.id.rawValue] = (track, item)
+            return track
+        }
+        guard let track = list.first(where: { serverTrackID(song) == $0.id }) else { return }
+        streamFailure = nil
+        play(track, in: list)
+    }
+
+    /// Copies an album or playlist from the server into the library, so it plays with the radios off.
+    private func keepOnPhone(_ place: ServerPlace) {
+        guard serverJob == nil else {
+            notice = "Still keeping the last one. Pick again when it is done."
+            return
+        }
+        let songs = server.songs(place)
+        guard !songs.isEmpty else { return }
+        serverJob = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.server.work[place.key] = nil
+                self.serverJob = nil
+            }
+            let scratch = Self.importScratch
+            var results: [ImportItemResult] = []
+            var coverFor: [String: EmbeddedArtwork] = [:]
+            for (index, song) in songs.enumerated() {
+                self.server.work[place.key] = "\(index + 1) of \(songs.count)"
+                let path = serverLibraryPath(song)
+                if let id = try? self.store.imported(relativePath: path, byteLength: song.byteLength, modifiedAtMillis: 0) {
+                    results.append(.duplicate(id))
+                    continue
+                }
+                guard let file = try? await self.server.download(song, into: scratch) else {
+                    results.append(.failed(filename: song.title, reason: .unreadable))
+                    continue
+                }
+                // The file's own tags come first. Where it has none, the server's catalog fills in.
+                var staged = await Self.offMain { Self.stage(file, into: scratch, take: true) }
+                if case .success(var ready) = staged {
+                    let catalog = serverTags(song)
+                    ready.tags.title = ready.tags.title ?? catalog.title
+                    ready.tags.artist = ready.tags.artist ?? catalog.artist
+                    ready.tags.album = ready.tags.album ?? catalog.album
+                    ready.tags.albumArtist = ready.tags.albumArtist ?? catalog.albumArtist
+                    ready.tags.trackNumber = ready.tags.trackNumber ?? catalog.trackNumber
+                    ready.tags.disc = ready.tags.disc ?? catalog.disc
+                    if ready.tags.artwork == nil, let cover = song.cover {
+                        if coverFor[cover] == nil, let bytes = await self.server.coverBytes(cover), let art = EmbeddedArtwork(mime: "", bytes: bytes) {
+                            coverFor[cover] = shrunkCover(art)
+                        }
+                        ready.tags.artwork = coverFor[cover]
+                    }
+                    staged = .success(ready)
+                }
+                switch staged {
+                case .success(let ready):
+                    let source = ImportSource(relativePath: path, modifiedAtMillis: 0, fileURL: ready.copy, staged: true, tags: ready.tags)
+                    let report = (try? self.store.import([source])) ?? ImportReport(results: [.failed(filename: song.title, reason: .unreadable)])
+                    try? FileManager.default.removeItem(at: ready.copy)
+                    results += report.results
+                case .failure(let error):
+                    try? FileManager.default.removeItem(at: file)
+                    results.append(stagingFailure(filename: song.title, error: error))
+                }
+            }
+            self.owned = Self.labelled((try? self.store.ownedTracks()) ?? self.owned, by: self.podcasts)
+            self.notice = importNotice(ImportReport(results: results))
+        }
     }
 
     // MARK: Nextcloud
@@ -959,6 +1142,8 @@ final class AppModel {
     }
 
     private func refreshPlayback() {
+        let fromServer = playback.track?.id.isFromServer == true
+        if fromServer != streaming { streaming = fromServer }
         let playing = playback.engine.isPlaying
         let position = playback.engine.position
         let length = playback.engine.duration
@@ -968,6 +1153,11 @@ final class AppModel {
         }
         if abs(position - elapsed) > 0.05 { elapsed = position }
         if abs(length - duration) > 0.01 { duration = length }
+        // A stream that could not be opened says so, once, instead of sitting at 0:00.
+        if engine.failed, let track = playback.track, track.id.isFromServer, streamFailure != track.id {
+            streamFailure = track.id
+            notice = "Could not play \(track.title) from \(server.host.isEmpty ? "the server" : server.host)."
+        }
     }
 
     private func readBattery() {
@@ -1093,6 +1283,7 @@ final class AppModel {
         if let fetched = cloudTracks[track.id.rawValue] {
             return cloud.isLocal(fetched.item) ? cloud.local(fetched.item) : nil
         }
+        if let streamed = serverTracks[track.id.rawValue] { return server.streamURL(streamed.song) }
         return try? store.fileURL(for: track.id)
     }
 
@@ -1156,6 +1347,11 @@ final class AppModel {
         // no longer the track the engine has loaded.
         if let track = currentTrack ?? playback.track, let url = fileURL(track) {
             if playback.track?.id != track.id { countIfHeard() }
+            // A stream that failed is opened again, so Play works once the server is back.
+            if engine.failed, playback.track?.id == track.id {
+                streamFailure = nil
+                try? engine.load(url)
+            }
             try? playback.play(track, url: url, collection: track.collection)
             navigation.selectedTrackID = track.id
         }

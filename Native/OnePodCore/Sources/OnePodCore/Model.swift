@@ -8,6 +8,9 @@ public struct TrackID: Hashable, Codable, Sendable {
         guard !trimmed.isEmpty, trimmed.count <= 200, !trimmed.contains("/") else { return nil }
         self.rawValue = trimmed
     }
+
+    /// A song on the listener's own music server, played from there and not kept in the library.
+    public var isFromServer: Bool { rawValue.hasPrefix("server-") }
 }
 
 public enum CollectionKind: String, Codable, Sendable, CaseIterable {
@@ -156,6 +159,8 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
     public var hapticStrength: HapticStrength
     /// Sits the player at the bottom of the screen instead of the middle, to bring the wheel under the thumb.
     public var lowered: Bool
+    /// True while the listener is signed in to a music server of their own. The home menu then has a row for it.
+    public var server: Bool
 
     public init(
         shell: ShellFinish = .violet,
@@ -167,7 +172,8 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         lookup: Bool = false,
         dim: DimMode = .off,
         lowered: Bool = false,
-        hapticStrength: HapticStrength = .medium
+        hapticStrength: HapticStrength = .medium,
+        server: Bool = false
     ) {
         self.shell = shell
         self.wheel = wheel
@@ -179,10 +185,11 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         self.dim = dim
         self.lowered = lowered
         self.hapticStrength = hapticStrength
+        self.server = server
     }
 
     private enum CodingKeys: String, CodingKey {
-        case shell, wheel, lcd, haptics, clicks, material, lookup, dim, lowered, hapticStrength
+        case shell, wheel, lcd, haptics, clicks, material, lookup, dim, lowered, hapticStrength, server
     }
 
     public init(from decoder: Decoder) throws {
@@ -197,6 +204,7 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         dim = try box.decodeIfPresent(DimMode.self, forKey: .dim) ?? .off
         lowered = try box.decodeIfPresent(Bool.self, forKey: .lowered) ?? false
         hapticStrength = try box.decodeIfPresent(HapticStrength.self, forKey: .hapticStrength) ?? .medium
+        server = try box.decodeIfPresent(Bool.self, forKey: .server) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -211,6 +219,7 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         try box.encode(dim, forKey: .dim)
         try box.encode(lowered, forKey: .lowered)
         try box.encode(hapticStrength, forKey: .hapticStrength)
+        try box.encode(server, forKey: .server)
     }
 }
 
