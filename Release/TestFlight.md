@@ -6,7 +6,7 @@ Everything here is ready to paste into App Store Connect. The last two sections 
 
 **Name** 1Pod
 
-**Subtitle** A click wheel for your own music
+**Subtitle** Click wheel for your own music
 
 **Category** Music
 
@@ -61,7 +61,7 @@ A click-wheel player for the music files you already own. This build is the firs
 9. Settings › Shell material and Shell.
 10. Extras › Camera. Take a photo, then find it under Photos.
 
-**Feedback email** hello@1pod.app (this address and privacy@1pod.app in the policy are placeholders: create them or put your own in)
+**Feedback email** hello@1pod.app. It is set in App Store Connect, and testers see it. Neither it nor privacy@1pod.app receives mail until Email Routing is turned on for 1pod.app in Cloudflare.
 
 ## App Review notes
 
@@ -89,14 +89,25 @@ That answer is correct as long as the app has no server of ours, no analytics SD
 
 **Age rating:** 4+. The podcast directory can return any show, so "Unrestricted Web Access" is the honest answer if App Store Connect asks whether users can reach arbitrary third-party audio.
 
+## Where it stands
+
+As of 2026-11-30, done through the App Store Connect API:
+
+- Build 0.1 (20261130.44) is in the Internal group and the External group, and was submitted for Beta App Review. It is waiting for review.
+- The External group has a public link, limited to 100 testers: https://testflight.apple.com/join/N4tDauw6. It lets people in once Apple approves the build.
+- Test information: the beta description, What to test, the feedback email, the marketing URL and the privacy policy URL.
+- The beta review contact is the account holder, with the review notes above.
+- The App Store listing for the version in preparation: subtitle, category Music, description, keywords, promotional text, support, marketing and privacy URLs, and the App Review contact and notes.
+
 ## Still to do by hand
 
-1. In Xcode, select the 1Pod target › Signing & Capabilities and choose the team. The bundle identifier is `app.1pod.player`. Register it in the developer account if automatic signing does not.
-2. Create the app record in App Store Connect with that bundle identifier.
-3. `ONEPOD_TEAM=<team id> Scripts/release.sh` runs the checks, archives and uploads. The build number is the date and time, `YYYYMMDD.HHMM`, so every upload is higher than the last. `--no-upload` stops after the archive.
-4. The privacy policy is live at https://1pod.app/privacy and support at https://1pod.app/support. Both name an address at 1pod.app. Turn on mail forwarding for `hello@` and `privacy@` before anyone outside is invited.
+1. Turn on Email Routing for 1pod.app in Cloudflare and forward `hello@` and `privacy@` to a real inbox. Both addresses are published.
+2. Decide the first store version. The listing in preparation says 1.0 and the builds say 0.1. A build can only be attached to a listing with the same version.
+3. Screenshots for the 6.9-inch iPhone. The listing has none, and it cannot be submitted without them.
+4. In App Store Connect: the age rating questions, App Privacy (Data Not Collected), content rights, the price, and the copyright line. The answers this document suggests are under "App Privacy answers".
 5. Choose the launch icon. Settings › App icon offers eight, all drawn by `Scripts/make-app-icon.swift`. The default is the boot wordmark.
-6. Run through "What to test" on a real iPhone before inviting anyone. None of it has been run on hardware yet. See `HANDOFF.md`.
+6. Run through "What to test" on a real iPhone. See `HANDOFF.md` for what has and has not been run on hardware.
+7. New builds: `ONEPOD_TEAM=<team id> Scripts/release.sh` runs the checks, archives and uploads. The build number is the date and time, `YYYYMMDD.HHMM`. Apple drops the leading zeros, so 20261130.0044 is listed as 20261130.44. A new build has to be added to the External group and submitted again.
 
 ## What could stop a review
 
