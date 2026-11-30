@@ -49,7 +49,16 @@ In metal the housing is the photograph passed through `classicFinish`, which eve
 
 Night dim lays black over the whole player and lowers the backlight a little. The LCD and the wheel legends are set in Source Sans 3 (`Font.lcd`).
 
-`LCDScreens.swift` draws every list from `AppModel.rows(for:)` and slides between pages by comparing `Page.screen`: each page is a view with that identity, moved by the `PageSlide` transition, which reads the direction from the model as it moves. The title moves with its page. `PageClock` says when a slide ends, and whatever a loader brings waits for it, so a page does not change while it moves. `openWhenReady` gives a page a quarter second to get its list before it slides in. Pages whose rows are not tracks (podcasts, playlists, search, artist details, Extras) are still pages in the reducer, so MENU and the back stack work the same way. `AppModel.handleAppPages` reads the wheel for them.
+`LCDScreens.swift` draws every list from `AppModel.rows(for:)` and slides between pages by comparing `Page.screen`: each page is a view with that identity, moved by the `PageSlide` transition, which reads the direction from the model as it moves. The title moves with its page. `PageClock` says when a slide ends, and whatever a loader brings waits for it, so a page does not change while it moves. `openWhenReady` gives a page a quarter second to get its list before it slides in.
+
+Four rules keep a moving page in one piece, and each was broken once.
+
+- A page is a `geometryGroup`. SwiftUI puts a view that is added while its parent is moving where it will be at the end, and there it stands until the parent arrives. Album covers, the notice strip, the LCD and the wheel are groups for the same reason.
+- No animation enters a page from outside: `PageSlide` and `LCDButton` clear it. A button animates its label when it is let go, and a highlight moved by that touch faded from row to row. An animation is put on the part it is for, never on the whole device.
+- `SlidingText` has everything it draws in place from the first frame. Only opacity and offset change later.
+- The player is laid out in one place and at one size, and `DeviceLayout.Place` moves and scales it whole, for Position in Settings and to make room for the keyboard. `RootView` takes no keyboard safe area. Laid out again at another size, each part went to its new place in its own way, and a shader's arguments, which do not animate, jumped there ahead of the player.
+
+Pages whose rows are not tracks (podcasts, playlists, search, artist details, Extras) are still pages in the reducer, so MENU and the back stack work the same way. `AppModel.handleAppPages` reads the wheel for them.
 
 ## Importing a selection
 

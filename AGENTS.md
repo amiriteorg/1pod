@@ -16,6 +16,7 @@ Read `HANDOFF.md` before you change playback or the shell. It lists what has bee
 | `Agent-prompts/` | Briefs for later agents. |
 | `Scripts/verify.sh` | Web rebuild, `swift test`, and a WKWebView search. |
 | `Scripts/check-native-design.py` | Compares layout constants with the Figma exports. |
+| `Scripts/check-page-motion.py` | Finds what does not move with its page in a screen recording. Run by hand, needs opencv. |
 | `ARCHITECTURE.md` | Data shapes and why the modules are split this way. |
 | `Scripts/make-app-icon.swift` | Draws the app icons. The icons in the asset catalog are its output. |
 | `Scripts/release.sh` | Runs the checks, archives and uploads to TestFlight. The build number is the date and time. |
