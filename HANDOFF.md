@@ -112,7 +112,7 @@ Nobody has run or reported on these.
 
 ## Known gaps
 
-- A radio station that is only offered over plain HTTP does not play. Allowing it needs an exception to App Transport Security, which is the owner's decision.
+- A radio station that is only offered over plain HTTP does not play. Allowing it needs an exception to App Transport Security. The owner was asked on 2026-11-30 and decided to leave it off.
 - A song with no album tag and no album folder is not looked up online. Finding it would mean sending its title, which the privacy policy says is not sent.
 - Covers lying beside songs on Nextcloud are not fetched with them.
 - The music server has no search yet. The Search page searches the phone's own collection.
