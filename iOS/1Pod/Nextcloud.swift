@@ -101,7 +101,9 @@ final class CloudLibrary {
         failed.remove(path)
         Task {
             defer { loading.remove(path) }
-            if let items = await fetchListing(path) {
+            let answer = await fetchListing(path)
+            await PageClock.settled()
+            if let items = answer {
                 listings[path] = items
             } else {
                 failed.insert(path)

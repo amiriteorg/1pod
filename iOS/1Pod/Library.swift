@@ -234,6 +234,7 @@ final class Lookup {
                 switch found {
                 case .closed: break
                 case .cover(let bytes, let image):
+                    await PageClock.settled()
                     try? bytes.write(to: self.file(wanted.key), options: .atomic)
                     self.hold(image, as: "album/" + wanted.key)
                     self.unfetched.remove(wanted.key)

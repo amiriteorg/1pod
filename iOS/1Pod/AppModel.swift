@@ -52,6 +52,10 @@ final class AppModel {
     /// Songs from the music server that have been put on a list to play, by track id.
     private var serverTracks: [String: (track: Track, song: ServerSong)] = [:]
     @ObservationIgnored private var serverJob: Task<Void, Never>?
+    /// What was worked out for the loaded track's length.
+    @ObservationIgnored private var expected: (id: TrackID, seconds: TimeInterval)?
+    /// Opens a page that is waiting a moment for what it shows.
+    @ObservationIgnored private var opening: Task<Void, Never>?
     /// Stations that have been put on a list to play, by track id.
     private var radioTracks: [String: (track: Track, station: ServerStation)] = [:]
     /// The addresses left to try for a station, the one in use first.
@@ -101,7 +105,11 @@ final class AppModel {
     private var session = PlaybackSession()
     private var seekIdle: Task<Void, Never>?
 
-    var navigation: NavigationState
+    var navigation: NavigationState {
+        didSet {
+            if navigation.page.screen != oldValue.page.screen { PageClock.pageChanged() }
+        }
+    }
     /// True when the last page change went deeper, false when it came back. The LCD slides to match.
     private(set) var forward = true
     /// What the engine last reported. Views read these, so they update as audio moves.
@@ -346,8 +354,8 @@ final class AppModel {
         case nil: break
         }
         if let transport = step.effect.transport { apply(transport) }
-        try? store.saveSettings(navigation.settings)
-        try? store.saveCollection(navigation.collection)
+        if navigation.settings != before.settings { try? store.saveSettings(navigation.settings) }
+        if navigation.collection != before.collection { try? store.saveCollection(navigation.collection) }
         if navigation.collection == .owned, navigation.selectedTrackID == nil {
             navigation.selectedTrackID = owned.first?.id
         }
@@ -367,7 +375,9 @@ final class AppModel {
             if case .cloud(let path, _) = navigation.page { cloud.list(path) }
             if case .server(let place, _) = navigation.page { server.list(place) }
         }
-        publishNowPlaying()
+        if step.effect.transport != nil || navigation.selectedTrackID != before.selectedTrackID || navigation.collection != before.collection {
+            publishNowPlaying()
+        }
         refreshPlayback()
         leaveSeekWhenIdle()
     }
@@ -774,9 +784,27 @@ final class AppModel {
         navigation.page = page
     }
 
+    /// Opens a page once it has something to show, or after a quarter of a second. A server that
+    /// is near answers in less, and its list is there when the page slides in.
+    private func openWhenReady(_ page: Page, ready: @escaping @MainActor () -> Bool) {
+        opening?.cancel()
+        guard !ready() else {
+            open(page)
+            return
+        }
+        let from = navigation.page
+        opening = Task { [weak self] in
+            let limit = Date.now.addingTimeInterval(0.25)
+            while !ready(), Date.now < limit, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(12)) }
+            // The listener may have gone elsewhere in the meantime.
+            guard let self, !Task.isCancelled, self.navigation.page.screen == from.screen else { return }
+            self.open(page)
+        }
+    }
+
     private func openShow(_ show: PodcastRef) {
-        open(.podcastShow(show, index: 0))
         podcasts.refresh(show)
+        openWhenReady(.podcastShow(show, index: 0)) { self.podcasts.episodes[show.feed] != nil || self.podcasts.failed.contains(show.feed) }
     }
 
     private func moveRow(by steps: Int, count: Int) {
@@ -902,8 +930,8 @@ final class AppModel {
         case .connect:
             showServerSetup = true
         case .open(let next):
-            open(.server(next, index: 0))
             server.list(next)
+            openWhenReady(.server(next, index: 0)) { self.server.entries(next) != nil || self.server.failed[next.key] != nil }
         case .play(let song):
             playServer(song, among: server.songs(place))
         case .tune(let station):
@@ -1165,8 +1193,8 @@ final class AppModel {
         case .addFolder(let folder):
             addCloudFolder(folder)
         case .open(let item):
-            open(.cloud(item.path, index: 0))
             cloud.list(item.path)
+            openWhenReady(.cloud(item.path, index: 0)) { self.cloud.listings[item.path] != nil || self.cloud.failed.contains(item.path) }
         case .play(let item):
             playCloud(item, among: (cloud.listings[path] ?? []).filter { !$0.isFolder })
         case .reload(let folder):
@@ -1341,7 +1369,7 @@ final class AppModel {
         if from != source { source = from }
         let playing = playback.engine.isPlaying
         let position = playback.engine.position
-        let length = playback.engine.duration
+        let length = playback.engine.duration > 0 ? playback.engine.duration : expectedDuration()
         if playing != isPlaying {
             isPlaying = playing
             publishNowPlaying()
@@ -1354,6 +1382,21 @@ final class AppModel {
             streamFailure = track.id
             notice = "Could not play \(track.title) from \(server.host.isEmpty ? "the server" : server.host)."
         }
+    }
+
+    /// How long the loaded track plays, before the player has found out for itself. Read from the
+    /// file's header or the server's catalog, so Now Playing has it when it slides in.
+    private func expectedDuration() -> TimeInterval {
+        guard let track = playback.track, !track.id.isRadio else { return 0 }
+        if let known = expected, known.id == track.id { return known.seconds }
+        var seconds: TimeInterval = 0
+        if let streamed = serverTracks[track.id.rawValue] {
+            seconds = TimeInterval(streamed.song.seconds)
+        } else if let url = fileURL(track), url.isFileURL {
+            seconds = audioDuration(file: url) ?? 0
+        }
+        expected = (track.id, seconds)
+        return seconds
     }
 
     private func readBattery() {

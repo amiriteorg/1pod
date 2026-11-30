@@ -442,4 +442,53 @@ final class CoverFinderTests: XCTestCase {
         XCTAssertEqual(rankCoverMatches(reply([]), artist: "A", album: "B"), [])
         XCTAssertEqual(rank("A", "", [("a", "", "A", 100, "Album")]), [])
     }
+
+    // MARK: How long a file plays
+
+    func testLengthIsReadFromEveryKindOfHeader() throws {
+        // The demo recordings, against what ffprobe says of them.
+        for (name, seconds) in [("drift.m4a", 22.588), ("glass.mp3", 17.297), ("orbit.flac", 20.426)] {
+            XCTAssertEqual(try XCTUnwrap(audioDuration(file: Fixture.audio.appendingPathComponent(name))), seconds, accuracy: 0.06, name)
+        }
+        func chunk(_ id: String, _ body: Data, _ size: (Int) -> Data) -> Data { Data(id.utf8) + size(body.count) + body + Data(count: body.count % 2) }
+        // Two seconds of 8 kHz, 16-bit, mono.
+        var format = Data([1, 0, 1, 0]) + l32(8000)
+        format += l32(16_000) + Data([2, 0, 16, 0])
+        let wav = Data("RIFF".utf8) + l32(0) + Data("WAVE".utf8) + chunk("fmt ", format, l32) + chunk("LIST", Data("INFO".utf8), l32) + chunk("data", Data(count: 32_000), l32)
+        XCTAssertEqual(try XCTUnwrap(audioDuration(data: wav)), 2, accuracy: 0.001)
+        // Three seconds at 44100, whose rate is an eighty-bit float.
+        let rate = Data([0x40, 0x0E, 0xAC, 0x44, 0, 0, 0, 0, 0, 0])
+        let common = Data([0, 2]) + b32(132_300) + Data([0, 16]) + rate
+        let aiff = Data("FORM".utf8) + b32(0) + Data("AIFF".utf8) + chunk("COMM", common, b32) + chunk("SSND", Data(count: 8), b32)
+        XCTAssertEqual(try XCTUnwrap(audioDuration(data: aiff)), 3, accuracy: 0.001)
+        // An MP3 with no length in it, worked out from 128 kbit/s: 16 000 bytes are a second.
+        let frame = Data([0xFF, 0xFB, 0x90, 0x00]) + Data(count: 413)
+        var mp3 = Data()
+        for _ in 0..<40 { mp3 += frame }
+        XCTAssertEqual(try XCTUnwrap(audioDuration(data: mp3)), Double(mp3.count) / 16_000, accuracy: 0.001)
+        // The same with a tag in front of it, which is not sound.
+        XCTAssertEqual(try XCTUnwrap(audioDuration(data: tag(3, text("TIT2", "Shout") + Data(count: 5000)) + mp3)), Double(mp3.count) / 16_000, accuracy: 0.001)
+        // A count of frames in the first one is exact.
+        let counted = frame.prefix(36) + Data("Xing".utf8) + b32(1) + b32(1000) + Data(count: 300)
+        XCTAssertEqual(try XCTUnwrap(audioDuration(data: counted + mp3)), 1000 * 1152 / 44_100, accuracy: 0.001)
+        // An Opus stream: the last page says 96 312 samples, the first says 312 are not heard.
+        let opus = Data("OggS".utf8) + Data([0, 2]) + Data(count: 20) + Data([1, 19]) + Data("OpusHead".utf8) + Data([1, 2, 0x38, 0x01]) + Data(count: 7)
+        let last = Data("OggS".utf8) + Data([0, 4]) + Data([0x38, 0x78, 0x01, 0, 0, 0, 0, 0]) + Data(count: 12) + Data([1, 4, 1, 2, 3, 4])
+        XCTAssertEqual(try XCTUnwrap(audioDuration(data: opus + last)), 2, accuracy: 0.001)
+
+        // Nothing to go on is no answer, and no bytes make it fall.
+        XCTAssertNil(audioDuration(data: Data()))
+        XCTAssertNil(audioDuration(data: Data("plain text that is not sound at all".utf8)))
+        XCTAssertNil(audioDuration(file: Fixture.audio.appendingPathComponent("missing.flac")))
+        for data in [wav, aiff, mp3, Data(counted), opus + last, m4a()] {
+            for cut in stride(from: 0, to: min(data.count, 2000), by: 13) { _ = audioDuration(data: data.prefix(cut)) }
+            var bent = [UInt8](data)
+            for index in stride(from: 0, to: min(bent.count, 400), by: 3) {
+                let was = bent[index]
+                bent[index] = 0xFF
+                _ = audioDuration(data: Data(bent))
+                bent[index] = was
+            }
+        }
+    }
 }

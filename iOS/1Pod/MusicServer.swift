@@ -170,7 +170,12 @@ final class MusicServer {
         failed[place.key] = nil
         Task {
             defer { loading.remove(place.key) }
-            switch await fetch(place) {
+            let asked = account
+            let answer = await fetch(place)
+            await PageClock.settled()
+            // Signed out, or in to another server, in the meantime.
+            guard account == asked else { return }
+            switch answer {
             case .success(let found): listings[place.key] = found
             case .failure(let failure): failed[place.key] = Self.explain(failure, status: 200)
             }
@@ -286,6 +291,7 @@ final class MusicServer {
                 return
             }
             try? data.write(to: file, options: .atomic)
+            await PageClock.settled()
             hold(image, id)
             arrivals += 1
         }

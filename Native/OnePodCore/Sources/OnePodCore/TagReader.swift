@@ -226,6 +226,141 @@ private func parseTags(_ source: ByteSource) -> AudioTags {
     return found.tags
 }
 
+/// How long a file plays, in seconds, read from its header. Exact for everything but an MP3 with
+/// no length in it, which is worked out from its bit rate. Nil when the file does not say.
+/// It is quick enough to ask before a page that shows it is drawn.
+public func audioDuration(file: URL) -> Double? {
+    guard let bytes = FileBytes(file) else { return nil }
+    defer { bytes.close() }
+    return duration(bytes).flatMap { $0.isFinite && $0 > 0 && $0 < 1_000_000 ? $0 : nil }
+}
+
+func audioDuration(data: Data) -> Double? {
+    duration(MemoryBytes(Array(data))).flatMap { $0.isFinite && $0 > 0 && $0 < 1_000_000 ? $0 : nil }
+}
+
+private func duration(_ source: ByteSource) -> Double? {
+    let head = source.read(0, 16)
+    guard head.count >= 12 else { return nil }
+    var start = 0
+    if ascii(head, 0, 3) == "ID3" { start = id3Length(head) }
+    if ascii(source.read(start, 4), 0, 4) == "fLaC" {
+        let info = source.read(start + 8, 34)
+        guard info.count >= 18 else { return nil }
+        let rate = (Int(info[10]) << 12) | (Int(info[11]) << 4) | (Int(info[12]) >> 4)
+        let samples = (Int(info[13] & 0x0F) << 32) | uint32(info, 14)
+        return rate > 0 && samples > 0 ? Double(samples) / Double(rate) : nil
+    }
+    if ascii(head, 4, 8) == "ftyp" {
+        var position = 0
+        var seen = 0
+        while position + 8 <= source.size, seen < 400 {
+            seen += 1
+            let box = source.read(position, 16)
+            guard box.count >= 8 else { return nil }
+            var size = uint32(box, 0)
+            if size == 1, box.count == 16 { size = Int(clamping: box[8..<16].reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }) }
+            if size == 0 { size = source.size - position }
+            guard size >= 8, size <= source.size - position else { return nil }
+            if ascii(box, 4, 8) == "moov" {
+                // The movie header is the first box inside.
+                let movie = source.read(position + 8, 48)
+                guard ascii(movie, 4, 8) == "mvhd", movie.count == 48 else { return nil }
+                let long = movie[8] == 1
+                let scale = uint32(movie, long ? 28 : 20)
+                let length = long ? Int(clamping: movie[32..<40].reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }) : uint32(movie, 24)
+                return scale > 0 ? Double(length) / Double(scale) : nil
+            }
+            position += size
+        }
+        return nil
+    }
+    let wav = ["RIFF", "RF64"].contains(ascii(head, 0, 4)) && ascii(head, 8, 12) == "WAVE"
+    if wav || (ascii(head, 0, 4) == "FORM" && ascii(head, 8, 11) == "AIF") {
+        var position = 12
+        var seen = 0
+        var byteRate = 0
+        while position + 8 <= source.size, seen < 400 {
+            seen += 1
+            let chunk = source.read(position, 8 + 18)
+            guard chunk.count >= 8 else { return nil }
+            let length = wav ? int32LE(chunk, 4) : uint32(chunk, 4)
+            let id = ascii(chunk, 0, 4)
+            if wav, id == "fmt ", chunk.count >= 20 { byteRate = int32LE(chunk, 16) }
+            if wav, id == "data" { return byteRate > 0 ? Double(min(length, source.size - position - 8)) / Double(byteRate) : nil }
+            if !wav, id == "COMM", chunk.count >= 26 {
+                let frames = uint32(chunk, 10)
+                // The sample rate is an eighty-bit float. Only whole rates are in use.
+                let exponent = ((Int(chunk[16] & 0x7F) << 8) | Int(chunk[17])) - 16383
+                let mantissa = chunk[18..<26].reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+                guard (0..<63).contains(exponent) else { return nil }
+                let rate = Double(mantissa >> UInt64(63 - exponent))
+                return rate > 0 ? Double(frames) / rate : nil
+            }
+            guard length < source.size else { return nil }
+            position += 8 + length + length % 2
+        }
+        return nil
+    }
+    if ascii(head, 0, 4) == "OggS" {
+        let first = source.read(0, 27 + 255 + 64)
+        guard first.count > 28 else { return nil }
+        let body = 27 + Int(first[26])
+        var rate = 48_000
+        var skip = 0
+        if ascii(first, body, body + 8) == "OpusHead", first.count >= body + 12 {
+            skip = Int(first[body + 10]) | (Int(first[body + 11]) << 8)
+        } else if ascii(first, body + 1, body + 7) == "vorbis" {
+            rate = int32LE(first, body + 12)
+        } else {
+            return nil
+        }
+        // The last page says how many samples there were.
+        let length = min(source.size, 70_000)
+        let tail = source.read(source.size - length, length)
+        var at = tail.count - 27
+        while at >= 0 {
+            if tail[at] == 0x4F, ascii(tail, at, at + 4) == "OggS" {
+                let samples = tail[(at + 6)..<(at + 14)].reversed().reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+                return rate > 0 && samples < 1 << 50 ? Double(Int(samples) - skip) / Double(rate) : nil
+            }
+            at -= 1
+        }
+        return nil
+    }
+    return mp3Duration(source, from: start)
+}
+
+private func mp3Duration(_ source: ByteSource, from start: Int) -> Double? {
+    let bytes = source.read(start, 16 * 1024)
+    var at = 0
+    while at + 4 < bytes.count {
+        guard bytes[at] == 0xFF, bytes[at + 1] & 0xE0 == 0xE0 else { at += 1; continue }
+        let version = (bytes[at + 1] >> 3) & 3
+        let layer = (bytes[at + 1] >> 1) & 3
+        let rateIndex = Int(bytes[at + 2] >> 4)
+        let sampleIndex = Int((bytes[at + 2] >> 2) & 3)
+        guard version != 1, layer == 1, rateIndex > 0, rateIndex < 15, sampleIndex < 3 else { at += 1; continue }
+        let first = version == 3
+        let rates = first ? [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320] : [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160]
+        let sampleRate = [44_100, 48_000, 32_000][sampleIndex] / (first ? 1 : version == 2 ? 2 : 4)
+        let mono = bytes[at + 3] >> 6 == 3
+        let perFrame = first ? 1152 : 576
+        let xing = at + 4 + (first ? (mono ? 17 : 32) : (mono ? 9 : 17))
+        if ["Xing", "Info"].contains(ascii(bytes, xing, xing + 4)), xing + 12 <= bytes.count, bytes[xing + 7] & 1 != 0 {
+            return Double(uint32(bytes, xing + 8)) * Double(perFrame) / Double(sampleRate)
+        }
+        if ascii(bytes, at + 36, at + 40) == "VBRI", at + 54 <= bytes.count {
+            return Double(uint32(bytes, at + 50)) * Double(perFrame) / Double(sampleRate)
+        }
+        // A chance pair of bytes looks like a frame. A real one is followed by another.
+        let length = (first ? 144 : 72) * rates[rateIndex] * 1000 / sampleRate + Int((bytes[at + 2] >> 1) & 1)
+        if at + length + 1 < bytes.count, bytes[at + length] != 0xFF || bytes[at + length + 1] & 0xE0 != 0xE0 { at += 1; continue }
+        return Double(source.size - start - at) * 8 / Double(rates[rateIndex] * 1000)
+    }
+    return nil
+}
+
 /// The front cover wins. Without one, the first picture in the file is used.
 private func keep(_ found: (kind: UInt8, art: EmbeddedArtwork), _ tags: inout AudioTags, _ held: inout UInt8?) {
     if held == nil || (found.kind == 3 && held != 3) {

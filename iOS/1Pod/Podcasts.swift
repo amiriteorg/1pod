@@ -109,6 +109,7 @@ final class PodcastLibrary {
                 return
             }
             try? bytes.write(to: local, options: .atomic)
+            await PageClock.settled()
             covers[feed] = image
         }
         return nil
@@ -184,6 +185,7 @@ final class PodcastLibrary {
             do {
                 let (data, _) = try await URLSession.shared.data(for: Self.request(secureURL(address)))
                 let feed = await Task.detached { parsePodcastFeed(data) }.value
+                await PageClock.settled()
                 guard !feed.episodes.isEmpty else {
                     if episodes[show.feed] == nil { failed.insert(show.feed) }
                     return
