@@ -343,19 +343,24 @@ final class ImportAndCoverTests: XCTestCase {
             "releasegroup:\"Girl On Fire (Deluxe Version)\" AND artist:\"Alicia Keys\"",
             "releasegroup:\"Girl On Fire\" AND artist:\"Alicia Keys feat. Nicki Minaj\"",
             "releasegroup:\"Girl On Fire\" AND artist:\"Alicia Keys\"",
+            "release:\"Girl On Fire\" AND artist:\"Alicia Keys\"",
             "releasegroup:(girl AND on AND fire) AND artist:\"Alicia Keys\"",
+            "releasegroup:\"Girl On Fire\" AND artist:\"Various Artists\"",
         ])
-        // A plain title and a plain name are asked for once as written, then once as loose words.
+        // A plain title and a plain name are asked for once as written, then among releases, as
+        // loose words, and as a collection.
         XCTAssertEqual(queries("Tears for Fears", "The Hurting"), [
             "releasegroup:\"The Hurting\" AND artist:\"Tears for Fears\"",
+            "release:\"The Hurting\" AND artist:\"Tears for Fears\"",
             "releasegroup:(the AND hurting) AND artist:\"Tears for Fears\"",
+            "releasegroup:\"The Hurting\" AND artist:\"Various Artists\"",
         ])
         // A span of years is punctuated differently there, so the loose form leaves it out.
-        XCTAssertEqual(queries("Tears for Fears", "Tears Roll Down (Greatest Hits 82-92)").last,
-                       "releasegroup:(tears AND roll AND down AND greatest AND hits) AND artist:\"Tears for Fears\"")
-        // One word is too little for the loose form.
-        XCTAssertEqual(queries("Alicia Keys", "HERE"), ["releasegroup:\"HERE\" AND artist:\"Alicia Keys\""])
-        XCTAssertEqual(queries("The Beatles", "1962-1966"), ["releasegroup:\"1962-1966\" AND artist:\"The Beatles\""])
+        XCTAssertTrue(queries("Tears for Fears", "Tears Roll Down (Greatest Hits 82-92)").contains(
+            "releasegroup:(tears AND roll AND down AND greatest AND hits) AND artist:\"Tears for Fears\""))
+        // One word is too little for the loose form, and for a collection by anyone.
+        XCTAssertEqual(queries("Alicia Keys", "HERE"), ["releasegroup:\"HERE\" AND artist:\"Alicia Keys\"", "release:\"HERE\" AND artist:\"Alicia Keys\""])
+        XCTAssertFalse(queries("The Beatles", "1962-1966").contains { $0.contains("releasegroup:(") })
         XCTAssertTrue(coverLookupURLs(artist: "Anyone", album: " ").isEmpty)
         XCTAssertTrue(coverLookupURLs(artist: "A feat. B", album: "C (Deluxe)").allSatisfy { $0.host == "musicbrainz.org" && $0.scheme == "https" })
 

@@ -63,7 +63,10 @@ final class Lookup {
     private enum Found {
         case cover(Data, UIImage)
         case nothing
+        /// The archive that holds the pictures did not answer for this one.
         case tryLater
+        /// The database itself cannot be reached, so there is no use asking it about the next album.
+        case closed
     }
 
     /// Albums the database had no cover for, and when to ask again. Kept so each launch does not ask afresh.
@@ -73,7 +76,7 @@ final class Lookup {
     }
 
     /// Raised when the search gets better, so albums it missed before are asked for again.
-    private static let searchVersion = 2
+    private static let searchVersion = 3
 
     @ObservationIgnored private let directory: URL
     /// Decoded covers. A cover is over a megabyte once decoded and a library has thousands, so
@@ -91,6 +94,10 @@ final class Lookup {
     @ObservationIgnored private var misses = Misses()
     @ObservationIgnored private var waiting: [Wanted] = []
     @ObservationIgnored private var worker: Task<Void, Never>?
+    /// True from when online lookup is switched off until something asks again.
+    @ObservationIgnored private var halted = false
+    /// How many times in a row the database could not be reached.
+    @ObservationIgnored private var closures = 0
     @ObservationIgnored private var nextSlot = Date.distantPast
     /// Called when a cover has arrived, for whoever shows covers outside the views.
     @ObservationIgnored var onArrival: (() -> Void)?
@@ -160,29 +167,72 @@ final class Lookup {
             unfetched.insert(key)
         }
         guard fetch else { return nil }
-        var tries = 0
+        if case .queued = fetches[key] {
+            // Asked for ahead of time and now on screen: it goes to the front of the line.
+            if let place = waiting.firstIndex(where: { $0.key == key }) { waiting.append(waiting.remove(at: place)) }
+            return nil
+        }
+        if let tries = mayAsk(key) {
+            fetches[key] = .queued
+            waiting.append(Wanted(key: key, artist: artist, album: album, tries: tries))
+            work()
+        }
+        return nil
+    }
+
+    /// Looks for covers nothing on screen needs yet. They wait behind any that is on screen.
+    func prefetch(_ albums: [(artist: String, album: String)]) {
+        for (artist, album) in albums where !album.trimmingCharacters(in: .whitespaces).isEmpty {
+            let key = coverCacheKey(artist: artist, album: album)
+            guard !FileManager.default.fileExists(atPath: file(key).path) else { continue }
+            if case .queued = fetches[key] { continue }
+            guard let tries = mayAsk(key) else { continue }
+            fetches[key] = .queued
+            waiting.insert(Wanted(key: key, artist: artist, album: album, tries: tries), at: 0)
+        }
+        work()
+    }
+
+    /// Online lookup was switched off. Nothing more is asked, not even what was half asked.
+    func stopFetching() {
+        halted = true
+        for wanted in waiting { fetches[wanted.key] = nil }
+        waiting = []
+    }
+
+    /// How often an album has been asked for and failed, or nil when it is not its turn again yet.
+    private func mayAsk(_ key: String) -> Int? {
         switch fetches[key] {
         case .queued: return nil
-        case .missing(let until) where until > .now: return nil
-        case .failed(let count, let retryAt):
-            if retryAt > .now { return nil }
-            tries = count
-        default: break
+        case .missing(let until): return until > .now ? nil : 0
+        case .failed(let count, let retryAt): return retryAt > .now ? nil : count
+        case nil: return 0
         }
-        fetches[key] = .queued
-        waiting.append(Wanted(key: key, artist: artist, album: album, tries: tries))
-        work()
-        return nil
     }
 
     private func file(_ key: String) -> URL { directory.appendingPathComponent(key + ".jpg") }
 
     /// One album at a time. The one asked for last goes first: it is the one on screen.
     private func work() {
+        halted = false
         guard worker == nil else { return }
         worker = Task { [weak self] in
             while let self, let wanted = self.waiting.popLast() {
-                switch await self.find(wanted) {
+                let found = await self.find(wanted)
+                if self.halted {
+                    self.fetches[wanted.key] = nil
+                    continue
+                }
+                if case .closed = found {
+                    // Everything waits together, longer each time: a minute, two, up to ten.
+                    self.waiting.append(wanted)
+                    self.closures += 1
+                    try? await Task.sleep(for: .seconds(min(600, 60 * pow(2, Double(self.closures - 1)))))
+                    continue
+                }
+                self.closures = 0
+                switch found {
+                case .closed: break
                 case .cover(let bytes, let image):
                     try? bytes.write(to: self.file(wanted.key), options: .atomic)
                     self.hold(image, as: "album/" + wanted.key)
@@ -213,8 +263,10 @@ final class Lookup {
     private func find(_ wanted: Wanted) async -> Found {
         var unanswered = false
         for search in coverLookupURLs(artist: wanted.artist, album: wanted.album) {
-            guard let reply = await ask(search) else { return .tryLater }
-            for id in parseReleaseGroupIDs(reply).prefix(3) {
+            guard !halted else { return .tryLater }
+            guard let reply = await ask(search) else { return .closed }
+            for id in rankCoverMatches(reply, artist: wanted.artist, album: wanted.album).prefix(4) {
+                guard !halted else { return .tryLater }
                 guard let address = coverImageURL(releaseGroup: id) else { continue }
                 guard let (bytes, response) = try? await URLSession.shared.data(for: Self.request(address)),
                       let status = (response as? HTTPURLResponse)?.statusCode

@@ -334,6 +334,50 @@ public final class LibraryStore {
         rememberArtwork(artwork, id: id)
     }
 
+    /// Records what a second reading of a track's file found: its cover, and its names where the
+    /// track has been going by its file name. A name the tags gave before is never changed.
+    /// Returns true when a name changed.
+    @discardableResult
+    public func settle(_ tags: AudioTags, for id: TrackID) throws -> Bool {
+        let rows = try sql.query(
+            """
+            SELECT relative_path, title, artist, album, album_artist, disc, track_number
+            FROM tracks WHERE id = ? AND pending_partial IS NULL
+            """,
+            [.text(id.rawValue)]
+        )
+        guard let row = rows.first else { return false }
+        rememberArtwork(tags.artwork, id: id)
+        let path = row[0].string
+        let unnamed = describeTrack(relativePath: path, tags: AudioTags())
+        let named = describeTrack(relativePath: path, tags: tags)
+        let title = row[1].string == unnamed.title ? named.title : row[1].string
+        let artist = row[2].string == unnamed.artist ? named.artist : row[2].string
+        let album = row[3].string == unnamed.album ? named.album : row[3].string
+        let albumArtist = row[4].string.isEmpty ? named.albumArtist : row[4].string
+        let disc = row[5].int == Int64(unnamed.disc) ? Int64(named.disc) : row[5].int
+        let number = row[6].int == Int64(unnamed.trackNumber) ? Int64(named.trackNumber) : row[6].int
+        guard title != row[1].string || artist != row[2].string || album != row[3].string
+            || albumArtist != row[4].string || disc != row[5].int || number != row[6].int
+        else { return false }
+        try sql.run(
+            "UPDATE tracks SET title = ?, artist = ?, album = ?, album_artist = ?, disc = ?, track_number = ? WHERE id = ?",
+            [.text(title), .text(artist), .text(album), .text(albumArtist), .integer(disc), .integer(number), .text(id.rawValue)]
+        )
+        return true
+    }
+
+    /// The tracks a cover is kept for.
+    public func tracksWithArtwork() throws -> Set<TrackID> {
+        Set(try sql.query("SELECT track_id FROM artwork WHERE mime != 'none'").compactMap { TrackID(rawValue: $0[0].string) })
+    }
+
+    /// Whether a cover is kept for a track. Nil when its file has not been read for one yet.
+    public func hasArtwork(_ id: TrackID) throws -> Bool? {
+        let rows = try sql.query("SELECT mime FROM artwork WHERE track_id = ?", [.text(id.rawValue)])
+        return rows.first.map { $0[0].string != "none" }
+    }
+
     public func artwork(for id: TrackID) throws -> EmbeddedArtwork? {
         let rows = try sql.query("SELECT mime, byte_length FROM artwork WHERE track_id = ?", [.text(id.rawValue)])
         guard let row = rows.first, row[0].string != "none", row[1].int > 0 else { return nil }
@@ -422,12 +466,13 @@ public final class LibraryStore {
         } else if rows[0][0].string != "1" {
             throw LibraryError.corruptIndex
         }
-        // The first reader refused covers over three megabytes and covers whose tag misnamed
-        // their type. Files it ruled out are looked at once more.
+        // Each time the reader learns to read more, the files it found no cover in are looked at
+        // once more. 2: large covers and misnamed types. 3: M4A, WAV, AIFF, Ogg, and MP3 tags of
+        // every kind, names included.
         let reader = try sql.query("SELECT value FROM meta WHERE key = 'art_reader'")
-        if reader.first?.first?.string != "2" {
+        if reader.first?.first?.string != "3" {
             try sql.run("DELETE FROM artwork WHERE mime = 'none'")
-            try sql.run("INSERT INTO meta(key, value) VALUES('art_reader', '2') ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+            try sql.run("INSERT INTO meta(key, value) VALUES('art_reader', '3') ON CONFLICT(key) DO UPDATE SET value = excluded.value")
         }
     }
 

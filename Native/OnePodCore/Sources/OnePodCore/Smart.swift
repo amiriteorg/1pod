@@ -289,7 +289,7 @@ private func musicBrainz(_ path: String, query: String) -> URL? {
     parts?.queryItems = [
         URLQueryItem(name: "query", value: query),
         URLQueryItem(name: "fmt", value: "json"),
-        URLQueryItem(name: "limit", value: "5"),
+        URLQueryItem(name: "limit", value: "10"),
     ]
     return parts?.url
 }
@@ -321,10 +321,14 @@ public func plainAlbumTitle(_ album: String) -> String {
     let marks = [
         "deluxe", "remaster", "edition", "version", "expanded", "anniversary", "bonus", "reissue", "special",
         "collector", "explicit", "clean", "disc", "disk", "cd", "mono", "stereo", "single", "ep", "limited",
-        "legacy", "platinum", "international", "edited", "digital",
+        "legacy", "platinum", "international", "edited", "digital", "flac", "mp3", "aac", "alac", "lossless", "vinyl",
+        "web", "hdtracks", "sacd", "hires", "bit", "khz", "kbps", "rip", "import", "japan", "2cd", "3cd",
     ]
     func isEditionNote(_ note: String) -> Bool {
-        SongIndex.words(note).contains { word in
+        // A year, a catalogue of bit depths, and the like: "(1985)", "[24-96]", "[320]".
+        let parts = SongIndex.words(note)
+        if !parts.isEmpty, parts.allSatisfy({ $0.allSatisfy(\.isNumber) }) { return true }
+        return parts.contains { word in
             marks.contains { mark in
                 if word == mark { return true }
                 if mark.count >= 5, word.hasPrefix(mark) { return true }
@@ -334,6 +338,11 @@ public func plainAlbumTitle(_ album: String) -> String {
         }
     }
     var title = whole
+    // "1985 - Songs From The Big Chair", "(1985) Songs From The Big Chair"
+    if let year = title.range(of: #"^([\(\[](19|20)[0-9]{2}[\)\]]\s*[-.]?\s*|(19|20)[0-9]{2}\s*[-.]\s+)"#, options: .regularExpression),
+       year.upperBound != title.endIndex {
+        title = String(title[year.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
     var changed = true
     while changed {
         changed = false
@@ -368,9 +377,80 @@ public func leadArtist(_ artist: String) -> String {
     return lead.isEmpty ? name : lead
 }
 
+/// The artist and album to look a cover up by: the tags, or where a file has none, the folders
+/// it is in. Nil when there is no knowing, which is better than asking for the wrong thing.
+public func coverNames(_ track: Track) -> (artist: String, album: String)? {
+    let unknown = track.groupingArtist.isEmpty || track.groupingArtist == "Unknown artist"
+    var folders = track.relativePath.split(separator: "/").dropLast().map(String.init)
+    while let last = folders.last, isDiscFolder(last), folders.count > 1 { folders.removeLast() }
+    let fromFolder = folders.last ?? ""
+    // With no album tag, an album goes by its folder's name. A disc's folder is not the album's.
+    let tagged = !track.album.isEmpty && !["Loose files", "Untitled"].contains(track.album) && !isDiscFolder(track.album)
+    var album = tagged ? track.album : (isDiscFolder(track.album) ? fromFolder : "")
+    guard !album.isEmpty else { return nil }
+    guard unknown else { return (track.groupingArtist, album) }
+
+    // "Tears for Fears - The Hurting"
+    if album == fromFolder, let dash = album.range(of: " - ") {
+        let artist = album[..<dash.lowerBound].trimmingCharacters(in: .whitespaces)
+        let rest = album[dash.upperBound...].trimmingCharacters(in: .whitespaces)
+        if !artist.isEmpty, !rest.isEmpty, !artist.allSatisfy(\.isNumber) { return (artist, rest) }
+    }
+    album = plainAlbumTitle(album)
+    // "Tears for Fears/The Hurting/01 The Hurting.flac"
+    let plain: Set<String> = [
+        "music", "my music", "songs", "audio", "flac", "mp3", "aac", "alac", "lossless", "downloads", "download",
+        "albums", "artists", "library", "collection", "itunes", "media", "files", "compilations", "various", "various artists",
+        "unsorted", "new", "podcasts",
+    ]
+    if folders.count >= 2 {
+        let artist = folders[folders.count - 2]
+        if !plain.contains(artist.lowercased()) { return (artist, album) }
+    }
+    // "01 - Tears for Fears - Mad World.mp3"
+    let stem = ((track.relativePath as NSString).lastPathComponent as NSString).deletingPathExtension
+    let parts = stem.components(separatedBy: " - ").map { $0.trimmingCharacters(in: .whitespaces) }
+        .filter { !$0.isEmpty && !$0.allSatisfy { $0.isNumber || $0 == "." || $0 == "-" } }
+    if parts.count >= 2 { return (parts[0], album) }
+    return nil
+}
+
+/// Songs of one album, which can lend each other a cover. An album is told by its artist and
+/// title, and also by its folder and title, so a compilation by many artists holds together.
+public struct AlbumMates: Sendable {
+    private var groups: [String: [TrackID]] = [:]
+
+    public init(_ tracks: [Track]) {
+        for track in tracks {
+            for key in Self.keys(track) { groups[key, default: []].append(track.id) }
+        }
+    }
+
+    private static func keys(_ track: Track) -> [String] {
+        let album = SongIndex.words(plainAlbumTitle(track.album)).joined(separator: " ")
+        guard !album.isEmpty, !["Loose files", "Untitled"].contains(track.album) else { return [] }
+        var keys: [String] = []
+        let artist = SongIndex.words(track.groupingArtist).joined(separator: " ")
+        if !artist.isEmpty, track.groupingArtist != "Unknown artist" { keys.append("a/" + artist + "/" + album) }
+        if track.folder != "Loose files", !track.folder.isEmpty { keys.append("f/" + track.folder.lowercased() + "/" + album) }
+        return keys
+    }
+
+    /// The other songs of this song's album.
+    public func others(of track: Track, limit: Int = 30) -> [TrackID] {
+        var seen: Set<TrackID> = [track.id]
+        var found: [TrackID] = []
+        for key in Self.keys(track) {
+            for id in groups[key] ?? [] where found.count < limit && seen.insert(id).inserted { found.append(id) }
+        }
+        return found
+    }
+}
+
 /// The searches to try for a cover, the most exact first: the title as it is tagged, then the
-/// title without its edition, each with the artist as tagged and then with the first artist named.
-/// Last comes the title as loose words, which finds an album the database punctuates differently.
+/// title without its edition, each with the artist as tagged and then with the first artist
+/// named. Then a search among single releases, the title as loose words, which finds an album
+/// the database punctuates differently, and the title as a collection by various artists.
 /// Nothing but artist and album names is in any of them.
 public func coverLookupURLs(artist: String, album: String) -> [URL] {
     var seen: Set<URL> = []
@@ -378,12 +458,19 @@ public func coverLookupURLs(artist: String, album: String) -> [URL] {
     func add(_ url: URL?) {
         if let url, seen.insert(url).inserted { urls.append(url) }
     }
-    for title in [album, plainAlbumTitle(album)] {
-        for by in [artist, leadArtist(artist)] {
+    let plain = plainAlbumTitle(album)
+    let lead = leadArtist(artist)
+    for title in [album, plain] {
+        for by in [artist, lead] {
             add(coverLookupURL(artist: by, album: title))
         }
     }
-    add(looseCoverLookupURL(artist: leadArtist(artist), album: plainAlbumTitle(album)))
+    let name = lead.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !plain.isEmpty, !name.isEmpty {
+        add(musicBrainz("release", query: "release:" + quoted(plain) + " AND artist:" + quoted(name)))
+    }
+    add(looseCoverLookupURL(artist: lead, album: plain))
+    if SongIndex.words(plain).count >= 2 { add(coverLookupURL(artist: "Various Artists", album: plain)) }
     return urls
 }
 
@@ -452,6 +539,95 @@ public func parseReleaseGroupIDs(_ data: Data) -> [String] {
     guard let reply = try? JSONDecoder().decode(Reply.self, from: data) else { return [] }
     let sure = reply.groups.filter { ($0.score ?? 0) >= confidentScore }
     return (sure.filter { $0.kind == "Album" } + sure.filter { $0.kind != "Album" }).map(\.id)
+}
+
+/// The albums in a search reply that are the one asked for, the surest first, as release group
+/// ids. A reply is ranked by the database, but what it ranks first can still be another album,
+/// and a wrong cover is worse than none. So the title and the artist are compared here too.
+public func rankCoverMatches(_ data: Data, artist: String, album: String) -> [String] {
+    struct Reply: Decodable {
+        struct Credit: Decodable {
+            struct Person: Decodable { var name: String? }
+            var name: String?
+            var artist: Person?
+        }
+        struct Group: Decodable {
+            var id: String
+            var kind: String?
+            var others: [String]?
+            enum CodingKeys: String, CodingKey {
+                case id
+                case kind = "primary-type"
+                case others = "secondary-types"
+            }
+        }
+        struct Match: Decodable {
+            var id: String
+            var score: Int?
+            var title: String?
+            var credits: [Credit]?
+            var kind: String?
+            var others: [String]?
+            var group: Group?
+            enum CodingKeys: String, CodingKey {
+                case id, score, title
+                case credits = "artist-credit"
+                case kind = "primary-type"
+                case others = "secondary-types"
+                case group = "release-group"
+            }
+        }
+        var groups: [Match]?
+        var releases: [Match]?
+        enum CodingKeys: String, CodingKey {
+            case groups = "release-groups"
+            case releases
+        }
+    }
+    guard let reply = try? JSONDecoder().decode(Reply.self, from: data) else { return [] }
+    let small: Set<String> = ["the", "a", "an", "and"]
+    func words(_ text: String) -> [String] {
+        let all = SongIndex.words(text)
+        let kept = all.filter { !small.contains($0) }
+        return kept.isEmpty ? all : kept
+    }
+    func same(_ a: String, _ b: String) -> Bool { a == b || (a.count >= 5 && SongIndex.oneEditApart(a, b)) }
+    func inside(_ few: [String], _ many: [String]) -> Bool { few.allSatisfy { one in many.contains { same(one, $0) } } }
+    let wanted = words(plainAlbumTitle(album))
+    let by = words(leadArtist(artist))
+    guard !wanted.isEmpty else { return [] }
+
+    var ranked: [(rank: Int, order: Int, id: String)] = []
+    for (order, match) in ((reply.groups ?? []) + (reply.releases ?? [])).enumerated() {
+        let score = match.score ?? 0
+        let title = words(plainAlbumTitle(match.title ?? ""))
+        guard !title.isEmpty else { continue }
+        let exact = title.count == wanted.count && zip(title, wanted).allSatisfy { same($0, $1) }
+        // Numbers are often left out of one of the two: "Greatest Hits 82-92", "Vol. 2".
+        let extra = title.count - wanted.count
+        let close = wanted.count >= 2 && title.count >= 2
+            && ((inside(wanted, title) && extra <= 2) || (inside(title, wanted) && extra >= -2 && title.count >= 3))
+        let names = (match.credits ?? []).flatMap { [$0.name, $0.artist?.name] }.compactMap { $0 }
+        let byThem = names.contains { name in
+            let credit = words(name)
+            if credit.isEmpty || by.isEmpty { return false }
+            let joined = credit.joined(), asked = by.joined()
+            return inside(by, credit) || inside(credit, by) || joined == asked || (asked.count >= 4 && SongIndex.oneEditApart(joined, asked))
+        }
+        let collection = names.contains { SongIndex.words($0) == ["various", "artists"] }
+        let rank: Int
+        if exact, byThem { rank = 0 } else if exact, collection, wanted.count >= 2 { rank = 2 }
+        // The artist is in another script or under another name, and the database knew them.
+        else if exact, score >= 95, !byThem, !by.isEmpty, names.contains(where: { $0.unicodeScalars.contains { $0.value > 0x24F } }) { rank = 2 }
+        else if close, byThem, score >= 70 { rank = 1 } else { continue }
+        let kind = match.kind ?? match.group?.kind
+        let others = match.others ?? match.group?.others ?? []
+        let lesser = (kind == "Album" ? 0 : kind == "EP" ? 1 : 2) + (others.isEmpty ? 0 : 1)
+        ranked.append((rank * 10 + lesser, order, match.group?.id ?? match.id))
+    }
+    var seen: Set<String> = []
+    return ranked.sorted { $0.rank != $1.rank ? $0.rank < $1.rank : $0.order < $1.order }
+        .map(\.id).filter { seen.insert($0).inserted }
 }
 
 public func parseArtistInfo(_ data: Data) -> ArtistInfo? {

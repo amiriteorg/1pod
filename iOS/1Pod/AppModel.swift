@@ -102,7 +102,15 @@ final class AppModel {
     private(set) var streaming = false
     /// The phone's own charge, 0 to 1, for the battery in the title bar.
     private(set) var battery = 1.0
-    var owned: [Track]
+    var owned: [Track] {
+        didSet {
+            guard owned != oldValue else { return }
+            mates = AlbumMates(owned)
+            indexed = nil
+        }
+    }
+    /// Which songs belong to one album, for lending each other a cover.
+    @ObservationIgnored private var mates = AlbumMates([])
     var demo: [Track]
     var notice = ""
     var showFileImporter = false
@@ -153,7 +161,9 @@ final class AppModel {
         let ownedTracks = (try? store.ownedTracks()) ?? []
         self.audioDirectory = directory
         self.demo = demoTracks
-        self.owned = Self.labelled(ownedTracks, by: podcasts)
+        let labelled = Self.labelled(ownedTracks, by: podcasts)
+        self.owned = labelled
+        self.mates = AlbumMates(labelled)
         let settings = (try? store.loadSettings()) ?? PlayerSettings()
         let checkpoint = try? store.loadCheckpoint()
         self.navigation = NavigationState.launch(
@@ -233,32 +243,60 @@ final class AppModel {
     }
 
     /// Copies one picked file to the scratch folder and reads its tags and cover from the copy.
-    /// `take` skips the copy for a file that is already the app's own to move. With `folderArt`
-    /// a song with no picture of its own takes the cover.jpg lying beside it.
-    nonisolated private static func stage(_ file: URL, into scratch: URL, take: Bool = false, folderArt: Bool = false) -> Result<StagedFile, Error> {
+    /// `take` skips the copy for a file that is already the app's own to move. Given the folder
+    /// that was picked, a song with no picture of its own takes the cover lying beside it.
+    nonisolated private static func stage(_ file: URL, into scratch: URL, take: Bool = false, pickedFolder: URL? = nil) -> Result<StagedFile, Error> {
         Result {
             let copy = take ? file : try stageCopy(of: file, into: scratch)
             var tags = readTags(file: copy)
-            if tags.artwork == nil, folderArt { tags.artwork = folderArtwork(in: file.deletingLastPathComponent()) }
+            if tags.artwork == nil, let pickedFolder { tags.artwork = folderArtwork(for: file, within: pickedFolder) }
             tags.artwork = tags.artwork.map { shrunkCover($0) }
             return StagedFile(copy: copy, tags: tags)
         }
     }
 
-    /// Songs whose cover the library does not hold yet have it read out of their files, in the
-    /// background and one at a time. After the first run of this version that is every song the
-    /// old eight-megabyte limit pushed out. On later launches there is nothing to do.
+    /// Songs the library has no cover for and has not looked for one in are read again, in the
+    /// background and one at a time, for their cover and for names an older version could not
+    /// read. It happens once after an update that reads more. Then there is nothing to do.
     private func fillCovers() {
-        guard coverJob == nil, let backlog = try? store.artworkBacklog(), !backlog.isEmpty else { return }
+        guard coverJob == nil else { return }
+        guard let backlog = try? store.artworkBacklog(), !backlog.isEmpty else {
+            prefetchCovers()
+            return
+        }
         coverJob = Task { [weak self] in
-            for item in backlog {
-                let found = await Self.offMain { readTags(file: item.file).artwork.map { shrunkCover($0) } }
+            var renamed = 0
+            for (count, item) in backlog.enumerated() {
+                let tags = await Self.offMain { () -> AudioTags in
+                    var tags = readTags(file: item.file)
+                    tags.artwork = tags.artwork.map { shrunkCover($0) }
+                    return tags
+                }
                 guard let self, !Task.isCancelled else { return }
-                try? self.store.settleArtwork(found, for: item.id)
-                if found != nil { self.lookup.found(coverFor: item.id) }
+                if (try? self.store.settle(tags, for: item.id)) == true { renamed += 1 }
+                if tags.artwork != nil { self.lookup.found(coverFor: item.id) }
+                if renamed > 0, count % 40 == 39 || count == backlog.count - 1 {
+                    renamed = 0
+                    self.owned = Self.labelled((try? self.store.ownedTracks()) ?? self.owned, by: self.podcasts)
+                }
             }
             self?.coverJob = nil
+            self?.prefetchCovers()
         }
+    }
+
+    /// With Online lookup on, every album with no cover is looked for, not only the one on screen.
+    private func prefetchCovers() {
+        guard navigation.settings.lookup, let have = try? store.tracksWithArtwork() else { return }
+        var seen: Set<String> = []
+        var wanted: [(artist: String, album: String)] = []
+        for track in owned where !have.contains(track.id) && !podcasts.holds(track.id) {
+            guard let names = coverNames(track), seen.insert(coverCacheKey(artist: names.artist, album: names.album)).inserted,
+                  !mates.others(of: track).contains(where: { have.contains($0) })
+            else { continue }
+            wanted.append(names)
+        }
+        lookup.prefetch(wanted)
     }
 
     func send(_ command: NavCommand) {
@@ -277,6 +315,9 @@ final class AppModel {
             forward = step.state.backStack.count >= before.backStack.count
         }
         navigation = step.state
+        if navigation.settings.lookup != before.settings.lookup {
+            if navigation.settings.lookup { prefetchCovers() } else { lookup.stopFetching() }
+        }
         haptics.strength = Float(navigation.settings.hapticStrength.scale)
         feel(step.effect.feedback, command: command, moved: step.state != before)
         switch step.effect.present {
@@ -506,11 +547,16 @@ final class AppModel {
         if let streamed = serverTracks[track.id.rawValue] { return server.cover(streamed.song.cover) }
         if let fetched = cloudTracks[track.id.rawValue] {
             return lookup.embedded(track.id, read: { self.embeddedArt(in: self.cloud.local(fetched.item)) })
-                ?? lookup.cover(artist: track.groupingArtist, album: track.album, fetch: navigation.settings.lookup)
+                ?? coverNames(track).flatMap { lookup.cover(artist: $0.artist, album: $0.album, fetch: navigation.settings.lookup) }
         }
         if let embedded = lookup.embedded(track.id, read: { try? self.store.artwork(for: track.id) }) { return embedded }
         if let show = podcasts.cover(forTrack: track.id) { return show }
-        return lookup.cover(artist: track.groupingArtist, album: track.album, fetch: navigation.settings.lookup)
+        // A song with no picture takes one from another song of its album.
+        for id in mates.others(of: track) {
+            if let lent = lookup.embedded(id, read: { try? self.store.artwork(for: id) }) { return lent }
+        }
+        guard let names = coverNames(track) else { return nil }
+        return lookup.cover(artist: names.artist, album: names.album, fetch: navigation.settings.lookup)
     }
 
     /// Pages whose rows live in the app, so the wheel is read here instead of in the reducer.
@@ -1192,6 +1238,7 @@ final class AppModel {
         var results: [ImportItemResult] = []
         var total = urls.count
         var done = 0
+        var covers = 0
         importing = ImportProgress(done: 0, total: total)
         for url in urls {
             guard url.startAccessingSecurityScopedResource() else {
@@ -1214,12 +1261,19 @@ final class AppModel {
                 done += 1
                 importing = ImportProgress(done: done, total: total)
                 let name = file.fileURL.lastPathComponent
+                let folder: URL? = picked.isFolder ? url : nil
                 if let id = try? store.imported(relativePath: file.relativePath, byteLength: file.byteLength, modifiedAtMillis: file.modifiedAtMillis) {
                     results.append(.duplicate(id))
+                    // Here already, but with no cover: picking its folder again is a way to give it the one lying beside it.
+                    if let folder, (try? store.hasArtwork(id)) != true,
+                       let found = await Self.offMain({ folderArtwork(for: file.fileURL, within: folder).map { shrunkCover($0) } }) {
+                        try? store.settleArtwork(found, for: id)
+                        lookup.found(coverFor: id)
+                        covers += 1
+                    }
                     continue
                 }
-                let folderArt = picked.isFolder
-                switch await Self.offMain({ Self.stage(file.fileURL, into: scratch, folderArt: folderArt) }) {
+                switch await Self.offMain({ Self.stage(file.fileURL, into: scratch, pickedFolder: folder) }) {
                 case .success(let ready):
                     let source = ImportSource(relativePath: file.relativePath, modifiedAtMillis: file.modifiedAtMillis, fileURL: ready.copy, staged: true, tags: ready.tags)
                     let report = (try? store.import([source])) ?? ImportReport(results: [.failed(filename: name, reason: .unreadable)])
@@ -1235,7 +1289,8 @@ final class AppModel {
         importing = nil
         let report = ImportReport(results: results)
         owned = Self.labelled((try? store.ownedTracks()) ?? owned, by: podcasts)
-        notice = importSummary(report)
+        notice = importSummary(report) + (covers > 0 ? " · \(covers) \(covers == 1 ? "cover" : "covers") found" : "")
+        prefetchCovers()
         // The songs open on screen when the listener is still where the import began. Anywhere
         // else they are left to what they are doing.
         if navigation.page.screen == cameFrom.screen { send(.importFinished(added: report.added.count)) }
