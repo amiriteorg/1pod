@@ -61,6 +61,9 @@ A click-wheel player for the music files you already own. This build is the firs
 8. Tip the phone while it plays. The wheel should stay fixed to the case, and only the light should move.
 9. Settings › Shell material and Shell.
 10. Extras › Camera. Take a photo, then find it under Photos.
+11. Moving between pages. Everything on a page should slide in together, long titles included. Open and close the keyboard in Search: the player should change size in one piece.
+12. Music server. If you run Navidrome or another Subsonic server: Main menu › Music server. Play an album and a radio station, and keep a song on the phone.
+13. Covers. Switch on Settings › Online lookup and check that albums without a cover get the right one.
 
 **Feedback email** hello@1pod.app. It is set in App Store Connect, and testers see it. The owner turned on Email Routing for 1pod.app on 2026-11-30, and the domain has Cloudflare's mail records. Nobody has sent a test message to `hello@` or `privacy@` yet.
 
@@ -68,13 +71,15 @@ A click-wheel player for the music files you already own. This build is the firs
 
 1Pod plays audio files the user imports through the system file picker. No account is needed. Three short demo recordings are bundled, so the app can be reviewed without importing anything: open it and press play.
 
-The app uses the network only for user-initiated features: the podcast directory (iTunes Search API), the feeds and audio of podcasts the user opens, an optional cover and artist lookup (MusicBrainz, Wikidata, Cover Art Archive) that is off by default, and the user's own Nextcloud server or music server if they connect one.
+Controls: the screen is the player. Drag a thumb around the wheel to scroll, tap the center to choose, tap MENU at the top of the wheel to go back.
 
-Nextcloud and music server sign-ins are optional and are not accounts with us. A music server is one the user runs, such as Navidrome. It uses Nextcloud's standard login flow in the browser, on the user's own server. To review it without a server, skip it: nothing else depends on it.
+The app uses the network only for user-initiated features: the podcast directory (iTunes Search API), the feeds and audio of podcasts the user opens, an optional cover and artist lookup (MusicBrainz, Wikidata, Cover Art Archive) that is off by default, and the user's own Nextcloud server or music server if they connect one. The app has no list of radio stations. If the user's music server lists some, a station is played from its own address when the user chooses it.
 
-The camera is used only by the Camera screen under Extras. Photos are stored inside the app.
+Nextcloud and music server sign-ins are optional and are not accounts with us. Nextcloud uses its standard login flow in the browser, on the user's own server. A music server is one the user runs, such as Navidrome, and is reached through the Subsonic API. Both are HTTPS only, and what is kept to sign in again is in the keychain. To review the app without a server, skip both: nothing else depends on them.
 
-Background audio is used to keep music playing when the app is not in front.
+The camera is used only by the Camera screen under Extras. Photos are stored inside the app. Background audio keeps music playing when the app is not in front.
+
+1Pod is an independent project and is not connected with Apple. Privacy policy: https://1pod.app/privacy. Support: https://1pod.app/support.
 
 ## App Privacy answers
 
@@ -100,25 +105,25 @@ That answer is correct as long as the app has no server of ours, no analytics SD
 
 As of 2026-11-30:
 
-- **App Review.** Version 1.0 is waiting for review with build 1.0 (20261130.132). The owner submitted it first with build 20261130.112. That submission was cancelled at the owner's request, the build with the Snake fix was attached, and it was submitted again. It is set to go on sale automatically when Apple approves it.
+- **App Review.** Version 1.0 is waiting for review with build 1.0 (20261130.2019), submitted 2026-11-30 at 20:54 CET. Before that it was submitted with 20261130.112 by the owner, then with 20261130.132. Both submissions were cancelled at the owner's request to change the build, which puts the app at the back of the queue again. With this one the description at Apple got the music server line, and the review notes were replaced by the ones above. It is set to go on sale automatically when Apple approves it.
 - **App Privacy** is published as Data Not Collected, and the owner has dealt with the Digital Services Act status. Both were done on the website by the owner.
-- **Beta review.** Builds 0.1 (20261130.44) and 1.0 (20261130.112) are waiting for Beta App Review. Build 1.0 (20261130.132) is in the External group but cannot be submitted until the review of 20261130.112 ends: Apple takes one build of a version at a time.
-- The External group has a public link, limited to 100 testers: https://testflight.apple.com/join/N4tDauw6. It lets people in once Apple approves a build.
+- **Beta review.** Apple approved 20261130.112 and 20261130.2019. The External group has 20261130.2019, 20261130.132 and 20261130.112; 20261130.132 was never submitted and can be skipped. Build 0.1 (20261130.44) has expired.
+- The External group has a public link, limited to 100 testers: https://testflight.apple.com/join/N4tDauw6. It is open.
 - The Internal group gets every build as soon as it is processed.
-- Build 1.0 (20261130.1200), uploaded 2026-11-30, has the import, cover, Unplayed and long-name fixes and the music server. It went to the Internal group. App Review stays on 20261130.132.
-- Build 1.0 (20261130.1330), uploaded 2026-11-30, adds covers from every kind of file, Wikidata as the second source, radio stations, the rebuilt page changes, and a lock screen that follows the music in the background. It goes to the Internal group. It has not been added to the External group, which needs the App Store Connect API key and is blocked by the beta review of 20261130.112 anyway.
-- Build 1.0 (20261130.2014), uploaded 2026-11-30, fixes what did not move with its page: the long title on Now Playing, a touched row's highlight, the shadow when Position changes, the change of shell material, the player when the keyboard comes up, and the pause mark between two songs. It goes to the Internal group. It has not been added to the External group, for the same reason.
+- Build 1.0 (20261130.1200), uploaded 2026-11-30, has the import, cover, Unplayed and long-name fixes and the music server. It went to the Internal group.
+- Build 1.0 (20261130.1330), uploaded 2026-11-30, adds covers from every kind of file, Wikidata as the second source, radio stations, the rebuilt page changes, and a lock screen that follows the music in the background. It went to the Internal group.
+- Build 1.0 (20261130.2014), uploaded 2026-11-30, fixes what did not move with its page: the long title on Now Playing, a touched row's highlight, the shadow when Position changes, the change of shell material, the player when the keyboard comes up, and the pause mark between two songs. It went to the Internal group.
+- Build 1.0 (20261130.2019), uploaded 2026-11-30, is the same app as 20261130.2014, built from `main` after everything was merged. It is in the Internal and the External group and is the build in App Review.
 - The listing: subtitle, category Music, description, keywords, promotional text, the three URLs, the age rating answers, content rights, the copyright line, the price, availability, and five 6.9-inch screenshots. The screenshots are in `Release/screenshots/6.9-inch/`: the app's own screen on an iPhone 17 Pro Max simulator, with the bundled demo recordings and nothing drawn around them.
 - The beta review contact and the App Review contact are the account holder, with the review notes above.
 
 ## Still to do by hand
 
 1. Send a message to `hello@1pod.app` and to `privacy@1pod.app` and check that both arrive.
-2. When the beta review of 20261130.112 ends, add 20261130.2014 to the External group and submit it for beta review. It has everything 20261130.132, 20261130.1200 and 20261130.1330 have, so all three can be skipped.
-3. When Apple approves 1.0, add the App Store link to the menu on 1pod.app.
-4. Choose the launch icon. Settings › App icon offers eight, all drawn by `Scripts/make-app-icon.swift`. The default, and the one in review, is the boot wordmark.
-5. After 1.0 is approved, raise `MARKETING_VERSION` in `iOS/project.yml` and the project file before the next upload. Apple refuses new builds of a version that is on sale.
-6. New builds: `ONEPOD_TEAM=<team id> Scripts/release.sh` runs the checks, archives and uploads. The build number is the date and time, `YYYYMMDD.HHMM`. Apple drops the leading zeros, so 20261130.0044 is listed as 20261130.44. A new build has to be added to the External group. The first build of a new version also has to be submitted for beta review.
+2. When Apple approves 1.0, add the App Store link to the menu on 1pod.app.
+3. Choose the launch icon. Settings › App icon offers eight, all drawn by `Scripts/make-app-icon.swift`. The default, and the one in review, is the boot wordmark.
+4. After 1.0 is approved, raise `MARKETING_VERSION` in `iOS/project.yml` and the project file before the next upload. Apple refuses new builds of a version that is on sale.
+5. New builds: `ONEPOD_TEAM=<team id> Scripts/release.sh` runs the checks, archives and uploads. The build number is the date and time, `YYYYMMDD.HHMM`. Apple drops the leading zeros, so 20261130.0044 is listed as 20261130.44. A new build has to be added to the External group. The first build of a new version also has to be submitted for beta review.
 
 ## What could stop a review
 
