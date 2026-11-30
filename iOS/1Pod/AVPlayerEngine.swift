@@ -118,7 +118,8 @@ final class AVPlayerEngine: PlaybackEngine {
         switch player.timeControlStatus {
         case .playing: return true
         case .waitingToPlayAtSpecifiedRate: return player.currentItem != nil && player.currentItem?.status != .failed
-        default: return false
+        // A track that follows another is for a moment called paused, with its rate already set.
+        default: return player.rate != 0 && player.currentItem != nil && player.currentItem?.status != .failed
         }
     }
 

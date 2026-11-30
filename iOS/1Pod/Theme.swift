@@ -129,6 +129,24 @@ struct DeviceLayout: Equatable {
         )
     }
 
+    /// Where a player laid out here has to be put to sit where `seat` says: how much smaller, and how far over.
+    struct Place: Equatable {
+        var scale: CGFloat = 1
+        var offset = CGSize.zero
+    }
+
+    func place(at seat: DeviceLayout) -> Place {
+        let ratio = seat.scale / scale
+        // Whole points, so the LCD's dots stay on the screen's.
+        return Place(
+            scale: ratio,
+            offset: CGSize(
+                width: (seat.shell.minX - shell.minX * ratio).rounded(),
+                height: (seat.shell.minY - shell.minY * ratio).rounded()
+            )
+        )
+    }
+
     static func measure(
         canvas: CGSize,
         safeTop: CGFloat,

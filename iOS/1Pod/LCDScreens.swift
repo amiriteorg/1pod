@@ -46,6 +46,14 @@ enum PageClock {
 
 /// A page moving in from one side while another moves out to the other. The direction is read as
 /// it moves, so the page that leaves goes the way the new one came, whichever way it came itself.
+///
+/// The page is one geometry group. Without that, anything added to it while it moves, such as a
+/// picture that has just loaded or a line that has just been measured, is put where it will be
+/// when the page has arrived, and stands there while the page comes to it.
+///
+/// No animation comes in from outside either. A touch, or the wheel springing back, has one of its
+/// own, and a highlight moved by that touch would fade from row to row. What a page animates, it
+/// says itself, further in.
 private struct PageSlide: Transition {
     let model: AppModel
     var width: CGFloat
@@ -53,6 +61,8 @@ private struct PageSlide: Transition {
     func body(content: Content, phase: TransitionPhase) -> some View {
         let side: CGFloat = model.forward ? 1 : -1
         content
+            .transaction { $0.animation = nil }
+            .geometryGroup()
             .offset(x: phase == .willAppear ? side * width : phase == .didDisappear ? -side * width : 0)
             .allowsHitTesting(phase.isIdentity)
             .accessibilityHidden(phase == .didDisappear)
@@ -145,9 +155,8 @@ struct LCDScreens: View {
             // The title moves with its page, as far and as fast, and is seen between the play mark
             // and the battery only. Two titles are a screen apart, so they never meet.
             ZStack {
-                SlidingText(text: shownTitle(model.rating ? "Rating" : page.title), font: .lcd(15 * m.unit), active: true, unit: m.unit)
+                SlidingText(text: shownTitle(model.rating ? "Rating" : page.title), font: .lcd(15 * m.unit), active: true, unit: m.unit, alignment: .center)
                     .foregroundStyle(Theme.lcdInk)
-                    .frame(maxWidth: .infinity)
                     .id(page.screen)
                     .transition(PageSlide(model: model, width: size.width))
             }
@@ -182,6 +191,7 @@ struct LCDScreens: View {
                     .accessibilityLabel("Battery \(Int((model.battery * 100).rounded())) percent")
             }
             .padding(.horizontal, 8 * m.unit)
+            .transaction { $0.animation = nil }
         }
         .frame(width: size.width, height: m.title)
         .clipped()
@@ -258,12 +268,11 @@ struct LCDScreens: View {
                         ForEach(Array(rows.enumerated()).dropFirst(top).prefix(m.rows), id: \.offset) { index, row in
                             Button {
                                 guard live else { return }
-                                model.send(.wheel(index - model.navigation.page.index))
-                                model.send(.select)
+                                model.tapRow(index)
                             } label: {
                                 LCDRowView(row: row, selected: index == page.index, accent: model.navigation.settings.lcd, metrics: m)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(LCDButton())
                         }
                         Spacer(minLength: 0)
                     }
@@ -283,7 +292,7 @@ struct LCDScreens: View {
             Text(line)
                 .font(.lcd(15 * m.unit, strong: false))
             Button("Add audio files") { model.send(.openImport) }
-                .buttonStyle(.plain)
+                .buttonStyle(LCDButton())
                 .font(.lcd(15 * m.unit))
                 .underline()
                 .foregroundStyle(Theme.selection(model.navigation.settings.lcd))
@@ -396,6 +405,7 @@ struct LCDScreens: View {
                     .padding(.vertical, 7 * m.unit)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Theme.lcdInk.opacity(0.92))
+                    .geometryGroup()
                     .overlay(alignment: .bottomLeading) {
                         if let progress {
                             GeometryReader { geo in
@@ -437,6 +447,15 @@ struct LCDScreens: View {
 
 // MARK: Menu parts
 
+/// A touch on the LCD. Nothing dims under the finger: the highlight moving to the row is the answer.
+/// A button animates its label when it is let go, so a row that has just been highlighted would
+/// fade into it. Here it changes at once, as it does under the wheel.
+struct LCDButton: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.transaction { $0.animation = nil }
+    }
+}
+
 /// One line of a list on the LCD. `hint` of "›" draws the chevron for a row that opens something.
 struct LCDRow: Equatable {
     /// A small cover at the start of the row. `.image(nil)` keeps the space while it loads.
@@ -475,7 +494,6 @@ struct LCDRowView: View {
                 .accessibilityHidden(true)
             }
             SlidingText(text: shownTitle(row.title), font: .lcd(metrics.row * 0.58), active: selected, unit: metrics.unit)
-            Spacer(minLength: 6)
             if row.hint == "›" {
                 Chevron()
                     .stroke(style: StrokeStyle(lineWidth: 2.4 * metrics.unit, lineCap: .round, lineJoin: .round))
@@ -526,15 +544,19 @@ struct LCDRowView: View {
     }
 }
 
-/// One line of text. Where it is too long for its space it ends in an ellipsis. When it is the
-/// line the listener is on, it fades out at the edge instead, waits a second, and then slides
-/// past so the rest can be read. Nothing about it changes at the moment it sets off.
+/// One line of text that takes the width it is given. Where it is too long for that it ends in an
+/// ellipsis. When it is the line the listener is on, it fades out at the edge instead, waits a
+/// second, and then slides past so the rest can be read.
+///
+/// Everything it draws is there from the first frame. What changes later is only how much of each
+/// is seen and how far it has slid, so nothing is added to a page that is already moving.
 struct SlidingText: View {
     var text: String
     var font: Font
     /// True for the highlighted row, the title bar, and the lines on Now Playing.
     var active: Bool
     var unit: CGFloat
+    var alignment: Alignment = .leading
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private struct Run: Equatable {
@@ -547,24 +569,28 @@ struct SlidingText: View {
         var wanted: Bool
     }
 
-    @State private var whole: CGFloat = 0
+    private struct Measure: Equatable {
+        var text: String
+        var width: CGFloat
+    }
+
+    @State private var whole = Measure(text: "", width: 0)
     @State private var box: CGFloat = 0
-    /// The text `whole` was measured from, so a new one is not laid out by the old one's length.
-    @State private var measured = ""
     @State private var run: Run?
 
     /// Seconds the line rests each time it comes round, so its start can be read again.
     private let rest = 1.4
 
     var body: some View {
-        let line = Marquee(text: Double(whole), box: Double(box), gap: Double(38 * unit), speed: Double(30 * unit), hold: rest)
-        let wanted = active && !reduceMotion && measured == text && line.overflows
-        // The clipped line keeps its place in the row, so nothing beside it moves.
+        let line = Marquee(text: Double(whole.width), box: Double(box), gap: Double(38 * unit), speed: Double(30 * unit), hold: rest)
+        let slides = active && !reduceMotion
+        let wanted = slides && whole.text == text && line.overflows
         Text(text)
             .font(font)
             .lineLimit(1)
             .truncationMode(.tail)
             .opacity(wanted ? 0 : 1)
+            .frame(maxWidth: .infinity, alignment: alignment)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { box = $0 }
             .background(alignment: .leading) {
                 // The whole line, unseen, to learn how long it is.
@@ -573,25 +599,24 @@ struct SlidingText: View {
                     .lineLimit(1)
                     .fixedSize()
                     .hidden()
-                    .onGeometryChange(for: Measure.self) { Measure(text: text, width: $0.size.width) } action: {
-                        whole = $0.width
-                        measured = $0.text
-                    }
+                    .onGeometryChange(for: Measure.self) { Measure(text: text, width: $0.size.width) } action: { whole = $0 }
             }
             .overlay(alignment: .leading) {
-                if wanted {
-                    TimelineView(.animation(paused: run?.text != text)) { timeline in
+                if slides {
+                    TimelineView(.animation(paused: !wanted || run?.text != text)) { timeline in
                         // The first lap starts moving at once: the wait was spent standing still.
-                        let moved = run?.text == text ? CGFloat(line.offset(at: timeline.date.timeIntervalSince(run?.since ?? timeline.date) + rest)) : 0
+                        let moved = wanted && run?.text == text ? CGFloat(line.offset(at: timeline.date.timeIntervalSince(run?.since ?? timeline.date) + rest)) : 0
                         HStack(spacing: CGFloat(line.gap)) {
                             Text(text).font(font).lineLimit(1).fixedSize()
                             Text(text).font(font).lineLimit(1).fixedSize()
                         }
                         .offset(x: -moved)
-                        .frame(width: box, alignment: .leading)
+                        .frame(width: max(0, box), alignment: .leading)
                         .clipped()
                         .mask(edges(moved))
                     }
+                    .opacity(wanted ? 1 : 0)
+                    .allowsHitTesting(false)
                 }
             }
             // The line reads the same to VoiceOver whether it is at rest or sliding.
@@ -605,21 +630,20 @@ struct SlidingText: View {
             }
     }
 
-    private struct Measure: Equatable {
-        var text: String
-        var width: CGFloat
-    }
-
-    /// Letters leave and arrive through a short fade. The leading one is off while the line is at rest.
+    /// Letters leave and arrive through a fade about two letters wide, so none is seen cut down
+    /// to a stroke. The leading one is off while the line is at rest.
     private func edges(_ moved: CGFloat) -> some View {
-        let soft = 9 * unit
-        let lead = Double(min(1, max(0, moved / (6 * unit))))
+        let lead = Double(min(1, max(0, moved / (8 * unit))))
         return HStack(spacing: 0) {
             LinearGradient(colors: [.black.opacity(1 - lead), .black], startPoint: .leading, endPoint: .trailing)
-                .frame(width: soft)
+                .frame(width: 14 * unit)
             Color.black
-            LinearGradient(colors: [.black, .black.opacity(0)], startPoint: .leading, endPoint: .trailing)
-                .frame(width: soft)
+            LinearGradient(
+                stops: [.init(color: .black, location: 0), .init(color: .black.opacity(0.75), location: 0.35), .init(color: .clear, location: 1)],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+            .frame(width: 28 * unit)
         }
     }
 }
@@ -716,7 +740,7 @@ private struct ShelfScreen: View {
                     Text("Add a folder to start your album shelf.")
                         .font(.lcd(15 * m.unit, strong: false))
                     Button("Add audio files") { model.send(.openImport) }
-                        .buttonStyle(.plain)
+                        .buttonStyle(LCDButton())
                         .font(.lcd(15 * m.unit))
                         .underline()
                         .foregroundStyle(Theme.selection(model.navigation.settings.lcd))
@@ -750,7 +774,7 @@ private struct ShelfScreen: View {
                                 .lineLimit(1)
                                 .truncationMode(.tail)
                         }
-                        Spacer()
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         Text(String(format: "%02d / %02d", chosen + 1, albums.count))
                             .font(.system(size: 11.5 * m.unit, weight: .semibold, design: .monospaced))
                             .foregroundStyle(Theme.lcdSecondary)
@@ -793,6 +817,8 @@ private struct ShelfScreen: View {
                 .clipped()
                 .accessibilityHidden(true)
         }
+        // One piece while it turns and moves: a cover that arrives meanwhile goes along.
+        .geometryGroup()
         .rotation3DEffect(.degrees(offset == 0 ? 0 : Double(-direction) * 62), axis: (x: 0, y: 1, z: 0), perspective: 0.62)
         .scaleEffect(offset == 0 ? 1 : 0.80, anchor: .top)
         .offset(x: x)

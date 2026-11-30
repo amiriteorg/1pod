@@ -5,7 +5,11 @@ import SwiftUI
 struct DeviceView: View {
     @Bindable var model: AppModel
     var layout: DeviceLayout
+    /// Where the whole player is put, from where it is laid out.
+    var place: DeviceLayout.Place
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let bodyChange = 0.3
 
     @State private var light = Light()
     @State private var press = WheelPress()
@@ -19,9 +23,22 @@ struct DeviceView: View {
             Color.black
             Tilted(light: light) {
                 ZStack(alignment: .topLeading) {
-                    Housing(layout: layout, finish: settings.shell, material: settings.material, light: light)
-                        .contentShape(Rectangle())
-                        .gesture(turn)
+                    // The two bodies are whole pictures, one over the other. The metal one fades in and
+                    // out on top, and the clear one is there underneath until it has.
+                    ZStack(alignment: .topLeading) {
+                        if settings.material == .metal {
+                            Housing(layout: layout, finish: settings.shell, material: .metal, light: light)
+                                .transition(.opacity)
+                                .zIndex(1)
+                        } else {
+                            Housing(layout: layout, finish: settings.shell, material: settings.material, light: light)
+                                .transition(.asymmetric(insertion: .identity, removal: .opacity.animation(.linear(duration: 0.02).delay(Self.bodyChange))))
+                        }
+                    }
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: settings.shell)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: Self.bodyChange), value: settings.material)
+                    .contentShape(Rectangle())
+                    .gesture(turn)
                     LCDGlass(size: layout.lcd.size, light: light, power: power * (model.dimmed ? 0.9 : 1)) {
                         ZStack {
                             LCDScreens(model: model, size: layout.lcd.size)
@@ -31,6 +48,8 @@ struct DeviceView: View {
                             }
                         }
                     }
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.5), value: model.dimmed)
+                    .geometryGroup()
                     .offset(x: layout.lcd.minX, y: layout.lcd.minY)
                     WheelView(
                         capRadius: layout.capRadius,
@@ -46,16 +65,30 @@ struct DeviceView: View {
                         onCenterDown: { model.centerDown() }
                     )
                     .frame(width: layout.wheel.width, height: layout.wheel.height)
+                    .geometryGroup()
                     .offset(x: layout.wheel.minX, y: layout.wheel.minY)
-                    LightPass(layout: layout, light: light, press: press, material: settings.material)
+                    ZStack {
+                        LightPass(layout: layout, light: light, press: press, material: settings.material)
+                            .id(settings.material)
+                            .transition(.opacity)
+                    }
+                    .animation(reduceMotion ? nil : .easeInOut(duration: Self.bodyChange), value: settings.material)
                     // Night dim takes the case and the screen down together.
                     Color.black
                         .opacity(model.dimmed ? 0.46 : 0)
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.5), value: model.dimmed)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
                 .frame(width: layout.canvas.width, height: layout.canvas.height, alignment: .topLeading)
             }
+            // The player changes place and size as one rigid body: for Position in Settings, and to make
+            // room for the keyboard. Its parts, its shading and its light are drawn where they always
+            // are, and all of it is moved. The spring is the keyboard's own.
+            .geometryGroup()
+            .scaleEffect(place.scale, anchor: .topLeading)
+            .offset(place.offset)
+            .animation(reduceMotion ? nil : .interpolatingSpring(mass: 3, stiffness: 1000, damping: 500), value: place)
             // The LCD is drawn through a shader, which a text field cannot be. This one stays
             // out of sight and only lends the search line a keyboard.
             TextField("Search", text: $model.typedQuery)
@@ -70,10 +103,6 @@ struct DeviceView: View {
         }
         .frame(width: layout.canvas.width, height: layout.canvas.height, alignment: .topLeading)
         .clipped()
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: settings.shell)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.5), value: model.dimmed)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: layout)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: settings.material)
         .onAppear {
             light.start(still: reduceMotion)
             boot()

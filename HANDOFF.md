@@ -75,6 +75,21 @@ On the Mac:
 - **Radio.** Navidrome 0.64.2's own station list was read, and AVPlayer on the Mac played a live MP3 and AAC, reported the song title, and followed the lists. Of ten real stations listed over plain HTTP, eight played over HTTPS. One host no longer exists and one has a bad certificate.
 - **Page changes.** A program running the old slide in an invisible window logged the arriving page in its final place, before being moved off the side, on 25 of 25 changes. With the new one it starts off the side, or carries on from where it was when a press comes mid-slide. The work done per click was measured and is not the cause: under a millisecond for 3000 songs, but for Playlists at two.
 
+The owner then sent a screen recording from the phone, made with build 20261130.1330: on opening Now Playing, the long track title stood in its final place over the menu while the page slid in under it. That was new in that build. Its cause, a view added to a page that is already moving, is general, and the owner asked for every page and element to be checked for it.
+
+`Scripts/check-page-motion.py` checks a recording frame by frame: during a page change every frame must be the old page moved out by some distance and the new one in by the same, and it reports what is left over. On the owner's recording it flags the three entries to Now Playing, at the title, and passes the three leaving. On build 20261130.1330 in the Simulator it flags the same. Checking every page with it found more faults of the same family, all older than that build:
+
+- after a touch on a row, the highlight faded in on it while the page was already leaving
+- changing Position left the glass's shadow standing across the LCD while the player moved
+- changing the shell material went through black instead of from one body to the other
+- when the keyboard for a search came up or went down, the player came apart: the wheel crossed the housing and the screen lagged behind it
+
+Also fixed: the last letter of a long title was cut to a stroke, and MENU from a page the app opened on slid the wrong way. When one song ran into the next, the pause mark showed for one frame, and the lock screen was told the same: AVPlayer calls a following track paused for about 20 ms, with its rate already 1.
+
+On the build after these fixes, in an iPhone 17 Pro Max Simulator (iOS 27.0): library, music server, radio, playlists, extras, settings, search, podcasts and a podcast's own page, entered and left. The two pages are the same distance apart in every frame, 407 units of the checker's 400 wide picture. What the checker still reports was looked at as pictures and is not a fault: the clock's seconds changing, a highlight that moved before the slide began, an almost empty page it cannot place. The keyboard was raised and lowered on both bodies and in both positions. It and the player run the same curve. On the first rise after launch, while iOS loads the keyboard, the player set off about 85 ms after it, and later one or two frames after it. Not seen on a phone.
+
+Known and left alone: after the last song of a list has ended, Play does nothing.
+
 ## On the owner's phone
 
 On 2026-11-30 the owner used the TestFlight builds on an iPhone 18 Pro Max through the night and reported this. They did not name the build or the iOS version.

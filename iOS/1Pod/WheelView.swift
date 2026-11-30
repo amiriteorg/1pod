@@ -25,15 +25,23 @@ struct WheelView: View {
         GeometryReader { geo in
             let side = min(geo.size.width, geo.size.height)
             ZStack {
-                if legend != nil, let color = Theme.wheelTint(tint) {
-                    Circle()
-                        .strokeBorder(color, lineWidth: max(0, side / 2 - capRadius - 3))
-                        .padding(1.5)
-                        .accessibilityHidden(true)
+                // The clear body's own print. It comes up as that body shows through the metal one, and
+                // is gone at once when the metal one, which has its print in the photograph, comes.
+                ZStack {
+                    if legend != nil, let color = Theme.wheelTint(tint) {
+                        Circle()
+                            .strokeBorder(color, lineWidth: max(0, side / 2 - capRadius - 3))
+                            .padding(1.5)
+                            .accessibilityHidden(true)
+                            .transition(Self.print)
+                    }
+                    if let legend {
+                        legends(side: side).foregroundStyle(legend)
+                            .transition(Self.print)
+                    }
                 }
-                if let legend {
-                    legends(side: side).foregroundStyle(legend)
-                }
+                .geometryGroup()
+                .animation(.linear(duration: 0.1), value: legend == nil)
                 Circle()
                     .fill(Color.black.opacity(centerDown ? 0.34 : 0))
                     .frame(width: capRadius * 2 - 3, height: capRadius * 2 - 3)
@@ -54,6 +62,8 @@ struct WheelView: View {
             .highPriorityGesture(drag(side: side))
         }
     }
+
+    private static let print = AnyTransition.asymmetric(insertion: .opacity.animation(.easeIn(duration: 0.14).delay(0.16)), removal: .identity)
 
     private func legends(side: CGFloat) -> some View {
         let reach = (side / 2 + capRadius) / 2
