@@ -362,7 +362,13 @@ final class AppModel {
         if case .play = command, let queueForNextPlay { listed += queueForNextPlay }
         let step = reduce(navigation, command, tracks: listed)
         if step.state.page.screen != before.page.screen {
-            forward = step.state.backStack.count >= before.backStack.count
+            // MENU always goes back, also from a page the app opened on with nothing behind it. On
+            // the home menu it opens Now Playing, which is forward.
+            if case .menu = command, before.page.screen != "home" {
+                forward = false
+            } else {
+                forward = step.state.backStack.count >= before.backStack.count
+            }
         }
         navigation = step.state
         if navigation.settings.lookup != before.settings.lookup {
@@ -785,7 +791,24 @@ final class AppModel {
         guard navigation.page.isSearch, slot >= 0 else { return }
         wantsKeyboard = false
         navigation.page = navigation.page.replacingIndex(slot + 1)
-        send(.select)
+        selectShown()
+    }
+
+    /// A touch on a row: the highlight moves there, and once that has been seen, the center is pressed.
+    func tapRow(_ index: Int) {
+        let steps = index - navigation.page.index
+        if steps != 0 { send(.wheel(steps)) }
+        selectShown()
+    }
+
+    /// Presses the center a moment later, so the page that leaves leaves with its highlight in place.
+    private func selectShown() {
+        let page = navigation.page
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(40))
+            guard let self, self.navigation.page == page else { return }
+            self.send(.select)
+        }
     }
 
     /// The system keyboard finished a query: move to the results.
@@ -1415,7 +1438,7 @@ final class AppModel {
     /// How long the loaded track plays, before the player has found out for itself. Read from the
     /// file's header or the server's catalog, so Now Playing has it when it slides in.
     private func expectedDuration() -> TimeInterval {
-        guard let track = playback.track, !track.id.isRadio else { return 0 }
+        guard let track = playback.track ?? currentTrack, !track.id.isRadio else { return 0 }
         if let known = expected, known.id == track.id { return known.seconds }
         var seconds: TimeInterval = 0
         if let streamed = serverTracks[track.id.rawValue] {

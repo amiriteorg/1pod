@@ -450,7 +450,7 @@ struct SearchScreen: View {
                 .padding(.horizontal, 4 * m.unit)
                 .frame(height: m.row)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(LCDButton())
             .accessibilityLabel(placeholder)
             .accessibilityValue(query)
 
@@ -460,7 +460,7 @@ struct SearchScreen: View {
                 } label: {
                     LCDRowView(row: row, selected: index == slot + 1, accent: accent, metrics: m)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(LCDButton())
             }
             if results.isEmpty {
                 Text(note)
