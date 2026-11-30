@@ -31,7 +31,7 @@ In the Simulator, on the same iPhone 17 Pro: Settings › Haptic strength steps 
 
 1pod.app is live since 2026-11-30, served by Cloudflare from `Site/` as the Worker `1pod-site` with static assets only. `/`, `/privacy`, `/support` and `/credits` answer 200, an unknown address answers 404 with the site's own page, and the served pages hold no script and no reference to another site. The source and mirror links are left out of the menu until the repositories are public. The owner turned on Email Routing for 1pod.app, and the domain has Cloudflare's mail records. Nobody has sent a test message to `hello@1pod.app` or `privacy@1pod.app` yet.
 
-The app is version 1.0 from build 20261130.0112 on. That build is attached to the App Store listing, which is filled in but not submitted. `Release/TestFlight.md` has the state and what is left.
+The app is version 1.0 from build 20261130.0112 on. Version 1.0 is waiting for App Review with build 20261130.0132, which has the Snake fix. `Release/TestFlight.md` has the state and what is left.
 
 ## On the owner's phone
 
