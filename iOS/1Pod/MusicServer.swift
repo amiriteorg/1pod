@@ -4,15 +4,18 @@ import Security
 import SwiftUI
 import UIKit
 
-/// One row on a music server page: a place to open, or a song to play.
+/// One row on a music server page: a place to open, a song to play, or a radio station to tune to.
 enum ServerEntry: Equatable {
     case place(ServerPlace, hint: String, cover: String?)
     case song(ServerSong)
+    case station(ServerStation)
 }
 
 /// The listener's own music server: Navidrome, or anything else that speaks the Subsonic API.
 /// The password is turned into the token the API asks for and then let go. The token is kept
-/// in the keychain, on this device only. Every request goes to that one server over HTTPS.
+/// in the keychain, on this device only. Every request goes to that one server over HTTPS, but
+/// one: a radio station on its list is asked for directly, when the listener tunes to it, and
+/// nothing about the account goes with that.
 @MainActor
 @Observable
 final class MusicServer {
@@ -144,6 +147,7 @@ final class MusicServer {
         .place(ServerPlace(kind: .albums, id: "frequent", title: "Most Played"), hint: "›", cover: nil),
         .place(ServerPlace(kind: .albums, id: "random", title: "Random Albums"), hint: "›", cover: nil),
         .place(ServerPlace(kind: .playlists, title: "Playlists"), hint: "›", cover: nil),
+        .place(ServerPlace(kind: .radio, title: "Radio"), hint: "›", cover: nil),
     ]
 
     func entries(_ place: ServerPlace) -> [ServerEntry]? {
@@ -153,6 +157,11 @@ final class MusicServer {
     /// The songs on an album or playlist page, in its order.
     func songs(_ place: ServerPlace) -> [ServerSong] {
         (listings[place.key] ?? []).compactMap { if case .song(let song) = $0 { return song } else { return nil } }
+    }
+
+    /// The stations on the radio page, in its order.
+    func stations(_ place: ServerPlace) -> [ServerStation] {
+        (listings[place.key] ?? []).compactMap { if case .station(let station) = $0 { return station } else { return nil } }
     }
 
     func list(_ place: ServerPlace, force: Bool = false) {
@@ -214,10 +223,34 @@ final class MusicServer {
             return parseServerPlaylists(data).map { found in
                 found.map { .place(ServerPlace(kind: .playlist, id: $0.id, title: $0.name), hint: "\($0.songCount)", cover: nil) }
             }
+        case .radio:
+            guard let data = await ask("getInternetRadioStations") else { return .failure(.other("Could not reach \(host).")) }
+            return parseServerStations(data).map { $0.map { .station($0) } }
         case .playlist:
             guard let data = await ask("getPlaylist", [("id", place.id)]) else { return .failure(.other("Could not reach \(host).")) }
             return parseServerPlaylist(data).map { $0.map { .song($0) } }
         }
+    }
+
+    // MARK: Radio
+
+    /// The addresses in a list a station points at, such as a .pls or .m3u file, or nothing when
+    /// it is not one. The station is asked, not the server, and only the start of the answer is read.
+    func addresses(inListAt url: URL) async -> [URL] {
+        guard url.scheme == "https", let (bytes, response) = try? await session.bytes(from: url) else { return [] }
+        // A station that answers with sound instead would go on for ever.
+        defer { bytes.task.cancel() }
+        guard let reply = response as? HTTPURLResponse, reply.statusCode == 200,
+              isStationList(reply.url ?? url, contentType: reply.value(forHTTPHeaderField: "Content-Type")) || isStationList(url)
+        else { return [] }
+        var data = Data()
+        do {
+            for try await byte in bytes {
+                data.append(byte)
+                if data.count >= 65_536 { break }
+            }
+        } catch {}
+        return parseStationList(data).flatMap(stationAddresses)
     }
 
     // MARK: Songs and covers

@@ -23,9 +23,10 @@ public final class PlaybackController {
 
     public func play(_ track: Track, url: URL, collection: CollectionKind) throws {
         guard track.available else { return }
-        // Files on the phone play. So does a song from the listener's own music server, streamed
-        // over HTTPS. Nothing else does: a track from the library never plays from the network.
-        let streamed = track.id.isFromServer && url.scheme?.lowercased() == "https"
+        // Files on the phone play. So does a song from the listener's own music server, or a radio
+        // station from its list, streamed over HTTPS. Nothing else does: a track from the library
+        // never plays from the network.
+        let streamed = (track.id.isFromServer || track.id.isRadio) && url.scheme?.lowercased() == "https"
         guard url.isFileURL || streamed else { throw PlaybackRefusal.notLocal }
         if self.track?.id != track.id || engine.loadedURL != url {
             try engine.load(url)

@@ -11,6 +11,9 @@ public struct TrackID: Hashable, Codable, Sendable {
 
     /// A song on the listener's own music server, played from there and not kept in the library.
     public var isFromServer: Bool { rawValue.hasPrefix("server-") }
+
+    /// An internet radio station from the listener's music server's list. It plays from the station.
+    public var isRadio: Bool { rawValue.hasPrefix("radio-") }
 }
 
 public enum CollectionKind: String, Codable, Sendable, CaseIterable {

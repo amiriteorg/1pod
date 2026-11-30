@@ -55,7 +55,7 @@ final class SystemAudio {
 
     /// What the lock screen, Control Center, the Dynamic Island, CarPlay and a watch show.
     /// iOS draws all of them from this, so the cover handed over here is the one the LCD shows.
-    func update(_ info: NowPlayingInfo, cover picture: (key: String, image: UIImage)? = nil, index: Int? = nil, count: Int? = nil) {
+    func update(_ info: NowPlayingInfo, cover picture: (key: String, image: UIImage)? = nil, index: Int? = nil, count: Int? = nil, live: Bool = false) {
         var payload: [String: Any] = [
             MPMediaItemPropertyTitle: info.title,
             MPMediaItemPropertyArtist: info.artist,
@@ -65,9 +65,12 @@ final class SystemAudio {
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
         ]
-        if info.duration.isFinite, info.duration > 0 {
+        if live {
+            payload[MPNowPlayingInfoPropertyIsLiveStream] = true
+        } else if info.duration.isFinite, info.duration > 0 {
             payload[MPMediaItemPropertyPlaybackDuration] = info.duration
         }
+        MPRemoteCommandCenter.shared().changePlaybackPositionCommand.isEnabled = !live
         if let index, let count, count > 0 {
             payload[MPNowPlayingInfoPropertyPlaybackQueueIndex] = index
             payload[MPNowPlayingInfoPropertyPlaybackQueueCount] = count

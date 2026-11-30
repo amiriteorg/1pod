@@ -185,4 +185,79 @@ final class MusicServerTests: XCTestCase {
         XCTAssertEqual(saved.flatMap { try? JSONDecoder().decode(PlayerSettings.self, from: $0) }?.server, true)
         XCTAssertEqual((try? JSONDecoder().decode(PlayerSettings.self, from: Data("{}".utf8)))?.server, false)
     }
+
+    // MARK: Radio
+
+    func testStationsAreReadAsTheServerListsThem() throws {
+        // What Navidrome 0.64.2 sends.
+        let data = Data(#"""
+        {"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","internetRadioStations":{"internetRadioStation":[
+          {"id":"5aRlM35","name":"Quiet FM","streamUrl":"https://radio.example.org/live.mp3","homePageUrl":"https://radio.example.org/","coverArt":""},
+          {"id":7,"name":" ","streamUrl":" http://old.example.org:8000/stream ","coverArt":"ra-7"},
+          {"id":"x","name":"No address"},
+          {"name":"No id","streamUrl":"https://a.example/s"}
+        ]}}}
+        """#.utf8)
+        XCTAssertEqual(try parseServerStations(data).get(), [
+            ServerStation(id: "5aRlM35", name: "Quiet FM", address: "https://radio.example.org/live.mp3"),
+            ServerStation(id: "7", name: "old.example.org", address: "http://old.example.org:8000/stream", cover: "ra-7"),
+            ServerStation(id: "https://a.example/s", name: "No id", address: "https://a.example/s"),
+        ])
+        XCTAssertEqual(try parseServerStations(Data(#"{"subsonic-response":{"status":"ok","internetRadioStations":{}}}"#.utf8)).get(), [])
+        XCTAssertThrowsError(try parseServerStations(Data(#"{"subsonic-response":{"status":"failed","error":{"code":50,"message":"no"}}}"#.utf8)).get())
+        let place = ServerPlace(kind: .radio, title: "Radio")
+        XCTAssertEqual(try JSONDecoder().decode(ServerPlace.self, from: JSONEncoder().encode(place)), place)
+    }
+
+    func testAStationIsOnlyAskedOverHTTPS() {
+        func tried(_ address: String) -> [String] { stationAddresses(address).map(\.absoluteString) }
+        XCTAssertEqual(tried("https://radio.example.org/live.mp3?x=1#top"), ["https://radio.example.org/live.mp3?x=1"])
+        XCTAssertEqual(tried("http://radio.example.org/live"), ["https://radio.example.org/live"])
+        XCTAssertEqual(tried("http://radio.example.org:80/live"), ["https://radio.example.org/live"])
+        XCTAssertEqual(tried("http://radio.example.org:8000/;stream.mp3"), ["https://radio.example.org:8000/;stream.mp3", "https://radio.example.org/;stream.mp3"])
+        XCTAssertEqual(tried("icy://radio.example.org:8000/live").first, "https://radio.example.org:8000/live")
+        for odd in ["", "radio.example.org/live", "file:///etc/passwd", "ftp://a.example/x", "rtmp://a.example/x", "https://", "javascript:alert(1)"] {
+            XCTAssertEqual(tried(odd), [], odd)
+        }
+        for address in ["http://a.example:8000/x", "https://b.example/y"] {
+            XCTAssertTrue(stationAddresses(address).allSatisfy { $0.scheme == "https" })
+        }
+        XCTAssertTrue(ServerStation(id: "a", name: "A", address: "http://a.example/x").isPlain)
+        XCTAssertFalse(ServerStation(id: "a", name: "A", address: "https://a.example/x").isPlain)
+    }
+
+    func testListsThatNameAStreamAreRead() {
+        XCTAssertEqual(parseStationList(Data("[playlist]\r\nNumberOfEntries=2\r\nFile1=https://a.example/1\r\nTitle1=One\r\nFile2=http://b.example:8000/2\r\nLength1=-1\r\n".utf8)), ["https://a.example/1", "http://b.example:8000/2"])
+        XCTAssertEqual(parseStationList(Data("#EXTM3U\n#EXTINF:-1,One\nhttps://a.example/1\n\nhttps://a.example/1\nnot an address\n".utf8)), ["https://a.example/1"])
+        XCTAssertEqual(parseStationList(Data(#"<playlist><trackList><track><location>https://a.example/1?a=1&amp;b=2</location></track></trackList></playlist>"#.utf8)), ["https://a.example/1?a=1&b=2"])
+        XCTAssertEqual(parseStationList(Data(#"<asx version="3.0"><entry><REF HREF="http://a.example/1" /></entry></asx>"#.utf8)), ["http://a.example/1"])
+        // An HLS list is the stream.
+        XCTAssertEqual(parseStationList(Data("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttps://a.example/low.m3u8\n".utf8)), [])
+        XCTAssertEqual(parseStationList(Data("File1=file:///etc/passwd\njavascript:alert(1)".utf8)), [])
+        XCTAssertEqual(parseStationList(Data()), [])
+        XCTAssertEqual(parseStationList(Data((0..<50).map { "https://a.example/\($0)" }.joined(separator: "\n").utf8)).count, 8)
+        for (address, type, list) in [("https://a.example/x.pls", nil, true), ("https://a.example/x.M3U", nil, true), ("https://a.example/x.m3u8", "application/vnd.apple.mpegurl", false),
+                                      ("https://a.example/x", "audio/x-scpls; charset=utf-8", true), ("https://a.example/x", "audio/x-mpegurl", true), ("https://a.example/x", "audio/mpeg", false)] as [(String, String?, Bool)] {
+            XCTAssertEqual(isStationList(URL(string: address)!, contentType: type), list, address)
+        }
+    }
+
+    func testAStationPlaysOverHTTPSAndIsNotASongFromTheServer() throws {
+        let station = ServerStation(id: "a/../b", name: "Quiet FM", address: "https://radio.example.org/live.mp3")
+        let track = try XCTUnwrap(stationTrack(station))
+        XCTAssertTrue(track.id.isRadio)
+        XCTAssertFalse(track.id.isFromServer)
+        XCTAssertFalse(track.id.rawValue.contains("/"))
+        XCTAssertEqual(track.title, "Quiet FM")
+        XCTAssertEqual(track.album, "radio.example.org")
+        let engine = ManualEngine()
+        let controller = PlaybackController(engine: engine)
+        XCTAssertThrowsError(try controller.play(track, url: URL(string: "http://radio.example.org/live.mp3")!, collection: .owned)) {
+            XCTAssertEqual($0 as? PlaybackRefusal, .notLocal)
+        }
+        try controller.play(track, url: URL(string: station.address)!, collection: .owned)
+        XCTAssertEqual(controller.track?.id, track.id)
+        XCTAssertTrue(engine.isPlaying)
+        XCTAssertNotEqual(stationTrack(ServerStation(id: "c", name: "C", address: "https://c.example"))?.id, track.id)
+    }
 }

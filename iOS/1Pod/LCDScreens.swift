@@ -160,8 +160,8 @@ struct LCDScreens: View {
                         .frame(width: 5 * m.unit, height: 5 * m.unit)
                         .accessibilityLabel("Click sound on")
                 }
-                // Where the sound comes from: the phone, or the listener's own music server.
-                Text(model.streaming ? "SERVER" : "LOCAL")
+                // Where the sound comes from: the phone, the listener's own music server, or a radio station.
+                Text(model.source)
                     .font(.system(size: 8.5 * m.unit, weight: .bold, design: .monospaced))
                     .foregroundStyle(Theme.lcdSecondary)
                 BatteryGlyph(level: model.battery)
@@ -305,7 +305,7 @@ struct LCDScreens: View {
                                 .frame(width: 62 * m.unit, height: 11 * m.unit)
                             Spacer()
                         }
-                        Text(track.format.label)
+                        Text(track.id.isRadio ? "LIVE" : track.format.label)
                     }
                     .font(.lcd(11.5 * m.unit))
                     .foregroundStyle(Theme.lcdSecondary)
@@ -318,7 +318,7 @@ struct LCDScreens: View {
                             .accessibilityLabel(cover != nil || knownSleeve(track.album) ? track.album : "Missing cover")
                         VStack(alignment: .leading, spacing: 5 * m.unit) {
                             SlidingText(text: shownTitle(track.title), font: .lcd(18 * m.unit), active: true, unit: m.unit, place: "now/title")
-                            SlidingText(text: shownArtist(track.artist), font: .lcd(14.5 * m.unit, strong: false), active: true, unit: m.unit, place: "now/artist")
+                            SlidingText(text: track.id.isRadio && !model.radioTitle.isEmpty ? model.radioTitle : shownArtist(track.artist), font: .lcd(14.5 * m.unit, strong: false), active: true, unit: m.unit, place: "now/artist")
                             SlidingText(text: shownTitle(track.album), font: .lcd(13 * m.unit, strong: false), active: true, unit: m.unit, place: "now/album")
                                 .foregroundStyle(Theme.lcdSecondary)
                         }
@@ -340,13 +340,15 @@ struct LCDScreens: View {
                             accent: model.navigation.settings.lcd
                         )
                         .frame(height: 13 * m.unit)
+                        // A live stream has no length to be part way through.
+                        .opacity(track.id.isRadio ? 0 : 1)
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: seek)
                         .accessibilityLabel("Playback position")
                         .accessibilityValue(clock(model.elapsed))
                         HStack {
                             Text(clock(model.elapsed))
                             Spacer()
-                            Text(model.duration > 0 ? "−" + clock(max(0, model.duration - model.elapsed)) : "–:––")
+                            Text(track.id.isRadio ? "On air" : model.duration > 0 ? "−" + clock(max(0, model.duration - model.elapsed)) : "–:––")
                         }
                         .font(.lcd(13.5 * m.unit).monospacedDigit())
                         .padding(.top, 5 * m.unit)

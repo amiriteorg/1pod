@@ -52,6 +52,16 @@ final class AppModel {
     /// Songs from the music server that have been put on a list to play, by track id.
     private var serverTracks: [String: (track: Track, song: ServerSong)] = [:]
     @ObservationIgnored private var serverJob: Task<Void, Never>?
+    /// Stations that have been put on a list to play, by track id.
+    private var radioTracks: [String: (track: Track, station: ServerStation)] = [:]
+    /// The addresses left to try for a station, the one in use first.
+    @ObservationIgnored private var radioChoices: [String: [URL]] = [:]
+    /// Stations whose answer has been looked at for a list already.
+    @ObservationIgnored private var radioInspected: Set<String> = []
+    @ObservationIgnored private var tuning: Task<Void, Never>?
+    @ObservationIgnored private var lastReconnect = Date.distantPast
+    /// What the station says it is playing.
+    private(set) var radioTitle = ""
     /// The server song whose stream failed, so the notice is given once.
     @ObservationIgnored private var streamFailure: TrackID?
     private var cloudSiblings: [CloudItem] = []
@@ -98,8 +108,8 @@ final class AppModel {
     private(set) var isPlaying = false
     private(set) var elapsed: TimeInterval = 0
     private(set) var duration: TimeInterval = 0
-    /// True while the loaded song streams from the music server instead of playing from the phone.
-    private(set) var streaming = false
+    /// Where the loaded sound comes from, for the title bar.
+    private(set) var source = "LOCAL"
     /// The phone's own charge, 0 to 1, for the battery in the title bar.
     private(set) var battery = 1.0
     var owned: [Track] {
@@ -132,6 +142,7 @@ final class AppModel {
         if let found = tracks.first(where: { $0.id == id }) { return found }
         if let found = cloudTracks[id.rawValue]?.track { return found }
         if let found = serverTracks[id.rawValue]?.track { return found }
+        if let found = radioTracks[id.rawValue]?.track { return found }
         return owned.first { $0.id == id } ?? demo.first { $0.id == id }
     }
 
@@ -185,6 +196,15 @@ final class AppModel {
         }
         engine.onChange = { [weak self] in
             MainActor.assumeIsolated { self?.refreshPlayback() }
+        }
+        engine.onStreamTitle = { [weak self] title in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let said = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard said != self.radioTitle else { return }
+                self.radioTitle = self.playback.track?.id.isRadio == true || title == nil ? said : ""
+                self.publishNowPlaying()
+            }
         }
         haptics.strength = Float(settings.hapticStrength.scale)
         extras.onGameEvent = { [weak self] feedback in self?.feel(feedback) }
@@ -467,6 +487,15 @@ final class AppModel {
             rating = false
             return false
         }
+        if playback.track?.id.isRadio == true, shownTrack?.id.isRadio == true {
+            // A station has nothing to seek in and no stars.
+            switch command {
+            case .select, .wheel:
+                if navigation.settings.haptics { haptics.bump() }
+                return true
+            default: break
+            }
+        }
         if rating {
             // The wheel sets the stars. So do the two side buttons, one star at a time.
             var steps = 0
@@ -545,6 +574,7 @@ final class AppModel {
     func cover(for track: Track?) -> UIImage? {
         guard let track, track.collection == .owned else { return nil }
         if let streamed = serverTracks[track.id.rawValue] { return server.cover(streamed.song.cover) }
+        if track.id.isRadio { return server.cover(radioTracks[track.id.rawValue]?.station.cover) }
         if let fetched = cloudTracks[track.id.rawValue] {
             return lookup.embedded(track.id, read: { self.embeddedArt(in: self.cloud.local(fetched.item)) })
                 ?? coverNames(track).flatMap { lookup.cover(artist: $0.artist, album: $0.album, fetch: navigation.settings.lookup) }
@@ -829,6 +859,7 @@ final class AppModel {
         case connect
         case open(ServerPlace)
         case play(ServerSong)
+        case tune(ServerStation)
         case keep
         case reload
         case disconnect
@@ -852,9 +883,12 @@ final class AppModel {
                 case .song(let song):
                     let here = serverTrackID(song) == playing
                     entries.append((LCDRow(title: song.title, hint: here ? "▶" : clock(TimeInterval(song.seconds))), .play(song)))
+                case .station(let station):
+                    let here = stationTrack(station)?.id == playing
+                    entries.append((LCDRow(title: station.name, hint: here ? "▶" : ""), .tune(station)))
                 }
             }
-            if found.isEmpty { entries.append((LCDRow(title: "Nothing here"), .nothing)) }
+            if found.isEmpty { entries.append((LCDRow(title: place.kind == .radio ? "No stations on this server" : "Nothing here"), .nothing)) }
         } else {
             let line = server.failed[place.key].map { "\($0) Press to retry." } ?? "Loading…"
             entries.append((LCDRow(title: line), .reload))
@@ -872,6 +906,8 @@ final class AppModel {
             server.list(next)
         case .play(let song):
             playServer(song, among: server.songs(place))
+        case .tune(let station):
+            tune(station, among: server.stations(place))
         case .keep:
             keepOnPhone(place)
         case .reload:
@@ -879,9 +915,12 @@ final class AppModel {
         case .disconnect:
             server.disconnect()
             serverTracks = [:]
-            // A song from the server that is still loaded is put away, so nothing streams after
-            // signing out. The player is left paused on the first song on the phone.
-            if playback.track?.id.isFromServer == true {
+            radioTracks = [:]
+            radioChoices = [:]
+            tuning?.cancel()
+            // A song or a station from the server that is still loaded is put away, so nothing
+            // streams after signing out. The player is left paused on the first song on the phone.
+            if playback.track?.id.isFromServer == true || playback.track?.id.isRadio == true {
                 playback.pause()
                 queue = nil
                 if let first = tracks.first, let url = fileURL(first) {
@@ -908,6 +947,116 @@ final class AppModel {
         guard let track = list.first(where: { serverTrackID(song) == $0.id }) else { return }
         streamFailure = nil
         play(track, in: list)
+    }
+
+    /// Tunes to a station. Next and previous move along the list it is on.
+    private func tune(_ station: ServerStation, among stations: [ServerStation]) {
+        let list = stations.compactMap { item -> Track? in
+            guard let track = stationTrack(item) else { return nil }
+            radioTracks[track.id.rawValue] = (track, item)
+            return track
+        }
+        guard let wanted = stationTrack(station), let track = list.first(where: { $0.id == wanted.id }) else { return }
+        tune(to: track, in: list, show: true)
+    }
+
+    /// `show` opens Now Playing, as choosing a station does. Skipping leaves the screen as it is.
+    private func tune(to track: Track, in list: [Track], show: Bool) {
+        func start() {
+            if show {
+                play(track, in: list)
+            } else {
+                queueForNextPlay = list
+                apply(.play(track.id))
+                publishNowPlaying()
+            }
+        }
+        tuning?.cancel()
+        guard let station = radioTracks[track.id.rawValue]?.station else { return }
+        if playback.track?.id == track.id, playback.engine.isPlaying, radioChoices[track.id.rawValue]?.isEmpty == false {
+            start()
+            return
+        }
+        streamFailure = nil
+        radioInspected.remove(track.id.rawValue)
+        let direct = stationAddresses(station.address)
+        guard let first = direct.first else {
+            notice = "\(station.name) has no address 1Pod can play."
+            return
+        }
+        guard isStationList(first) else {
+            radioChoices[track.id.rawValue] = direct
+            start()
+            return
+        }
+        // The address is a list that names the stream. It is read before anything plays.
+        notice = "Tuning to \(station.name)…"
+        tuning = Task { [weak self] in
+            var choices: [URL] = []
+            for url in direct where choices.isEmpty { choices = await self?.server.addresses(inListAt: url) ?? [] }
+            guard let self, !Task.isCancelled else { return }
+            self.notice = ""
+            self.radioInspected.insert(track.id.rawValue)
+            // Where the list could not be read, the player is given it as it is.
+            self.radioChoices[track.id.rawValue] = choices.isEmpty ? direct : choices
+            start()
+        }
+    }
+
+    /// A station's address did not play. The next one is tried, then whether its answer is a list
+    /// under another name, and then it is given up on and said so.
+    private func radioFailed(_ track: Track) {
+        guard streamFailure != track.id else { return }
+        let key = track.id.rawValue
+        // It was playing and the connection was lost: the same address again, unless that just happened.
+        if elapsed > 3, let url = radioChoices[key]?.first, Date.now.timeIntervalSince(lastReconnect) > 10 {
+            lastReconnect = .now
+            elapsed = 0
+            try? engine.load(url)
+            try? playback.play(track, url: url, collection: track.collection)
+            return
+        }
+        var left = radioChoices[key] ?? []
+        let failed = left.isEmpty ? nil : left.removeFirst()
+        func turn(to choices: [URL]) {
+            radioChoices[key] = choices
+            guard let url = choices.first else { return }
+            try? engine.load(url)
+            try? playback.play(track, url: url, collection: track.collection)
+        }
+        if !left.isEmpty {
+            turn(to: left)
+            return
+        }
+        streamFailure = track.id
+        let station = radioTracks[key]?.station
+        tuning?.cancel()
+        tuning = Task { [weak self] in
+            if let failed, self?.radioInspected.insert(key).inserted == true {
+                let more = await self?.server.addresses(inListAt: failed) ?? []
+                guard let self, !Task.isCancelled, self.playback.track?.id == track.id else { return }
+                if !more.isEmpty {
+                    self.streamFailure = nil
+                    turn(to: more)
+                    return
+                }
+            }
+            guard let self, !Task.isCancelled, self.playback.track?.id == track.id else { return }
+            self.playback.pause()
+            self.refreshPlayback()
+            self.notice = station?.isPlain == true
+                ? "\(track.title) is only offered without encryption, which 1Pod does not play."
+                : "Could not play \(track.title)."
+        }
+    }
+
+    /// Moves to the next or previous station on the list that is playing.
+    private func tune(by delta: Int) {
+        let list = playingList.filter(\.id.isRadio)
+        guard !list.isEmpty else { return }
+        let current = list.firstIndex { $0.id == playback.track?.id } ?? 0
+        let next = ((current + delta) % list.count + list.count) % list.count
+        tune(to: list[next], in: list, show: false)
     }
 
     /// Copies an album or playlist from the server into the library, so it plays with the radios off.
@@ -1188,8 +1337,8 @@ final class AppModel {
     }
 
     private func refreshPlayback() {
-        let fromServer = playback.track?.id.isFromServer == true
-        if fromServer != streaming { streaming = fromServer }
+        let from = playback.track?.id.isRadio == true ? "RADIO" : playback.track?.id.isFromServer == true ? "SERVER" : "LOCAL"
+        if from != source { source = from }
         let playing = playback.engine.isPlaying
         let position = playback.engine.position
         let length = playback.engine.duration
@@ -1200,6 +1349,7 @@ final class AppModel {
         if abs(position - elapsed) > 0.05 { elapsed = position }
         if abs(length - duration) > 0.01 { duration = length }
         // A stream that could not be opened says so, once, instead of sitting at 0:00.
+        if engine.failed, let track = playback.track, track.id.isRadio { radioFailed(track) }
         if engine.failed, let track = playback.track, track.id.isFromServer, streamFailure != track.id {
             streamFailure = track.id
             notice = "Could not play \(track.title) from \(server.host.isEmpty ? "the server" : server.host)."
@@ -1339,6 +1489,7 @@ final class AppModel {
             return cloud.isLocal(fetched.item) ? cloud.local(fetched.item) : nil
         }
         if let streamed = serverTracks[track.id.rawValue] { return server.streamURL(streamed.song) }
+        if track.id.isRadio { return radioChoices[track.id.rawValue]?.first }
         return try? store.fileURL(for: track.id)
     }
 
@@ -1357,10 +1508,20 @@ final class AppModel {
             queueForNextPlay = nil
             guard let track = resolve(id), let url = fileURL(track) else { return }
             if playback.track?.id != track.id { countIfHeard() }
+            // Chosen again, a stream that failed is opened again, and so is a station that was paused.
+            if playback.track?.id == track.id, engine.failed || (track.id.isRadio && !playback.engine.isPlaying) {
+                streamFailure = nil
+                try? engine.load(url)
+            }
             try? playback.play(track, url: url, collection: track.collection)
             navigation.selectedTrackID = id
             navigation.surface = .player
             if let fetched = cloudTracks[id.rawValue] { fetchNextCloudFile(after: fetched.item) }
+        case .skip(let delta) where playback.track?.id.isRadio == true:
+            tune(by: delta)
+        case .seek where playback.track?.id.isRadio == true:
+            // There is nowhere to seek to in a live stream.
+            if navigation.settings.haptics { haptics.bump() }
         case .skip(let delta):
             if delta > 0 { countIfHeard() }
             try? playback.skip(delta: delta, tracks: playingList, url: { self.fileURL($0) })
@@ -1402,10 +1563,13 @@ final class AppModel {
         // no longer the track the engine has loaded.
         if let track = currentTrack ?? playback.track, let url = fileURL(track) {
             if playback.track?.id != track.id { countIfHeard() }
-            // A stream that failed is opened again, so Play works once the server is back.
-            if engine.failed, playback.track?.id == track.id {
+            // A stream that failed is opened again, so Play works once the server is back. A
+            // station is always opened again: what was heard before the pause is in the past.
+            if engine.failed || track.id.isRadio, playback.track?.id == track.id {
+                let reached = elapsed
                 streamFailure = nil
                 try? engine.load(url)
+                if !track.id.isRadio, reached > 1 { engine.seek(to: reached) }
             }
             try? playback.play(track, url: url, collection: track.collection)
             navigation.selectedTrackID = track.id
@@ -1423,12 +1587,26 @@ final class AppModel {
     }
 
     private func seekAbsolute(_ time: TimeInterval) {
+        guard playback.track?.id.isRadio != true else { return }
         playback.seek(to: time)
         persistPlayback()
         publishNowPlaying()
     }
 
     private func trackEnded() {
+        if let track = playback.track, track.id.isRadio {
+            // A station does not end. Its connection did, so it is made again, unless that just happened.
+            guard let url = fileURL(track), Date.now.timeIntervalSince(lastReconnect) > 10 else {
+                playback.pause()
+                refreshPlayback()
+                notice = "\(track.title) stopped."
+                return
+            }
+            lastReconnect = .now
+            try? engine.load(url)
+            try? playback.play(track, url: url, collection: track.collection)
+            return
+        }
         countPlay(of: playback.track)
         try? playback.advanceAfterEnd(tracks: playingList, url: { self.fileURL($0) })
         navigation.selectedTrackID = playback.track?.id ?? navigation.selectedTrackID
@@ -1449,16 +1627,23 @@ final class AppModel {
     private func publishNowPlaying() {
         guard let track = playback.track ?? currentTrack else { return }
         let list = playingList
+        // The lock screen leads with the song a station says it is playing.
+        var shown = track
+        if track.id.isRadio, !radioTitle.isEmpty {
+            shown.title = radioTitle
+            shown.artist = track.title
+        }
         system.update(
             nowPlayingInfo(
-                track: track,
+                track: shown,
                 position: playback.engine.position,
                 duration: playback.engine.duration,
                 playing: playback.engine.isPlaying
             ),
             cover: systemCover(for: track),
             index: list.firstIndex { $0.id == track.id },
-            count: list.count
+            count: list.count,
+            live: track.id.isRadio
         )
     }
 
