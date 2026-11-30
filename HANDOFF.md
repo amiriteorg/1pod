@@ -57,7 +57,7 @@ On 2026-11-30 the owner asked for a music server they can host for the family. 1
 - From the Mac, with the package's own code: 21 of 21 checks against the server's real replies. That includes the file arriving byte for byte, range requests answered, covers, a playlist kept in its own order, and a play reported back.
 - In the Simulator, the same iPhone 17 Pro Max: a plain HTTP address is refused, a wrong password is reported as such, signing in with an address typed without https works, the sign-in survives a relaunch, and the main menu gains its Music server row. Artists, an artist's albums, Albums with covers, a playlist and an album all list. A FLAC album streams, moves on to the next song by itself, and the server counts the play. Keep on this iPhone brought an MP3 album in with names and the server's cover, and pressed again it fetched nothing. With the server unreachable, the list says so and retries, and a song says it could not play. Play works again once the server is back. Disconnect removes the row and leaves the player on the phone's own music.
 
-The owner also asked for Apple Music beside it. That is not built. It needs the MusicKit service turned on for the app id in the developer account, it changes what the app is (the rules here say there is no catalog), and its playback cannot be tried in the Simulator.
+The owner's first message also suggested Apple Music beside it. On 2026-11-30 the owner decided against it: 1Pod has no streaming catalog. Do not add MusicKit.
 
 ## On the owner's phone
 
