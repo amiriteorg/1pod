@@ -268,19 +268,42 @@ final class Lookup {
             guard let reply = await ask(search) else { return .closed }
             for id in rankCoverMatches(reply, artist: wanted.artist, album: wanted.album).prefix(4) {
                 guard !halted else { return .tryLater }
-                guard let address = coverImageURL(releaseGroup: id) else { continue }
-                guard let (bytes, response) = try? await URLSession.shared.data(for: Self.request(address)),
-                      let status = (response as? HTTPURLResponse)?.statusCode
-                else {
-                    unanswered = true
-                    continue
+                switch await front(of: id) {
+                case .cover(let bytes, let image): return .cover(bytes, image)
+                case .nothing: continue
+                case .tryLater, .closed: unanswered = true
                 }
-                if status == 200, let image = Self.picture(bytes) { return .cover(bytes, image) }
-                // 404 is the archive saying this release has no front cover. Anything else is trouble at its end.
-                if status != 404, status != 200 { unanswered = true }
             }
         }
         return unanswered ? .tryLater : .nothing
+    }
+
+    /// The front cover of a release group, in the first size the archive has. The archive drops
+    /// connections when it is busy, so each is tried again before the next.
+    private func front(of id: String) async -> Found {
+        let addresses = coverImageURLs(releaseGroup: id)
+        var missing: Set<String> = []
+        for address in addresses {
+            for attempt in 1...3 {
+                guard !halted else { return .tryLater }
+                if let (bytes, response) = try? await URLSession.shared.data(for: Self.request(address)),
+                   let status = (response as? HTTPURLResponse)?.statusCode {
+                    if status == 200, let image = Self.picture(bytes) {
+                        // Kept at the size the screen shows it. The archive's own can be many megabytes.
+                        let kept = EmbeddedArtwork(mime: "", bytes: bytes).map { shrunkCover($0).bytes } ?? bytes
+                        return .cover(kept, image)
+                    }
+                    if status == 404 {
+                        missing.insert(address.lastPathComponent)
+                        break
+                    }
+                }
+                try? await Task.sleep(for: .seconds(Double(attempt) * 0.8))
+            }
+            // Neither at the usual size nor in full: there is no front cover.
+            if missing.isSuperset(of: ["front-500", "front"]) { return .nothing }
+        }
+        return .tryLater
     }
 
     /// One request to the database, in its turn. It answers 503 when it is busy, which is often,

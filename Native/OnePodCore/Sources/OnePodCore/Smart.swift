@@ -493,6 +493,14 @@ public func coverImageURL(releaseGroup id: String) -> URL? {
     return URL(string: "https://coverartarchive.org/release-group/\(id)/front-500")
 }
 
+/// The addresses to try for a release group's front cover, the best size first. The archive makes
+/// its smaller sizes later, so a cover can be there in full and not yet at the size asked for.
+public func coverImageURLs(releaseGroup id: String) -> [URL] {
+    guard let first = coverImageURL(releaseGroup: id) else { return [] }
+    let base = first.deletingLastPathComponent()
+    return [first] + ["front", "front-1200", "front-250"].map { base.appendingPathComponent($0) }
+}
+
 /// A stable file name for a fetched cover.
 public func coverCacheKey(artist: String, album: String) -> String {
     let text = SongIndex.words(artist).joined(separator: " ") + "\u{1F}" + SongIndex.words(album).joined(separator: " ")

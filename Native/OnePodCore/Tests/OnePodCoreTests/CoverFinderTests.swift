@@ -443,6 +443,17 @@ final class CoverFinderTests: XCTestCase {
         XCTAssertEqual(rank("A", "", [("a", "", "A", 100, "Album")]), [])
     }
 
+    func testACoverIsAskedForInEverySizeTheArchiveHas() {
+        XCTAssertEqual(coverImageURLs(releaseGroup: "1b022e01-4da6-387b-8658-8678046e4cef").map(\.absoluteString), [
+            "https://coverartarchive.org/release-group/1b022e01-4da6-387b-8658-8678046e4cef/front-500",
+            "https://coverartarchive.org/release-group/1b022e01-4da6-387b-8658-8678046e4cef/front",
+            "https://coverartarchive.org/release-group/1b022e01-4da6-387b-8658-8678046e4cef/front-1200",
+            "https://coverartarchive.org/release-group/1b022e01-4da6-387b-8658-8678046e4cef/front-250",
+        ])
+        XCTAssertEqual(coverImageURLs(releaseGroup: "../etc"), [])
+        XCTAssertEqual(coverImageURLs(releaseGroup: ""), [])
+    }
+
     // MARK: How long a file plays
 
     func testLengthIsReadFromEveryKindOfHeader() throws {
