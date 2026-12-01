@@ -30,13 +30,17 @@ What is in it:
 • Podcasts: search, follow, download and listen offline, kept apart from your music
 • Nextcloud: browse your own server, play from it, or add whole folders to the phone
 • Your own music server (Navidrome or any Subsonic server): stream your artists, albums, playlists and radio stations, or keep music on the phone
-• Two bodies, clear plastic that shows the parts inside or anodized metal, in six colors each
+• Two bodies, clear plastic that shows the parts inside or anodized metal, in seven colors each
 • Night dim for dark rooms
 • Extras: a camera, a clock with a stopwatch, and a game
 
 No account. No ads. No analytics. Nothing about you is collected.
 
 1Pod is an independent project and is not connected with Apple.
+
+**What's new in 1.1**
+• Pink: a new body color, Rose in clear plastic and Pink in anodized metal, and a pink accent for the screen
+• Eight more app icons: the click wheel in the colors of the bodies. Choose one in Settings › App icon
 
 **Keywords**
 click wheel,music player,offline,flac,local music,mp3,podcast,retro,lossless,files
@@ -121,12 +125,10 @@ As of 2026-11-30, with the last build added on 2026-12-01:
 ## Still to do by hand
 
 1. Send a message to `hello@1pod.app` and to `privacy@1pod.app` and check that both arrive.
-2. When Apple approves 1.0, add the App Store link to the menu on 1pod.app.
-3. Choose the launch icon. Settings › App icon offers sixteen, all drawn by `Scripts/make-app-icon.swift`. The default, and the one in review, is the boot wordmark.
-4. After 1.0 is approved, raise `MARKETING_VERSION` in `iOS/project.yml` and the project file before the next upload. Apple refuses new builds of a version that is on sale.
-5. New builds: `ONEPOD_TEAM=<team id> Scripts/release.sh` runs the checks, archives and uploads. The build number is the date and time, `YYYYMMDD.HHMM`. Apple drops the leading zeros, so 20261130.0044 is listed as 20261130.44. A new build has to be added to the External group. The first build of a new version also has to be submitted for beta review.
-
-6. The description at Apple and the page at 1pod.app say six colors. Make it seven in both, and in the text above, when a version with the pink shell goes on sale.
+2. Choose the launch icon. Settings › App icon offers sixteen, all drawn by `Scripts/make-app-icon.swift`. The default, and the one on sale, is the boot wordmark.
+3. New builds: `ONEPOD_TEAM=<team id> Scripts/release.sh` runs the checks, archives and uploads. The build number is the date and time, `YYYYMMDD.HHMM`. Apple drops the leading zeros, so 20261130.0044 is listed as 20261130.44. A new build has to be added to the External group. The first build of a new version also has to be submitted for beta review.
+4. The page at 1pod.app says six colors. Make it seven when 1.1 is on sale.
+5. After 1.1 is approved, raise `MARKETING_VERSION` in `iOS/project.yml` and the project file before the next upload. Apple refuses new builds of a version that is on sale.
 
 ## What could stop a review
 
