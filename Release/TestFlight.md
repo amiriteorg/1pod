@@ -103,7 +103,7 @@ That answer is correct as long as the app has no server of ours, no analytics SD
 
 ## Where it stands
 
-As of 2026-12-01:
+As of 2026-11-30, with the last build added on 2026-12-01:
 
 - **App Review.** Version 1.0 is waiting for review with build 1.0 (20261130.2019), submitted 2026-11-30 at 20:54 CET. Before that it was submitted with 20261130.112 by the owner, then with 20261130.132. Both submissions were cancelled at the owner's request to change the build, which puts the app at the back of the queue again. With this one the description at Apple got the music server line, and the review notes were replaced by the ones above. It is set to go on sale automatically when Apple approves it.
 - **App Privacy** is published as Data Not Collected, and the owner has dealt with the Digital Services Act status. Both were done on the website by the owner.
