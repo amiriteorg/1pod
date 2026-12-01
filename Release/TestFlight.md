@@ -103,7 +103,7 @@ That answer is correct as long as the app has no server of ours, no analytics SD
 
 ## Where it stands
 
-As of 2026-11-30:
+As of 2026-12-01:
 
 - **App Review.** Version 1.0 is waiting for review with build 1.0 (20261130.2019), submitted 2026-11-30 at 20:54 CET. Before that it was submitted with 20261130.112 by the owner, then with 20261130.132. Both submissions were cancelled at the owner's request to change the build, which puts the app at the back of the queue again. With this one the description at Apple got the music server line, and the review notes were replaced by the ones above. It is set to go on sale automatically when Apple approves it.
 - **App Privacy** is published as Data Not Collected, and the owner has dealt with the Digital Services Act status. Both were done on the website by the owner.
@@ -114,6 +114,7 @@ As of 2026-11-30:
 - Build 1.0 (20261130.1330), uploaded 2026-11-30, adds covers from every kind of file, Wikidata as the second source, radio stations, the rebuilt page changes, and a lock screen that follows the music in the background. It went to the Internal group.
 - Build 1.0 (20261130.2014), uploaded 2026-11-30, fixes what did not move with its page: the long title on Now Playing, a touched row's highlight, the shadow when Position changes, the change of shell material, the player when the keyboard comes up, and the pause mark between two songs. It went to the Internal group.
 - Build 1.0 (20261130.2019), uploaded 2026-11-30, is the same app as 20261130.2014, built from `main` after everything was merged. It is in the Internal and the External group and is the build in App Review.
+- Build 1.0 (20261201.2021), uploaded 2026-12-01, adds the pink shell in plastic and metal, the pink LCD accent, and the wheel icon in eight more colors. It is for the Internal group only. The owner chose not to add it to External, and App Review stays on 20261130.2019.
 - The listing: subtitle, category Music, description, keywords, promotional text, the three URLs, the age rating answers, content rights, the copyright line, the price, availability, and five 6.9-inch screenshots. The screenshots are in `Release/screenshots/6.9-inch/`: the app's own screen on an iPhone 17 Pro Max simulator, with the bundled demo recordings and nothing drawn around them.
 - The beta review contact and the App Review contact are the account holder, with the review notes above.
 
