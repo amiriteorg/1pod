@@ -107,9 +107,10 @@ That answer is correct as long as the app has no server of ours, no analytics SD
 
 ## Where it stands
 
-As of 2026-11-30, with the last build added on 2026-12-01:
+As of 2026-12-01 for the App Store and the builds. Beta review and the External group were last read on 2026-11-30:
 
-- **App Review.** Version 1.0 is waiting for review with build 1.0 (20261130.2019), submitted 2026-11-30 at 20:54 CET. Before that it was submitted with 20261130.112 by the owner, then with 20261130.132. Both submissions were cancelled at the owner's request to change the build, which puts the app at the back of the queue again. With this one the description at Apple got the music server line, and the review notes were replaced by the ones above. It is set to go on sale automatically when Apple approves it.
+- **On sale.** Version 1.0 is on the App Store since 2026-12-01, free: https://apps.apple.com/app/id6840780346. It was submitted with build 1.0 (20261130.2019). The public listing names the version but not the build, and App Store Connect was not read after the approval.
+- **The update.** Build 1.1 (20261201.2128), uploaded 2026-12-01 from `main`, is 1.0 plus the pink shell, the pink accent and the eight wheel icons. It is for the Internal group and for the update. The owner wants it submitted to App Review and on sale by itself after approval. It is **not submitted**: no API key was given in that session, so the submission is the first thing under "Still to do by hand".
 - **App Privacy** is published as Data Not Collected, and the owner has dealt with the Digital Services Act status. Both were done on the website by the owner.
 - **Beta review.** Apple approved 20261130.112 and 20261130.2019. The External group has 20261130.2019, 20261130.132 and 20261130.112; 20261130.132 was never submitted and can be skipped. Build 0.1 (20261130.44) has expired.
 - The External group has a public link, limited to 100 testers: https://testflight.apple.com/join/N4tDauw6. It is open.
@@ -117,20 +118,23 @@ As of 2026-11-30, with the last build added on 2026-12-01:
 - Build 1.0 (20261130.1200), uploaded 2026-11-30, has the import, cover, Unplayed and long-name fixes and the music server. It went to the Internal group.
 - Build 1.0 (20261130.1330), uploaded 2026-11-30, adds covers from every kind of file, Wikidata as the second source, radio stations, the rebuilt page changes, and a lock screen that follows the music in the background. It went to the Internal group.
 - Build 1.0 (20261130.2014), uploaded 2026-11-30, fixes what did not move with its page: the long title on Now Playing, a touched row's highlight, the shadow when Position changes, the change of shell material, the player when the keyboard comes up, and the pause mark between two songs. It went to the Internal group.
-- Build 1.0 (20261130.2019), uploaded 2026-11-30, is the same app as 20261130.2014, built from `main` after everything was merged. It is in the Internal and the External group and is the build in App Review.
-- Build 1.0 (20261201.2021), uploaded 2026-12-01, adds the pink shell in plastic and metal, the pink LCD accent, and the wheel icon in eight more colors. It is for the Internal group only. The owner chose not to add it to External, and App Review stays on 20261130.2019.
+- Build 1.0 (20261130.2019), uploaded 2026-11-30, is the same app as 20261130.2014, built from `main` after everything was merged. It is in the Internal and the External group and is the build 1.0 was submitted with.
+- Build 1.0 (20261201.2021), uploaded 2026-12-01, adds the pink shell in plastic and metal, the pink LCD accent, and the wheel icon in eight more colors. It is for the Internal group only. The owner chose not to add it to External. It never went to App Review, because 1.0 went on sale first.
 - The listing: subtitle, category Music, description, keywords, promotional text, the three URLs, the age rating answers, content rights, the copyright line, the price, availability, and five 6.9-inch screenshots. The screenshots are in `Release/screenshots/6.9-inch/`: the app's own screen on an iPhone 17 Pro Max simulator, with the bundled demo recordings and nothing drawn around them.
 - The beta review contact and the App Review contact are the account holder, with the review notes above.
 
 ## Still to do by hand
 
-1. Send a message to `hello@1pod.app` and to `privacy@1pod.app` and check that both arrive.
-2. Choose the launch icon. Settings › App icon offers sixteen, all drawn by `Scripts/make-app-icon.swift`. The default, and the one on sale, is the boot wordmark.
-3. New builds: `ONEPOD_TEAM=<team id> Scripts/release.sh` runs the checks, archives and uploads. The build number is the date and time, `YYYYMMDD.HHMM`. Apple drops the leading zeros, so 20261130.0044 is listed as 20261130.44. A new build has to be added to the External group. The first build of a new version also has to be submitted for beta review.
-4. The page at 1pod.app says six colors. Make it seven when 1.1 is on sale.
-5. After 1.1 is approved, raise `MARKETING_VERSION` in `iOS/project.yml` and the project file before the next upload. Apple refuses new builds of a version that is on sale.
+1. Submit 1.1. In App Store Connect › 1Pod, press + next to iOS App and enter 1.1. Paste "What's new in 1.1" from above, and change "six colors" to "seven colors" in the description. Under Build, add 20261201.2128. Leave the release on automatic, save, then Add for Review and Submit. The screenshots, the review notes and the rest carry over from 1.0.
+2. Send a message to `hello@1pod.app` and to `privacy@1pod.app` and check that both arrive.
+3. Choose the launch icon. Settings › App icon offers sixteen, all drawn by `Scripts/make-app-icon.swift`. The default, and the one on sale, is the boot wordmark.
+4. New builds: `ONEPOD_TEAM=<team id> Scripts/release.sh` runs the checks, archives and uploads. The build number is the date and time, `YYYYMMDD.HHMM`. Apple drops the leading zeros, so 20261130.0044 is listed as 20261130.44. A new build has to be added to the External group. The first build of a new version also has to be submitted for beta review.
+5. The page at 1pod.app says six colors. Make it seven when 1.1 is on sale.
+6. After 1.1 is approved, raise `MARKETING_VERSION` in `iOS/project.yml` and the project file before the next upload. Apple refuses new builds of a version that is on sale.
 
 ## What could stop a review
+
+Apple approved 1.0 with both bodies on 2026-12-01. Each update is reviewed again, so the points below still hold.
 
 **It looks like an iPod.** App Review guideline 5.2 covers apps that imitate an Apple product or use Apple's trade dress, and Apple has removed click-wheel players from the store before. Internal TestFlight testers need no review, so that part is safe. External testers and the store both go through review. The metal body is a photograph of an actual iPod classic, which is the most exposed part. The clear body is the project's own artwork. If review objects, shipping with the clear body only is the smallest change.
 
