@@ -107,12 +107,12 @@ That answer is correct as long as the app has no server of ours, no analytics SD
 
 ## Where it stands
 
-As of 2026-12-01 for the App Store and the builds. Beta review and the External group were last read on 2026-11-30:
+As of 2026-12-01, 22:18 CET, read from App Store Connect:
 
-- **On sale.** Version 1.0 is on the App Store since 2026-12-01, free: https://apps.apple.com/app/id6840780346. It was submitted with build 1.0 (20261130.2019). The public listing names the version but not the build, and App Store Connect was not read after the approval.
-- **The update.** Build 1.1 (20261201.2128), uploaded 2026-12-01 from `main`, is 1.0 plus the pink shell, the pink accent and the eight wheel icons. It is for the Internal group and for the update. The owner wants it submitted to App Review and on sale by itself after approval. It is **not submitted**: no API key was given in that session, so the submission is the first thing under "Still to do by hand".
+- **On sale.** Version 1.0 with build 1.0 (20261130.2019) is on the App Store since 2026-12-01, free: https://apps.apple.com/app/id6840780346.
+- **App Review.** Version 1.1 is waiting for review with build 1.1 (20261201.2128), submitted 2026-12-01 at 22:17 CET. It is 1.0 plus the pink shell, the pink accent and the eight wheel icons. It is set to go on sale automatically when Apple approves it. The description with seven colors and "What's new in 1.1" are the ones above. The keywords, promotional text, screenshots and review notes are the same as 1.0's.
 - **App Privacy** is published as Data Not Collected, and the owner has dealt with the Digital Services Act status. Both were done on the website by the owner.
-- **Beta review.** Apple approved 20261130.112 and 20261130.2019. The External group has 20261130.2019, 20261130.132 and 20261130.112; 20261130.132 was never submitted and can be skipped. Build 0.1 (20261130.44) has expired.
+- **Beta review.** Apple approved 20261130.112 and 20261130.2019. The External group has 20261201.2128, 20261130.2019, 20261130.132 and 20261130.112; 20261130.132 was never submitted and can be skipped. 20261201.2128 is waiting for beta review, submitted 2026-12-01 at 21:53 CET. It was added and submitted on the website, not by the agent. Build 0.1 (20261130.44) has expired.
 - The External group has a public link, limited to 100 testers: https://testflight.apple.com/join/N4tDauw6. It is open.
 - The Internal group gets every build as soon as it is processed.
 - Build 1.0 (20261130.1200), uploaded 2026-11-30, has the import, cover, Unplayed and long-name fixes and the music server. It went to the Internal group.
@@ -125,12 +125,11 @@ As of 2026-12-01 for the App Store and the builds. Beta review and the External 
 
 ## Still to do by hand
 
-1. Submit 1.1. In App Store Connect › 1Pod, press + next to iOS App and enter 1.1. Paste "What's new in 1.1" from above, and change "six colors" to "seven colors" in the description. Under Build, add 20261201.2128. Leave the release on automatic, save, then Add for Review and Submit. The screenshots, the review notes and the rest carry over from 1.0.
-2. Send a message to `hello@1pod.app` and to `privacy@1pod.app` and check that both arrive.
-3. Choose the launch icon. Settings › App icon offers sixteen, all drawn by `Scripts/make-app-icon.swift`. The default, and the one on sale, is the boot wordmark.
-4. New builds: `ONEPOD_TEAM=<team id> Scripts/release.sh` runs the checks, archives and uploads. The build number is the date and time, `YYYYMMDD.HHMM`. Apple drops the leading zeros, so 20261130.0044 is listed as 20261130.44. A new build has to be added to the External group. The first build of a new version also has to be submitted for beta review.
-5. The page at 1pod.app says six colors. Make it seven when 1.1 is on sale.
-6. After 1.1 is approved, raise `MARKETING_VERSION` in `iOS/project.yml` and the project file before the next upload. Apple refuses new builds of a version that is on sale.
+1. Send a message to `hello@1pod.app` and to `privacy@1pod.app` and check that both arrive.
+2. Choose the launch icon. Settings › App icon offers sixteen, all drawn by `Scripts/make-app-icon.swift`. The default, and the one on sale, is the boot wordmark.
+3. New builds: `ONEPOD_TEAM=<team id> Scripts/release.sh` runs the checks, archives and uploads. The build number is the date and time, `YYYYMMDD.HHMM`. Apple drops the leading zeros, so 20261130.0044 is listed as 20261130.44. A new build has to be added to the External group. The first build of a new version also has to be submitted for beta review.
+4. The page at 1pod.app says six colors. Make it seven when 1.1 is on sale.
+5. After 1.1 is approved, raise `MARKETING_VERSION` in `iOS/project.yml` and the project file before the next upload. Apple refuses new builds of a version that is on sale.
 
 ## What could stop a review
 
