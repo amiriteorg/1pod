@@ -403,7 +403,16 @@ final class LibraryStoreTests: XCTestCase {
         let saved = PlayerSettings(shell: .glacier, wheel: .plum, lcd: .green, haptics: true, clicks: true)
         try store.saveSettings(saved)
         store.close()
-        XCTAssertEqual(try LibraryStore(root: root).loadSettings(), saved)
+        let again = try LibraryStore(root: root)
+        XCTAssertEqual(try again.loadSettings(), saved)
+
+        // The names the colors are saved under.
+        let pink = PlayerSettings(shell: .rose, lcd: .pink, material: .metal)
+        try again.saveSettings(pink)
+        again.close()
+        XCTAssertEqual(try LibraryStore(root: root).loadSettings(), pink)
+        XCTAssertEqual(ShellFinish.allCases.map(\.rawValue), ["violet", "smoke", "glacier", "cobalt", "ember", "rose", "bone"])
+        XCTAssertEqual(LCDAccent.allCases.map(\.rawValue), ["blue", "violet", "green", "pink"])
     }
 
     private static func mint() -> TrackID {

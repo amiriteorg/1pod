@@ -260,6 +260,8 @@ enum Theme {
     static let accentVioletLight = Color(red: 175.0 / 255, green: 153.0 / 255, blue: 206.0 / 255)
     static let accentGreen = Color(red: 56.0 / 255, green: 113.0 / 255, blue: 94.0 / 255)
     static let accentGreenLight = Color(red: 135.0 / 255, green: 179.0 / 255, blue: 155.0 / 255)
+    static let accentPink = Color(red: 196.0 / 255, green: 62.0 / 255, blue: 116.0 / 255)
+    static let accentPinkLight = Color(red: 232.0 / 255, green: 146.0 / 255, blue: 180.0 / 255)
     static let board = Color(red: 0.09, green: 0.08, blue: 0.10)
     static let copper = Color(red: 0.72, green: 0.45, blue: 0.28)
 
@@ -271,6 +273,8 @@ enum Theme {
         case .glacier: return Color(red: 0.62, green: 0.95, blue: 0.86)
         case .cobalt: return Color(red: 0.36, green: 0.58, blue: 1.0)
         case .ember: return Color(red: 1.0, green: 0.58, blue: 0.34)
+        // Over 1 lightens. A pink that only darkened the silver came out dusty.
+        case .rose: return Color(red: 1.24, green: 0.66, blue: 0.86)
         case .bone: return Color(red: 1.0, green: 1.0, blue: 1.0)
         }
     }
@@ -280,6 +284,7 @@ enum Theme {
         case .blue: return lcdSelection
         case .violet: return accentViolet
         case .green: return accentGreen
+        case .pink: return accentPink
         }
     }
 
@@ -288,6 +293,7 @@ enum Theme {
         case .blue: return lcdProgress
         case .violet: return accentVioletLight
         case .green: return accentGreenLight
+        case .pink: return accentPinkLight
         }
     }
 
