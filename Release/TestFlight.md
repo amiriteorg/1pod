@@ -59,7 +59,7 @@ A click-wheel player for the music files you already own. This build is the firs
 6. Podcasts. Search for a show, open it, download an episode, then play it in airplane mode. Episodes should not appear under Songs, and Now Playing should name the episode, the show and its author.
 7. Nextcloud. Main menu › Import music › Nextcloud. Sign in, open a folder, play a file, then use "Add this folder" on an album.
 8. Tip the phone while it plays. The wheel should stay fixed to the case, and only the light should move.
-9. Settings › Shell material and Shell.
+9. Settings › Shell material and Shell, with pink in both, and LCD accent › Pink.
 10. Extras › Camera. Take a photo, then find it under Photos.
 11. Moving between pages. Everything on a page should slide in together, long titles included. Open and close the keyboard in Search: the player should change size in one piece.
 12. Music server. If you run Navidrome or another Subsonic server: Main menu › Music server. Play an album and a radio station, and keep a song on the phone.
@@ -121,9 +121,11 @@ As of 2026-11-30:
 
 1. Send a message to `hello@1pod.app` and to `privacy@1pod.app` and check that both arrive.
 2. When Apple approves 1.0, add the App Store link to the menu on 1pod.app.
-3. Choose the launch icon. Settings › App icon offers eight, all drawn by `Scripts/make-app-icon.swift`. The default, and the one in review, is the boot wordmark.
+3. Choose the launch icon. Settings › App icon offers sixteen, all drawn by `Scripts/make-app-icon.swift`. The default, and the one in review, is the boot wordmark.
 4. After 1.0 is approved, raise `MARKETING_VERSION` in `iOS/project.yml` and the project file before the next upload. Apple refuses new builds of a version that is on sale.
 5. New builds: `ONEPOD_TEAM=<team id> Scripts/release.sh` runs the checks, archives and uploads. The build number is the date and time, `YYYYMMDD.HHMM`. Apple drops the leading zeros, so 20261130.0044 is listed as 20261130.44. A new build has to be added to the External group. The first build of a new version also has to be submitted for beta review.
+
+6. The description at Apple and the page at 1pod.app say six colors. Make it seven in both, and in the text above, when a version with the pink shell goes on sale.
 
 ## What could stop a review
 
