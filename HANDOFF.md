@@ -141,7 +141,8 @@ Nobody has run or reported on these.
 - Landscape was removed. The player is portrait only.
 - The wheel has 24 steps to a turn. The hardware it imitates had about four times that, with acceleration on long lists.
 - On Now Playing the wheel seeks. On the hardware it set the volume, and the center stepped to seek.
-- Settings › App icon offers eight icons. The default is the boot wordmark. The owner has not settled on the one for launch.
+- Settings › App icon offers sixteen icons. Nine of them are the wheel, in the colors of the shells and the wheel. The icon does not follow the shell by itself: iOS shows a notice every time an icon changes, so it would come up at every step through the colors. The default is the boot wordmark. The owner has not settled on the one for launch.
+- The clear finishes turn the hue of the whole photograph, so the copper cables change color with the plastic. In Rose they come out olive.
 - A search page's wheel handling lives in `AppModel`, not in the package, so it has no unit test. The touched-result fix was checked in the Simulator only.
 - `Release/TestFlight.md` lists what still has to be done by hand before an upload, and what could stop a review.
 

@@ -13,7 +13,8 @@
 //   steel   the polished back, engraved, with the hairline scratches every one picked up
 //   row     the highlighted row from the menu
 //   cord    the white earphone cord, drawn as a 1
-//   wheel   no wheel drawn at all: four marks where it would be
+//   wheel   no wheel drawn at all: four marks where it would be. wheel-pink and the other
+//           wheel- variants are the same icon in the colors of the shells and wheels
 //
 // Icons are 1024×1024 with no alpha channel, which is what App Store Connect takes.
 // The lettering is Source Sans 3 Bold, read from iOS/1Pod/Fonts.
@@ -32,6 +33,26 @@ let catalog = "iOS/1Pod/Assets.xcassets"
 let variants: [(key: String, set: String)] = [
     ("launch", "AppIcon"), ("night", "AppIcon-Night"), ("black", "AppIcon-Black"), ("white", "AppIcon-White"),
     ("steel", "AppIcon-Steel"), ("row", "AppIcon-Row"), ("cord", "AppIcon-Cord"), ("wheel", "AppIcon-Wheel"),
+    ("wheel-silver", "AppIcon-Wheel-Silver"), ("wheel-black", "AppIcon-Wheel-Black"), ("wheel-violet", "AppIcon-Wheel-Violet"),
+    ("wheel-green", "AppIcon-Wheel-Green"), ("wheel-blue", "AppIcon-Wheel-Blue"), ("wheel-orange", "AppIcon-Wheel-Orange"),
+    ("wheel-pink", "AppIcon-Wheel-Pink"), ("wheel-plum", "AppIcon-Wheel-Plum"),
+]
+
+/// The colors of a wheel icon: the face at the top and the bottom, and the print.
+typealias Wheel = (top: UInt32, bottom: UInt32, mark: UInt32)
+
+/// The wheel icon comes in the colors the housing and its wheel come in. Each sits between how
+/// a finish looks in plastic and in metal, so one icon goes with both.
+let wheels: [String: Wheel] = [
+    "wheel": (0xFCFCFD, 0xE9E9EC, 0x8E8E95),
+    "wheel-silver": (0xD3D5D9, 0xBABDC3, 0x5C5F66),
+    "wheel-black": (0x303034, 0x1D1D20, 0xE8E8EB),
+    "wheel-violet": (0xAE88E2, 0x956ED0, 0xFFFFFF),
+    "wheel-green": (0x68C6AB, 0x4CB095, 0xFFFFFF),
+    "wheel-blue": (0x638FF0, 0x4673DE, 0xFFFFFF),
+    "wheel-orange": (0xF0935A, 0xE07640, 0xFFFFFF),
+    "wheel-pink": (0xFF9DC1, 0xF47CA8, 0xFFFFFF),
+    "wheel-plum": (0x6C4B73, 0x523858, 0xEDE4EF),
 ]
 
 let side = 1024
@@ -91,6 +112,39 @@ func fill(_ path: CGPath, _ paint: CGColor) {
     ctx.addPath(path)
     ctx.setFillColor(paint)
     ctx.fillPath()
+}
+
+/// The wheel with no wheel drawn: four marks where it would be, on a face lit from above.
+func wheelFace(_ face: Wheel) {
+    vertical([(0, color(face.top)), (1, color(face.bottom))])
+    let mark = color(face.mark)
+    let reach: CGFloat = 318
+    fill(placed(outline("MENU", size: 118, tracking: 7), centerX: 512, centerY: 512 - reach), mark)
+    for forward in [false, true] {
+        let height: CGFloat = 78, triangle: CGFloat = 64, bar: CGFloat = 15
+        let total = triangle * 2 + bar
+        let glyph = CGMutablePath()
+        for index in 0..<2 {
+            let x = -total / 2 + CGFloat(index) * triangle
+            glyph.move(to: CGPoint(x: x, y: -height / 2))
+            glyph.addLine(to: CGPoint(x: x + triangle, y: 0))
+            glyph.addLine(to: CGPoint(x: x, y: height / 2))
+            glyph.closeSubpath()
+        }
+        glyph.addRect(CGRect(x: total / 2 - bar, y: -height / 2, width: bar, height: height))
+        var move = CGAffineTransform(translationX: forward ? 512 + reach : 512 - reach, y: 512).scaledBy(x: forward ? 1 : -1, y: 1)
+        fill(glyph.copy(using: &move)!, mark)
+    }
+    let play = CGMutablePath()
+    let height: CGFloat = 78
+    play.move(to: CGPoint(x: -72, y: -height / 2))
+    play.addLine(to: CGPoint(x: -4, y: 0))
+    play.addLine(to: CGPoint(x: -72, y: height / 2))
+    play.closeSubpath()
+    play.addRect(CGRect(x: 18, y: -height / 2, width: 20, height: height))
+    play.addRect(CGRect(x: 54, y: -height / 2, width: 20, height: height))
+    var move = CGAffineTransform(translationX: 512, y: 512 + reach)
+    fill(play.copy(using: &move)!, mark)
 }
 
 func draw(_ variant: String) {
@@ -223,36 +277,8 @@ func draw(_ variant: String) {
             ctx.setFillColor(color(0x2C2F33))
             ctx.fill(CGRect(x: 577, y: y, width: 26, height: 5))
         }
-    case "wheel":
-        vertical([(0, color(0xFCFCFD)), (1, color(0xE9E9EC))])
-        let mark = color(0x8E8E95)
-        let reach: CGFloat = 318
-        fill(placed(outline("MENU", size: 118, tracking: 7), centerX: 512, centerY: 512 - reach), mark)
-        for forward in [false, true] {
-            let height: CGFloat = 78, triangle: CGFloat = 64, bar: CGFloat = 15
-            let total = triangle * 2 + bar
-            let glyph = CGMutablePath()
-            for index in 0..<2 {
-                let x = -total / 2 + CGFloat(index) * triangle
-                glyph.move(to: CGPoint(x: x, y: -height / 2))
-                glyph.addLine(to: CGPoint(x: x + triangle, y: 0))
-                glyph.addLine(to: CGPoint(x: x, y: height / 2))
-                glyph.closeSubpath()
-            }
-            glyph.addRect(CGRect(x: total / 2 - bar, y: -height / 2, width: bar, height: height))
-            var move = CGAffineTransform(translationX: forward ? 512 + reach : 512 - reach, y: 512).scaledBy(x: forward ? 1 : -1, y: 1)
-            fill(glyph.copy(using: &move)!, mark)
-        }
-        let play = CGMutablePath()
-        let height: CGFloat = 78
-        play.move(to: CGPoint(x: -72, y: -height / 2))
-        play.addLine(to: CGPoint(x: -4, y: 0))
-        play.addLine(to: CGPoint(x: -72, y: height / 2))
-        play.closeSubpath()
-        play.addRect(CGRect(x: 18, y: -height / 2, width: 20, height: height))
-        play.addRect(CGRect(x: 54, y: -height / 2, width: 20, height: height))
-        var move = CGAffineTransform(translationX: 512, y: 512 + reach)
-        fill(play.copy(using: &move)!, mark)
+    case let key where wheels[key] != nil:
+        wheelFace(wheels[key]!)
     default:
         fatalError("unknown variant \(variant)")
     }

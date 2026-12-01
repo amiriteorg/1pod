@@ -122,6 +122,9 @@ private struct FinishGrade: ViewModifier {
             content.hueRotation(.degrees(-48)).saturation(1.05)
         case .ember:
             content.hueRotation(.degrees(96)).saturation(1.08)
+        case .rose:
+            // Lighter than the others, or it reads as magenta. The contrast keeps the wheel black.
+            content.hueRotation(.degrees(42)).saturation(1.08).brightness(0.04).contrast(1.1)
         case .bone:
             content.saturation(0.12).brightness(0.05).contrast(0.96)
         }

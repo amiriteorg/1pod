@@ -37,6 +37,7 @@ public enum ShellFinish: String, Codable, Sendable, CaseIterable {
     case glacier
     case cobalt
     case ember
+    case rose
     case bone
 
     public var title: String {
@@ -46,6 +47,7 @@ public enum ShellFinish: String, Codable, Sendable, CaseIterable {
         case .glacier: return "Glacier"
         case .cobalt: return "Cobalt"
         case .ember: return "Ember"
+        case .rose: return "Rose"
         case .bone: return "Bone"
         }
     }
@@ -66,7 +68,7 @@ public enum ShellMaterial: String, Codable, Sendable, CaseIterable {
 }
 
 extension ShellFinish {
-    /// The same six finishes read as dyes in plastic and as anodized colors in metal.
+    /// The same finishes read as dyes in plastic and as anodized colors in metal.
     public func title(in material: ShellMaterial) -> String {
         guard material == .metal else { return title }
         switch self {
@@ -75,6 +77,7 @@ extension ShellFinish {
         case .glacier: return "Green"
         case .cobalt: return "Blue"
         case .ember: return "Orange"
+        case .rose: return "Pink"
         case .bone: return "Silver"
         }
     }
@@ -138,12 +141,14 @@ public enum LCDAccent: String, Codable, Sendable, CaseIterable {
     case blue
     case violet
     case green
+    case pink
 
     public var title: String {
         switch self {
         case .blue: return "Blue"
         case .violet: return "Violet"
         case .green: return "Green"
+        case .pink: return "Pink"
         }
     }
 }

@@ -471,8 +471,8 @@ final class NavigationPlaybackTests: XCTestCase {
         XCTAssertEqual(metal.state.settings.material, .metal)
         let metalRows = menuRows(page: metal.state.page, tracks: [first, second], collection: .owned, settings: metal.state.settings)
         XCTAssertEqual(Array(metalRows.map(\.hint).prefix(2)), ["Violet", "Metal"])
-        XCTAssertEqual(ShellFinish.allCases.map { $0.title(in: .metal) }, ["Violet", "Black", "Green", "Blue", "Orange", "Silver"])
-        XCTAssertEqual(ShellFinish.allCases.map { $0.title(in: .clear) }, ["Atomic violet", "Clear smoke", "Glacier", "Cobalt", "Ember", "Bone"])
+        XCTAssertEqual(ShellFinish.allCases.map { $0.title(in: .metal) }, ["Violet", "Black", "Green", "Blue", "Orange", "Pink", "Silver"])
+        XCTAssertEqual(ShellFinish.allCases.map { $0.title(in: .clear) }, ["Atomic violet", "Clear smoke", "Glacier", "Cobalt", "Ember", "Rose", "Bone"])
         XCTAssertEqual(reduce(metal.state, .select, tracks: [first, second]).state.settings.material, .clear)
 
         var shellRow = carbon.state
@@ -482,7 +482,17 @@ final class NavigationPlaybackTests: XCTestCase {
             shellRow = reduce(shellRow, .select, tracks: [first, second]).state
             finishes.append(shellRow.settings.shell)
         }
-        XCTAssertEqual(finishes, [.smoke, .glacier, .cobalt, .ember, .bone, .violet])
+        XCTAssertEqual(finishes, [.smoke, .glacier, .cobalt, .ember, .rose, .bone, .violet])
+
+        var accentRow = carbon.state
+        accentRow.page = .settings(index: 2)
+        var accents: [LCDAccent] = []
+        for _ in LCDAccent.allCases {
+            accentRow = reduce(accentRow, .select, tracks: [first, second]).state
+            accents.append(accentRow.settings.lcd)
+        }
+        XCTAssertEqual(accents, [.violet, .green, .pink, .blue])
+        XCTAssertEqual(LCDAccent.allCases.map(\.title), ["Blue", "Violet", "Green", "Pink"])
 
         var lookupRow = carbon.state
         lookupRow.page = .settings(index: 9)

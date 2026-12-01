@@ -37,7 +37,11 @@ final class AppModel {
     /// The icons offered in Settings. The first is the default.
     static let icons: [(key: String, set: String?, title: String)] = [
         ("launch", nil, "LCD"), ("night", "AppIcon-Night", "Night"), ("black", "AppIcon-Black", "Black"), ("white", "AppIcon-White", "White"),
-        ("steel", "AppIcon-Steel", "Steel"), ("row", "AppIcon-Row", "Menu row"), ("cord", "AppIcon-Cord", "Cord"), ("wheel", "AppIcon-Wheel", "Wheel"),
+        ("steel", "AppIcon-Steel", "Steel"), ("row", "AppIcon-Row", "Menu row"), ("cord", "AppIcon-Cord", "Cord"), ("wheel", "AppIcon-Wheel", "White wheel"),
+        ("wheel-silver", "AppIcon-Wheel-Silver", "Silver wheel"), ("wheel-black", "AppIcon-Wheel-Black", "Black wheel"),
+        ("wheel-violet", "AppIcon-Wheel-Violet", "Violet wheel"), ("wheel-green", "AppIcon-Wheel-Green", "Green wheel"),
+        ("wheel-blue", "AppIcon-Wheel-Blue", "Blue wheel"), ("wheel-orange", "AppIcon-Wheel-Orange", "Orange wheel"),
+        ("wheel-pink", "AppIcon-Wheel-Pink", "Pink wheel"), ("wheel-plum", "AppIcon-Wheel-Plum", "Plum wheel"),
     ]
 
     private func useIcon(_ set: String?) {
