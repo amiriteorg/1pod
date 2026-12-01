@@ -453,7 +453,7 @@ def main() -> int:
     project = (ROOT / "iOS/1Pod.xcodeproj/project.pbxproj").read_text()
     spec = (ROOT / "iOS/project.yml").read_text()
     model = (ROOT / "iOS/1Pod/AppModel.swift").read_text()
-    offered = re.findall(r'\("(\w+)", (nil|"[\w-]+"), "[^"]+"\)', model)
+    offered = re.findall(r'\("([\w-]+)", (nil|"[\w-]+"), "[^"]+"\)', model)
     if len(offered) < 2:
         fail("AppModel offers no alternate app icons")
     catalog = ROOT / "iOS/1Pod/Assets.xcassets"
@@ -466,6 +466,10 @@ def main() -> int:
             fail(f"app icon {name} has an alpha channel, which App Store Connect rejects")
         if not (catalog / f"IconPreview-{key}.imageset" / f"{key}.png").exists():
             fail(f"the Settings preview for icon {key} is missing")
+    # A set that is not offered would mean this did not read the whole list.
+    names = {"AppIcon" if icon_set == "nil" else icon_set.strip('"') for _, icon_set in offered}
+    for unread in sorted({path.stem for path in catalog.glob("*.appiconset")} - names):
+        fail(f"app icon {unread} is in the asset catalog and not offered in Settings")
     for label, text in (("project.pbxproj", project), ("project.yml", spec)):
         if "ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS" not in text:
             fail(f"{label} does not include the alternate icon sets in the build")
