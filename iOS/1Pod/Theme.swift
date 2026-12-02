@@ -315,8 +315,7 @@ extension Font {
 }
 
 func clock(_ seconds: TimeInterval) -> String {
-    let whole = Int(max(0, seconds.isFinite ? seconds.rounded(.down) : 0))
-    return "\(whole / 60):" + String(format: "%02d", whole % 60)
+    formatBookClock(seconds)
 }
 
 func shownTitle(_ title: String) -> String {

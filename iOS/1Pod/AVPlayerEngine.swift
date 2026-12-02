@@ -1,4 +1,5 @@
 import AVFoundation
+import MediaPlayer
 import OnePodCore
 
 /// Hears the song titles a radio station sends along with its sound.
@@ -14,10 +15,24 @@ private final class TitleListener: NSObject, AVPlayerItemMetadataOutputPushDeleg
     }
 }
 
+/// Plays local files, `ipod-library://` owned iTunes tracks, and HTTPS server/radio streams via
+/// `AVPlayer`, and seamlessly hands off opted-in `apple-music://` cloud/DRM library tracks to
+/// `MPMusicPlayerController.applicationMusicPlayer` without ever playing both at once.
 final class AVPlayerEngine: PlaybackEngine {
+    private enum Backend {
+        case av
+        case appleMusic
+    }
+
+    private var backend: Backend = .av
     private var titles: TitleListener?
     /// Called on the main queue with a title from the stream, and with nil when a new item is loaded.
     var onStreamTitle: ((String?) -> Void)?
+    /// Resolves `apple-music://item/<hex>` to the target `MPMediaItem` (plus any consecutive cloud queue items).
+    var resolveMediaItems: ((UInt64) -> [MPMediaItem])?
+    /// Called on the main queue when `MPMusicPlayerController` advances to a later item in its queue on its own.
+    var onExternalItemChange: ((UInt64) -> Void)?
+
     private let player = AVPlayer()
     private var endObserver: NSObjectProtocol?
     private var breakObserver: NSObjectProtocol?
@@ -31,12 +46,27 @@ final class AVPlayerEngine: PlaybackEngine {
     var onChange: (() -> Void)?
     private(set) var loadedURL: URL?
 
+    /// Desired playback rate (1.0 for music, 1.0–2.0 for audiobooks).
+    private(set) var playbackRate: Float = 1.0
+
+    // MARK: Apple Music backend state
+    private var appleObserving = false
+    private var appleStateObserver: NSObjectProtocol?
+    private var appleItemObserver: NSObjectProtocol?
+    private var appleTimer: Timer?
+    private var applePrepared = false
+    private var appleWantsPlay = false
+    private var appleHadPlayed = false
+    private var appleCurrentPID: UInt64 = 0
+    private var appleDuration: TimeInterval = 0
+    private var appleGeneration = 0
+
     init() {
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(value: 1, timescale: 5),
             queue: .main
         ) { [weak self] _ in
-            guard let self else { return }
+            guard let self, self.backend == .av else { return }
             // A load pins the position at zero until the new item reports its own time.
             if self.pinnedByLoad {
                 self.pinnedByLoad = false
@@ -45,7 +75,10 @@ final class AVPlayerEngine: PlaybackEngine {
             self.onChange?()
         }
         rateObservation = player.observe(\.timeControlStatus) { [weak self] _, _ in
-            DispatchQueue.main.async { self?.onChange?() }
+            DispatchQueue.main.async {
+                guard let self, self.backend == .av else { return }
+                self.onChange?()
+            }
         }
     }
 
@@ -53,9 +86,33 @@ final class AVPlayerEngine: PlaybackEngine {
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         if let breakObserver { NotificationCenter.default.removeObserver(breakObserver) }
+        stopAppleObservers()
+    }
+
+    /// True while playback is driven by `MPMusicPlayerController` (which manages its own lock screen info).
+    var usesSystemMusicPlayer: Bool { backend == .appleMusic }
+
+    func setRate(_ rate: Float) {
+        let clamped = max(0.5, min(2.5, rate))
+        playbackRate = clamped
+        switch backend {
+        case .av:
+            if player.rate != 0 { player.rate = clamped }
+        case .appleMusic:
+            let mp = MPMusicPlayerController.applicationMusicPlayer
+            if mp.playbackState == .playing { mp.currentPlaybackRate = clamped }
+        }
     }
 
     func load(_ url: URL) throws {
+        if url.scheme?.lowercased() == "apple-music" {
+            loadAppleMusic(url)
+            return
+        }
+        if backend == .appleMusic {
+            stopAppleMusic()
+            backend = .av
+        }
         let item = AVPlayerItem(url: url)
         titles = nil
         if !url.isFileURL && url.scheme?.lowercased() != "ipod-library" {
@@ -80,7 +137,8 @@ final class AVPlayerEngine: PlaybackEngine {
             object: item,
             queue: .main
         ) { [weak self] _ in
-            self?.onEnded?()
+            guard let self, self.backend == .av else { return }
+            self.onEnded?()
         }
         // A stream whose connection is lost part way through says so here, and not by its status.
         if let breakObserver { NotificationCenter.default.removeObserver(breakObserver) }
@@ -89,14 +147,14 @@ final class AVPlayerEngine: PlaybackEngine {
             object: item,
             queue: .main
         ) { [weak self] _ in
-            guard let self, self.loadedURL == url else { return }
+            guard let self, self.backend == .av, self.loadedURL == url else { return }
             self.failed = true
             self.onChange?()
         }
         itemObservation = item.observe(\.status) { [weak self] observed, _ in
             let broke = observed.status == .failed
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, self.backend == .av else { return }
                 if broke, self.loadedURL == url { self.failed = true }
                 self.onChange?()
             }
@@ -104,14 +162,42 @@ final class AVPlayerEngine: PlaybackEngine {
     }
 
     func play() {
-        SystemAudio.activatePlayback()
-        player.play()
+        switch backend {
+        case .av:
+            SystemAudio.activatePlayback()
+            player.play()
+            if playbackRate != 1.0 { player.rate = playbackRate }
+        case .appleMusic:
+            appleWantsPlay = true
+            startAppleTimer()
+            if applePrepared {
+                let mp = MPMusicPlayerController.applicationMusicPlayer
+                mp.play()
+                if playbackRate != 1.0 { mp.currentPlaybackRate = playbackRate }
+            }
+            onChange?()
+        }
     }
 
-    func pause() { player.pause() }
+    func pause() {
+        switch backend {
+        case .av:
+            player.pause()
+        case .appleMusic:
+            appleWantsPlay = false
+            appleTimer?.invalidate()
+            appleTimer = nil
+            MPMusicPlayerController.applicationMusicPlayer.pause()
+            onChange?()
+        }
+    }
 
     /// Unloads the current item cleanly, e.g. after disconnecting its source with nothing left to play.
     func unload() {
+        if backend == .appleMusic {
+            stopAppleMusic()
+            backend = .av
+        }
         player.pause()
         player.replaceCurrentItem(with: nil)
         loadedURL = nil
@@ -132,43 +218,278 @@ final class AVPlayerEngine: PlaybackEngine {
     }
 
     /// True only while sound is moving: not while it loads.
-    var isAdvancing: Bool { player.timeControlStatus == .playing }
+    var isAdvancing: Bool {
+        switch backend {
+        case .av:
+            return player.timeControlStatus == .playing
+        case .appleMusic:
+            return MPMusicPlayerController.applicationMusicPlayer.playbackState == .playing
+        }
+    }
 
     /// True from the moment play is asked for, so the display does not show Paused while audio buffers.
     var isPlaying: Bool {
-        switch player.timeControlStatus {
-        case .playing: return true
-        case .waitingToPlayAtSpecifiedRate: return player.currentItem != nil && player.currentItem?.status != .failed
-        // A track that follows another is for a moment called paused, with its rate already set.
-        default: return player.rate != 0 && player.currentItem != nil && player.currentItem?.status != .failed
+        switch backend {
+        case .av:
+            switch player.timeControlStatus {
+            case .playing: return true
+            case .waitingToPlayAtSpecifiedRate: return player.currentItem != nil && player.currentItem?.status != .failed
+            // A track that follows another is for a moment called paused, with its rate already set.
+            default: return player.rate != 0 && player.currentItem != nil && player.currentItem?.status != .failed
+            }
+        case .appleMusic:
+            let state = MPMusicPlayerController.applicationMusicPlayer.playbackState
+            if state == .playing { return true }
+            return appleWantsPlay && !failed
         }
     }
 
     var position: TimeInterval {
         if let pinnedPosition { return pinnedPosition }
-        let seconds = player.currentTime().seconds
-        return seconds.isFinite ? seconds : 0
+        switch backend {
+        case .av:
+            let seconds = player.currentTime().seconds
+            return seconds.isFinite ? seconds : 0
+        case .appleMusic:
+            let seconds = MPMusicPlayerController.applicationMusicPlayer.currentPlaybackTime
+            return seconds.isFinite && seconds >= 0 ? seconds : 0
+        }
     }
 
     func seek(to time: TimeInterval) {
-        pinnedPosition = time
-        pinnedByLoad = false
-        player.seek(to: CMTime(seconds: max(0, time), preferredTimescale: 600)) { [weak self] finished in
-            guard finished else { return }
-            DispatchQueue.main.async {
-                self?.pinnedPosition = nil
-                self?.onChange?()
+        let clamped = max(0, time)
+        switch backend {
+        case .av:
+            pinnedPosition = clamped
+            pinnedByLoad = false
+            player.seek(to: CMTime(seconds: clamped, preferredTimescale: 600)) { [weak self] finished in
+                guard finished else { return }
+                DispatchQueue.main.async {
+                    self?.pinnedPosition = nil
+                    self?.onChange?()
+                }
             }
+        case .appleMusic:
+            pinnedPosition = clamped
+            pinnedByLoad = false
+            if applePrepared {
+                MPMusicPlayerController.applicationMusicPlayer.currentPlaybackTime = clamped
+                let gen = appleGeneration
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    guard let self, self.backend == .appleMusic, self.appleGeneration == gen else { return }
+                    self.pinnedPosition = nil
+                    self.onChange?()
+                }
+            }
+            onChange?()
         }
     }
 
     /// True when the loaded item could not be opened: a stream the server refused or could not
-    /// be reached for, or a file AVPlayer cannot read. AVPlayer drops a failed item, so this is
-    /// remembered when the item reports it rather than read back from the player.
+    /// be reached for, an unavailable cloud track, or a file AVPlayer cannot read.
     private(set) var failed = false
 
     var duration: TimeInterval {
-        let seconds = player.currentItem?.duration.seconds ?? 0
-        return seconds.isFinite ? seconds : 0
+        switch backend {
+        case .av:
+            let seconds = player.currentItem?.duration.seconds ?? 0
+            return seconds.isFinite ? seconds : 0
+        case .appleMusic:
+            if let itemDuration = MPMusicPlayerController.applicationMusicPlayer.nowPlayingItem?.playbackDuration,
+               itemDuration.isFinite, itemDuration > 0 {
+                return itemDuration
+            }
+            return appleDuration
+        }
+    }
+
+    // MARK: Apple Music playback helpers
+
+    private func loadAppleMusic(_ url: URL) {
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        titles = nil
+        onStreamTitle?(nil)
+
+        backend = .appleMusic
+        appleGeneration += 1
+        let gen = appleGeneration
+        loadedURL = url
+        failed = false
+        pinnedPosition = 0
+        pinnedByLoad = true
+        applePrepared = false
+        appleWantsPlay = false
+        appleHadPlayed = false
+
+        guard let pid = appleMusicPersistentID(from: url),
+              let items = resolveMediaItems?(pid),
+              let primary = items.first
+        else {
+            failed = true
+            onChange?()
+            return
+        }
+
+        appleCurrentPID = primary.persistentID
+        appleDuration = primary.playbackDuration.isFinite && primary.playbackDuration > 0 ? primary.playbackDuration : 0
+        ensureAppleObservers()
+
+        let mp = MPMusicPlayerController.applicationMusicPlayer
+        mp.repeatMode = .none
+        mp.shuffleMode = .off
+
+        let descriptor = MPMusicPlayerMediaItemQueueDescriptor(itemCollection: MPMediaItemCollection(items: items))
+        descriptor.startItem = primary
+        mp.setQueue(with: descriptor)
+
+        let fallbackStoreID = primary.playbackStoreID
+        mp.prepareToPlay { [weak self] error in
+            DispatchQueue.main.async {
+                guard let self, self.backend == .appleMusic, self.appleGeneration == gen else { return }
+                if error != nil, !fallbackStoreID.isEmpty {
+                    let storeDescriptor = MPMusicPlayerStoreQueueDescriptor(storeIDs: [fallbackStoreID])
+                    mp.setQueue(with: storeDescriptor)
+                    mp.prepareToPlay { [weak self] retryError in
+                        DispatchQueue.main.async {
+                            guard let self, self.backend == .appleMusic, self.appleGeneration == gen else { return }
+                            self.finishApplePrepare(error: retryError)
+                        }
+                    }
+                    return
+                }
+                self.finishApplePrepare(error: error)
+            }
+        }
+    }
+
+    private func finishApplePrepare(error: Error?) {
+        guard error == nil else {
+            failed = true
+            appleWantsPlay = false
+            appleTimer?.invalidate()
+            appleTimer = nil
+            onChange?()
+            return
+        }
+        applePrepared = true
+        let mp = MPMusicPlayerController.applicationMusicPlayer
+        if let target = pinnedPosition, target > 0 {
+            mp.currentPlaybackTime = target
+        }
+        if appleWantsPlay {
+            mp.play()
+            if playbackRate != 1.0 { mp.currentPlaybackRate = playbackRate }
+            startAppleTimer()
+        }
+        pinnedByLoad = false
+        pinnedPosition = nil
+        onChange?()
+    }
+
+    private func stopAppleMusic() {
+        appleGeneration += 1
+        applePrepared = false
+        appleWantsPlay = false
+        appleHadPlayed = false
+        appleCurrentPID = 0
+        appleDuration = 0
+        appleTimer?.invalidate()
+        appleTimer = nil
+        MPMusicPlayerController.applicationMusicPlayer.stop()
+    }
+
+    private func ensureAppleObservers() {
+        guard !appleObserving else { return }
+        appleObserving = true
+        let mp = MPMusicPlayerController.applicationMusicPlayer
+        mp.beginGeneratingPlaybackNotifications()
+        appleStateObserver = NotificationCenter.default.addObserver(
+            forName: .MPMusicPlayerControllerPlaybackStateDidChange,
+            object: mp,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleAppleStateChange()
+        }
+        appleItemObserver = NotificationCenter.default.addObserver(
+            forName: .MPMusicPlayerControllerNowPlayingItemDidChange,
+            object: mp,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleAppleItemChange()
+        }
+    }
+
+    private func stopAppleObservers() {
+        appleTimer?.invalidate()
+        appleTimer = nil
+        guard appleObserving else { return }
+        appleObserving = false
+        if let appleStateObserver {
+            NotificationCenter.default.removeObserver(appleStateObserver)
+            self.appleStateObserver = nil
+        }
+        if let appleItemObserver {
+            NotificationCenter.default.removeObserver(appleItemObserver)
+            self.appleItemObserver = nil
+        }
+        MPMusicPlayerController.applicationMusicPlayer.endGeneratingPlaybackNotifications()
+    }
+
+    private func startAppleTimer() {
+        guard appleTimer == nil else { return }
+        appleTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
+            guard let self, self.backend == .appleMusic else { return }
+            self.handleAppleStateChange()
+            self.onChange?()
+        }
+    }
+
+    private func handleAppleStateChange() {
+        guard backend == .appleMusic, applePrepared else { return }
+        let mp = MPMusicPlayerController.applicationMusicPlayer
+        switch mp.playbackState {
+        case .playing:
+            appleHadPlayed = true
+            appleWantsPlay = true
+            if playbackRate != 1.0, abs(mp.currentPlaybackRate - playbackRate) > 0.05 {
+                mp.currentPlaybackRate = playbackRate
+            }
+        case .stopped:
+            if appleHadPlayed && appleWantsPlay {
+                appleHadPlayed = false
+                appleWantsPlay = false
+                appleTimer?.invalidate()
+                appleTimer = nil
+                onEnded?()
+                return
+            }
+        case .paused:
+            if appleHadPlayed && appleWantsPlay && mp.nowPlayingItem == nil {
+                appleHadPlayed = false
+                appleWantsPlay = false
+                appleTimer?.invalidate()
+                appleTimer = nil
+                onEnded?()
+                return
+            }
+        default:
+            break
+        }
+        onChange?()
+    }
+
+    private func handleAppleItemChange() {
+        guard backend == .appleMusic, applePrepared else { return }
+        let mp = MPMusicPlayerController.applicationMusicPlayer
+        guard let item = mp.nowPlayingItem, item.persistentID != 0, item.persistentID != appleCurrentPID else {
+            return
+        }
+        appleCurrentPID = item.persistentID
+        appleDuration = item.playbackDuration.isFinite && item.playbackDuration > 0 ? item.playbackDuration : 0
+        appleHadPlayed = true
+        loadedURL = appleMusicURL(persistentID: item.persistentID)
+        onExternalItemChange?(item.persistentID)
+        onChange?()
     }
 }

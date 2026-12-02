@@ -601,7 +601,7 @@ struct AboutScreen: View {
             }
             Rectangle().fill(Theme.lcdRule).frame(height: 1)
             line("Your music stays on this iPhone. No account, no ads, no analytics. Nothing about you is collected.", m, ink: true)
-            line("Podcasts, Online lookup, Nextcloud and Music server reach the iTunes podcast directory, podcast hosts, MusicBrainz, Wikidata, the Cover Art Archive, radio stations and your own servers, and only when you use them.", m)
+            line("Podcasts, Online lookup, Cloud & Apple Music, Nextcloud and Music server reach those services, radio stations and your own servers, and only when you turn them on.", m)
             line("Metal housing photograph by Michał Sulik, CC BY 3.0, cropped and regraded. Type: Source Sans 3, SIL OFL 1.1.", m)
             line("An independent project. Not made by or connected with Apple.", m)
             Spacer(minLength: 0)

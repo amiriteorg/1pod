@@ -74,13 +74,17 @@ extension Page {
     var screen: String {
         switch self {
         case .home: return "home"
+        case .music: return "music"
         case .shelf: return "shelf"
         case .album(let key, _): return "album/\(key.artist)/\(key.title)"
         case .songs: return "songs"
         case .artists: return "artists"
         case .artist(let name, _): return "artist/\(name)"
+        case .artistSongs(let name, _): return "artist-songs/\(name)"
         case .folders: return "folders"
         case .folder(let name, _): return "folder/\(name)"
+        case .audiobooks: return "audiobooks"
+        case .audiobook(let key, _): return "audiobook/\(key.author)/\(key.title)"
         case .settings: return "settings"
         case .importMusic: return "import"
         case .extras: return "extras"
@@ -263,7 +267,11 @@ struct LCDScreens: View {
         let live = page.screen == model.navigation.page.screen
         return Group {
             if rows.isEmpty {
-                emptyCollection(m, line: "Your collection is empty.")
+                if case .playlists = page {
+                    emptyCollection(m, line: "No playlists yet.")
+                } else {
+                    emptyCollection(m, line: "Your collection is empty.")
+                }
             } else {
                 HStack(spacing: 0) {
                     VStack(spacing: 0) {
@@ -275,9 +283,11 @@ struct LCDScreens: View {
                                 LCDRowView(row: row, selected: index == page.index, accent: model.navigation.settings.lcd, metrics: m)
                             }
                             .buttonStyle(LCDButton())
+                            .frame(height: m.row)
                         }
                         Spacer(minLength: 0)
                     }
+                    .accessibilityElement(children: .contain)
                     if rows.count > m.rows {
                         ScrollGauge(top: top, visible: m.rows, count: rows.count, accent: model.navigation.settings.lcd)
                             .frame(width: 9 * m.unit)
@@ -290,7 +300,7 @@ struct LCDScreens: View {
     }
 
     private func emptyCollection(_ m: LCDMetrics, line: String) -> some View {
-        VStack(alignment: .leading, spacing: 6 * m.unit) {
+        VStack(alignment: .leading, spacing: 4 * m.unit) {
             Text(line)
                 .font(.lcd(15 * m.unit, strong: false))
             Button("Add audio files") { model.send(.openImport) }
@@ -299,6 +309,14 @@ struct LCDScreens: View {
                 .underline()
                 .foregroundStyle(Theme.selection(model.navigation.settings.lcd))
                 .frame(minHeight: CGFloat(Measured.minHit), alignment: .leading)
+            if !model.navigation.settings.mediaLibrary {
+                Button("Connect iTunes library") { model.send(.openMediaLibrary) }
+                    .buttonStyle(LCDButton())
+                    .font(.lcd(14 * m.unit, strong: false))
+                    .underline()
+                    .foregroundStyle(Theme.selection(model.navigation.settings.lcd))
+                    .frame(minHeight: CGFloat(Measured.minHit), alignment: .leading)
+            }
         }
         .padding(12 * m.unit)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -321,7 +339,7 @@ struct LCDScreens: View {
                                 .frame(width: 62 * m.unit, height: 11 * m.unit)
                             Spacer()
                         }
-                        Text(track.id.isRadio ? "LIVE" : track.format.label)
+                        Text(formatBadge(for: track))
                     }
                     .font(.lcd(11.5 * m.unit))
                     .foregroundStyle(Theme.lcdSecondary)
@@ -335,7 +353,7 @@ struct LCDScreens: View {
                         VStack(alignment: .leading, spacing: 5 * m.unit) {
                             SlidingText(text: shownTitle(track.title), font: .lcd(18 * m.unit), active: true, unit: m.unit)
                             SlidingText(text: track.id.isRadio && !model.radioTitle.isEmpty ? model.radioTitle : shownArtist(track.artist), font: .lcd(14.5 * m.unit, strong: false), active: true, unit: m.unit)
-                            SlidingText(text: shownTitle(track.album), font: .lcd(13 * m.unit, strong: false), active: true, unit: m.unit)
+                            SlidingText(text: shownTitle(model.activeChapterTitle(for: track) ?? track.album), font: .lcd(13 * m.unit, strong: false), active: true, unit: m.unit)
                                 .foregroundStyle(Theme.lcdSecondary)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -379,6 +397,14 @@ struct LCDScreens: View {
                 emptyCollection(m, line: "Your collection is empty.")
             }
         }
+    }
+
+    private func formatBadge(for track: Track) -> String {
+        if track.id.isRadio { return "LIVE" }
+        if track.isAudiobook, model.navigation.settings.audiobookSpeed != .x1_0 {
+            return "\(track.format.label) · \(model.navigation.settings.audiobookSpeed.title)"
+        }
+        return track.format.label
     }
 
     private func position(of track: Track) -> Int {

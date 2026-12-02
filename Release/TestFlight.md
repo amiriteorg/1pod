@@ -18,14 +18,15 @@ Your files, a click wheel, and nothing else. No account, no catalog, no tracking
 
 The whole screen is the player. Turn the wheel with your thumb and feel every step. Press the center to choose. MENU takes you back. It works the way you remember, with the radios off.
 
-Bring your own music from Files, one track or a whole folder, or connect your iPhone's iTunes library to play owned, downloaded, DRM-free songs without copying them. MP3, FLAC, AAC, ALAC, WAV and AIFF play as they are. Your library stays on your iPhone.
+Bring your own music and audiobooks from Files, one track or a whole folder, or connect your iPhone's iTunes library to play owned, downloaded, DRM-free songs without copying them—and optionally turn on Cloud & Apple Music to play undownloaded iCloud or Apple Music library tracks with the click wheel. MP3, FLAC, AAC, ALAC, M4B, WAV and AIFF play as they are. Your library stays on your iPhone.
 
 What is in it:
 
 • A click wheel with a detent you can feel, and an optional click you can hear
-• Now Playing with a play head you scrub with the wheel, and star ratings
-• Albums on a shelf, artists, songs and folders
-• Your iPhone's iTunes library: play owned, downloaded, DRM-free music and synced playlists directly from the device, offline
+• Now Playing with a play head you scrub with the wheel, chapter titles for audiobooks, and star ratings
+• Classic menu hierarchy: Music (Album Shelf, Playlists, Artists, Songs, Folders, Search), Audiobooks, Podcasts, Import, Extras, Settings
+• Audiobooks: import .m4b files or multi-file audiobook folders (or play audiobooks from your iTunes library), with per-book resume bookmarks, embedded chapter navigation, 30-second skip when unchaptered, and 1.0×–2.0× playback speed
+• Your iPhone's iTunes library: play owned, downloaded, DRM-free music, audiobooks and synced playlists offline, plus an opt-in Cloud & Apple Music switch to play undownloaded iCloud and Apple Music library tracks directly inside 1Pod
 • Search across your songs that forgives a wrong letter
 • Playlists that build themselves: Today's Mix, Recently Added, Most Played, Top Rated and more
 • Podcasts: search, follow, download and listen offline, kept apart from your music
@@ -38,6 +39,12 @@ What is in it:
 No account. No ads. No analytics. Nothing about you is collected.
 
 1Pod is an independent project and is not connected with Apple.
+
+**What's new in 1.2.1**
+• Audiobooks: native .m4b and multi-file audiobook support under Main menu › Audiobooks, with automatic per-book resume bookmarks, embedded chapter parsing & chapter skipping (or ±30s skip when unchaptered), 1.0×–2.0× playback speed, H:MM:SS clocks, and audiobooks kept separate from Music
+• Opt-in Cloud & Apple Music: under Import › iTunes library, switch on Cloud & Apple Music (off by default) to stream undownloaded iCloud purchases and Apple Music library tracks directly inside 1Pod, plus an Open Music app shortcut when you want offline downloads
+• Cleaner classic menu hierarchy: Home now fits on a single LCD screen (Now Playing, Music, Audiobooks, Podcasts, Import, Extras, Settings), with Music holding Album Shelf, Playlists, Artists, Songs, Folders and Search, and multi-album Artists now grouping by album before listing songs
+• Playback polish: pressing Play at the end of a track restarts from 0:00, and single-row menus respond cleanly to taps
 
 **What's new in 1.2**
 • iTunes library: connect your iPhone's music library under Import music › iTunes library to play owned, downloaded, DRM-free songs and synced playlists directly from the device, offline, without copying files
@@ -72,7 +79,9 @@ A click-wheel player for the music files you already own. This build is the firs
 11. Moving between pages. Everything on a page should slide in together, long titles included. Open and close the keyboard in Search: the player should change size in one piece.
 12. Music server. If you run Navidrome or another Subsonic server: Main menu › Music server. Play an album and a radio station, and keep a song on the phone.
 13. Covers. Switch on Settings › Online lookup and check that albums without a cover get the right one.
-14. iTunes library. Main menu › Import music › iTunes library. Allow Media & Apple Music access and confirm owned, downloaded songs synced from a computer or bought on the iTunes Store appear in Album Shelf, Artists, Songs, Search and Playlists, play offline, and show artwork on the LCD and lock screen. Apple Music streaming tracks and cloud-only items should be skipped and counted clearly. Disconnect should remove them cleanly.
+14. iTunes library & opt-in Cloud / Apple Music. Main menu › Import › iTunes library. Allow Media & Apple Music access and confirm owned, downloaded songs, audiobooks, and synced playlists play offline. Then toggle Cloud & Apple Music On and confirm undownloaded iCloud purchases and Apple Music library songs appear and play directly inside 1Pod, and Open Music app launches Apple Music when undownloaded items exist. Toggle Cloud & Apple Music Off or Disconnect and confirm clean removal.
+15. Audiobooks. Main menu › Audiobooks (or Import › Add audiobook / Add audiobook folder). Import an .m4b file with chapters and/or a multi-file MP3/M4A audiobook folder. Confirm audiobooks stay out of Music, chapter titles appear on Now Playing, next/previous skips chapters (or ±30s when unchaptered), Playback speed cycles 1.0×–2.0×, and leaving/relaunching offers Resume right where you stopped.
+16. Menu hierarchy. Check the compact 1-screen Home menu (Now Playing, Music, Audiobooks, Podcasts, Import, Extras, Settings), Music submenu (Album Shelf, Playlists, Artists, Songs, Folders, Search), and multi-album Artist drill-down (albums + All songs).
 
 **Feedback email** hello@1pod.app. It is set in App Store Connect, and testers see it. The owner turned on Email Routing for 1pod.app on 2026-11-30, and the domain has Cloudflare's mail records. Nobody has sent a test message to `hello@` or `privacy@` yet.
 
@@ -86,7 +95,7 @@ The app uses the network only for user-initiated features: the podcast directory
 
 Nextcloud and music server sign-ins are optional and are not accounts with us. Nextcloud uses its standard login flow in the browser, on the user's own server. A music server is one the user runs, such as Navidrome, and is reached through the Subsonic API. Both are HTTPS only, and what is kept to sign in again is in the keychain. To review the app without a server, skip both: nothing else depends on them.
 
-The camera is used only by the Camera screen under Extras. Photos are stored inside the app. Media & Apple Music permission is optional and only requested if the user opens Import music › iTunes library; it reads owned, downloaded, DRM-free audio already on the iPhone via MediaPlayer (`MPMediaLibrary`) without copying files or using MusicKit or any streaming catalog. Background audio keeps music playing when the app is not in front.
+The camera is used only by the Camera screen under Extras. Photos are stored inside the app. Media & Apple Music permission is optional and only requested if the user opens Import › iTunes library; by default it reads only owned, downloaded, DRM-free songs and audiobooks already on the iPhone via MediaPlayer (`MPMediaLibrary`) offline. If the user explicitly turns on the opt-in Cloud & Apple Music switch inside Import › iTunes library, iOS's built-in `MPMusicPlayerController.applicationMusicPlayer` plays undownloaded iCloud purchases and Apple Music items already in the user's own library (no separate streaming catalog or account with us). Background audio keeps music and audiobooks playing when the app is not in front.
 
 1Pod is an independent project and is not connected with Apple. Privacy policy: https://1pod.app/privacy. Support: https://1pod.app/support.
 

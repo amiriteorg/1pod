@@ -51,16 +51,16 @@ struct RootView: View {
         .sheet(isPresented: $model.showCloudSetup) { CloudSetupSheet(model: model) }
         .sheet(isPresented: $model.showServerSetup) { ServerSetupSheet(model: model) }
         .fileImporter(isPresented: $model.showFileImporter, allowedContentTypes: audioTypes, allowsMultipleSelection: true) { result in
-            model.importPicked(result)
+            model.importPicked(result, asAudiobook: model.importAsAudiobook)
         }
         .fileImporter(isPresented: $model.showFolderImporter, allowedContentTypes: [.folder], allowsMultipleSelection: false) { result in
-            model.importPicked(result)
+            model.importPicked(result, asAudiobook: model.importAsAudiobook)
         }
     }
 
     private var audioTypes: [UTType] {
         var types: [UTType] = [.mp3, .mpeg4Audio, .wav, .aiff, .audio]
-        for ext in ["flac", "ogg", "opus", "aac"] {
+        for ext in ["m4b", "flac", "ogg", "opus", "aac"] {
             if let type = UTType(filenameExtension: ext) { types.append(type) }
         }
         return types
