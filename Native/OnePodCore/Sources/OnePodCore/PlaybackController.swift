@@ -23,11 +23,13 @@ public final class PlaybackController {
 
     public func play(_ track: Track, url: URL, collection: CollectionKind) throws {
         guard track.available else { return }
-        // Files on the phone play. So does a song from the listener's own music server, or a radio
-        // station from its list, streamed over HTTPS. Nothing else does: a track from the library
-        // never plays from the network.
+        // Files on the phone play. So does an owned song in the iPhone's iTunes / Music library
+        // (ipod-library://), a song from the listener's own music server, or a radio station from
+        // its list streamed over HTTPS. Nothing else does: a track from the library never plays
+        // from the network.
+        let onDeviceLibrary = track.id.isFromMediaLibrary && url.scheme?.lowercased() == "ipod-library"
         let streamed = (track.id.isFromServer || track.id.isRadio) && url.scheme?.lowercased() == "https"
-        guard url.isFileURL || streamed else { throw PlaybackRefusal.notLocal }
+        guard url.isFileURL || onDeviceLibrary || streamed else { throw PlaybackRefusal.notLocal }
         if self.track?.id != track.id || engine.loadedURL != url {
             try engine.load(url)
         }
@@ -103,6 +105,8 @@ public final class PlaybackController {
 
     public func restore(_ checkpoint: PlaybackCheckpoint, track: Track, url: URL) throws {
         guard track.id == checkpoint.trackID, track.available else { return }
+        let onDeviceLibrary = track.id.isFromMediaLibrary && url.scheme?.lowercased() == "ipod-library"
+        guard url.isFileURL || onDeviceLibrary else { throw PlaybackRefusal.notLocal }
         try engine.load(url)
         engine.seek(to: checkpoint.position)
         engine.pause()
@@ -114,6 +118,14 @@ public final class PlaybackController {
             position: engine.position,
             wasPlaying: checkpoint.wasPlaying
         )
+    }
+
+    /// Pauses and forgets the loaded track, e.g. after disconnecting the source it came from.
+    public func clear() {
+        engine.pause()
+        track = nil
+        collection = nil
+        checkpoint = nil
     }
 
     private func storeCheckpoint(position: TimeInterval, wasPlaying: Bool) {

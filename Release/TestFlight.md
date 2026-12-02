@@ -18,13 +18,14 @@ Your files, a click wheel, and nothing else. No account, no catalog, no tracking
 
 The whole screen is the player. Turn the wheel with your thumb and feel every step. Press the center to choose. MENU takes you back. It works the way you remember, with the radios off.
 
-Bring your own music from Files, one track or a whole folder. MP3, FLAC, AAC, ALAC, WAV and AIFF play as they are. Your library stays on your iPhone.
+Bring your own music from Files, one track or a whole folder, or connect your iPhone's iTunes library to play owned, downloaded, DRM-free songs without copying them. MP3, FLAC, AAC, ALAC, WAV and AIFF play as they are. Your library stays on your iPhone.
 
 What is in it:
 
 • A click wheel with a detent you can feel, and an optional click you can hear
 • Now Playing with a play head you scrub with the wheel, and star ratings
 • Albums on a shelf, artists, songs and folders
+• Your iPhone's iTunes library: play owned, downloaded, DRM-free music and synced playlists directly from the device, offline
 • Search across your songs that forgives a wrong letter
 • Playlists that build themselves: Today's Mix, Recently Added, Most Played, Top Rated and more
 • Podcasts: search, follow, download and listen offline, kept apart from your music
@@ -37,6 +38,9 @@ What is in it:
 No account. No ads. No analytics. Nothing about you is collected.
 
 1Pod is an independent project and is not connected with Apple.
+
+**What's new in 1.2**
+• iTunes library: connect your iPhone's music library under Import music › iTunes library to play owned, downloaded, DRM-free songs and synced playlists directly from the device, offline, without copying files
 
 **What's new in 1.1**
 • Pink: a new body color, Rose in clear plastic and Pink in anodized metal, and a pink accent for the screen
@@ -68,6 +72,7 @@ A click-wheel player for the music files you already own. This build is the firs
 11. Moving between pages. Everything on a page should slide in together, long titles included. Open and close the keyboard in Search: the player should change size in one piece.
 12. Music server. If you run Navidrome or another Subsonic server: Main menu › Music server. Play an album and a radio station, and keep a song on the phone.
 13. Covers. Switch on Settings › Online lookup and check that albums without a cover get the right one.
+14. iTunes library. Main menu › Import music › iTunes library. Allow Media & Apple Music access and confirm owned, downloaded songs synced from a computer or bought on the iTunes Store appear in Album Shelf, Artists, Songs, Search and Playlists, play offline, and show artwork on the LCD and lock screen. Apple Music streaming tracks and cloud-only items should be skipped and counted clearly. Disconnect should remove them cleanly.
 
 **Feedback email** hello@1pod.app. It is set in App Store Connect, and testers see it. The owner turned on Email Routing for 1pod.app on 2026-11-30, and the domain has Cloudflare's mail records. Nobody has sent a test message to `hello@` or `privacy@` yet.
 
@@ -81,7 +86,7 @@ The app uses the network only for user-initiated features: the podcast directory
 
 Nextcloud and music server sign-ins are optional and are not accounts with us. Nextcloud uses its standard login flow in the browser, on the user's own server. A music server is one the user runs, such as Navidrome, and is reached through the Subsonic API. Both are HTTPS only, and what is kept to sign in again is in the keychain. To review the app without a server, skip both: nothing else depends on them.
 
-The camera is used only by the Camera screen under Extras. Photos are stored inside the app. Background audio keeps music playing when the app is not in front.
+The camera is used only by the Camera screen under Extras. Photos are stored inside the app. Media & Apple Music permission is optional and only requested if the user opens Import music › iTunes library; it reads owned, downloaded, DRM-free audio already on the iPhone via MediaPlayer (`MPMediaLibrary`) without copying files or using MusicKit or any streaming catalog. Background audio keeps music playing when the app is not in front.
 
 1Pod is an independent project and is not connected with Apple. Privacy policy: https://1pod.app/privacy. Support: https://1pod.app/support.
 

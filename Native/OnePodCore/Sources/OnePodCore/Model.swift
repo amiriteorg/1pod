@@ -14,6 +14,9 @@ public struct TrackID: Hashable, Codable, Sendable {
 
     /// An internet radio station from the listener's music server's list. It plays from the station.
     public var isRadio: Bool { rawValue.hasPrefix("radio-") }
+
+    /// An owned song in the iPhone's iTunes / Music library, played directly from it without copying.
+    public var isFromMediaLibrary: Bool { rawValue.hasPrefix("itunes-") }
 }
 
 public enum CollectionKind: String, Codable, Sendable, CaseIterable {
@@ -169,6 +172,8 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
     public var lowered: Bool
     /// True while the listener is signed in to a music server of their own. The home menu then has a row for it.
     public var server: Bool
+    /// True while the listener has connected their iPhone's iTunes / Music library of owned, DRM-free songs.
+    public var mediaLibrary: Bool
 
     public init(
         shell: ShellFinish = .violet,
@@ -181,7 +186,8 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         dim: DimMode = .off,
         lowered: Bool = false,
         hapticStrength: HapticStrength = .medium,
-        server: Bool = false
+        server: Bool = false,
+        mediaLibrary: Bool = false
     ) {
         self.shell = shell
         self.wheel = wheel
@@ -194,10 +200,11 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         self.lowered = lowered
         self.hapticStrength = hapticStrength
         self.server = server
+        self.mediaLibrary = mediaLibrary
     }
 
     private enum CodingKeys: String, CodingKey {
-        case shell, wheel, lcd, haptics, clicks, material, lookup, dim, lowered, hapticStrength, server
+        case shell, wheel, lcd, haptics, clicks, material, lookup, dim, lowered, hapticStrength, server, mediaLibrary
     }
 
     public init(from decoder: Decoder) throws {
@@ -213,6 +220,7 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         lowered = try box.decodeIfPresent(Bool.self, forKey: .lowered) ?? false
         hapticStrength = try box.decodeIfPresent(HapticStrength.self, forKey: .hapticStrength) ?? .medium
         server = try box.decodeIfPresent(Bool.self, forKey: .server) ?? false
+        mediaLibrary = try box.decodeIfPresent(Bool.self, forKey: .mediaLibrary) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -228,6 +236,7 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         try box.encode(lowered, forKey: .lowered)
         try box.encode(hapticStrength, forKey: .hapticStrength)
         try box.encode(server, forKey: .server)
+        try box.encode(mediaLibrary, forKey: .mediaLibrary)
     }
 }
 

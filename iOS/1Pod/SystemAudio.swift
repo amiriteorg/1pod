@@ -86,6 +86,12 @@ final class SystemAudio {
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = payload
     }
+
+    func clear() {
+        coverKey = ""
+        cover = nil
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+    }
 }
 
 private func interruptionCommand(_ userInfo: [AnyHashable: Any]?) -> SessionCommand {

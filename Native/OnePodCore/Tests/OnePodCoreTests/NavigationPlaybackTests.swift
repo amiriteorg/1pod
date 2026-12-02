@@ -368,14 +368,14 @@ final class NavigationPlaybackTests: XCTestCase {
 
         // The page for a folder, and the way back out of it.
         let track = sampleTrack(id: "a")
-        var state = NavigationState(surface: .player, page: .importMusic(index: 2), collection: .demo, selectedTrackID: track.id)
-        XCTAssertEqual(menuRows(page: state.page, tracks: [track], collection: .demo, settings: PlayerSettings()).map(\.title), ["Add audio files", "Add folder", "Nextcloud", "Music server", "Open my collection"])
+        var state = NavigationState(surface: .player, page: .importMusic(index: 3), collection: .demo, selectedTrackID: track.id)
+        XCTAssertEqual(menuRows(page: state.page, tracks: [track], collection: .demo, settings: PlayerSettings()).map(\.title), ["Add audio files", "Add folder", "iTunes library", "Nextcloud", "Music server", "Open my collection"])
         state = reduce(state, .select, tracks: [track]).state
         XCTAssertEqual(state.page, .cloud("", index: 0))
         XCTAssertEqual(state.page.title, "Nextcloud")
         XCTAssertEqual(Page.cloud("Music/Low Tide", index: 3).title, "Low Tide")
         XCTAssertEqual(Page.cloud("Music", index: 3).replacingIndex(1), .cloud("Music", index: 1))
-        XCTAssertEqual(reduce(state, .menu, tracks: [track]).state.page, .importMusic(index: 2))
+        XCTAssertEqual(reduce(state, .menu, tracks: [track]).state.page, .importMusic(index: 3))
     }
 
     func testPlaybackOfOwnedFilesPauseSeekSkipAndRestore() throws {
