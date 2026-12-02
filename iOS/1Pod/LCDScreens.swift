@@ -95,6 +95,8 @@ extension Page {
         case .about: return "about"
         case .cloud(let path, _): return "cloud/\(path)"
         case .server(let place, _): return "server/\(place.key)"
+        case .mediaLibrary: return "media-library"
+        case .mediaPlaylist(let ref, _): return "media-playlist/\(ref.id)"
         case .icons: return "icons"
         case .nowPlaying: return "now"
         }

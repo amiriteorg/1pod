@@ -27,6 +27,8 @@ final class AppModel {
     let lookup: Lookup
     let cloud = CloudLibrary()
     let server = MusicServer()
+    let appleLibrary = AppleLibrary()
+    @ObservationIgnored private var pendingMediaSettings = false
     /// Shows the sheet for signing in to a music server.
     var showServerSetup = false
     /// Shows the sheet for typing a Nextcloud address.
@@ -148,7 +150,11 @@ final class AppModel {
 
     /// What the music menus list. Downloaded podcast episodes are owned files as well, but
     /// they belong under Podcasts and are kept out of Songs, Artists, Folders, search and playlists.
-    var tracks: [Track] { navigation.collection == .owned ? owned.filter { !podcasts.holds($0.id) } : demo }
+    var tracks: [Track] {
+        guard navigation.collection == .owned else { return demo }
+        let files = owned.filter { !podcasts.holds($0.id) }
+        return navigation.settings.mediaLibrary ? files + appleLibrary.tracks : files
+    }
 
     /// The track the display is on, wherever it comes from: the list being played, the music
     /// on screen, an episode, or a file fetched from Nextcloud.
@@ -163,6 +169,7 @@ final class AppModel {
         if let found = cloudTracks[id.rawValue]?.track { return found }
         if let found = serverTracks[id.rawValue]?.track { return found }
         if let found = radioTracks[id.rawValue]?.track { return found }
+        if let found = appleLibrary.track(for: id) { return found }
         return owned.first { $0.id == id } ?? demo.first { $0.id == id }
     }
 
@@ -197,9 +204,15 @@ final class AppModel {
         self.mates = AlbumMates(labelled)
         let settings = (try? store.loadSettings()) ?? PlayerSettings()
         let checkpoint = try? store.loadCheckpoint()
+        var launchOwned = ownedTracks
+        if settings.mediaLibrary, appleLibrary.isAuthorized,
+           let checkpoint, checkpoint.collection == .owned, checkpoint.trackID.isFromMediaLibrary,
+           let restoredMedia = appleLibrary.loadSingle(trackID: checkpoint.trackID) {
+            launchOwned.append(restoredMedia)
+        }
         self.navigation = NavigationState.launch(
             demo: demoTracks,
-            owned: ownedTracks,
+            owned: launchOwned,
             savedCollection: try? store.loadCollection(),
             checkpoint: checkpoint,
             settings: settings
@@ -238,6 +251,9 @@ final class AppModel {
         lookup.onArrival = { [weak self] in self?.publishNowPlaying() }
         server.onArrival = { [weak self] in self?.publishNowPlaying() }
         podcasts.onCover = { [weak self] in self?.publishNowPlaying() }
+        appleLibrary.onChange = { [weak self] scan, userRequested in
+            self?.mediaLibraryUpdated(scan, userRequested: userRequested)
+        }
         // The home menu has a Music server row while the listener is signed in to one.
         navigation.settings.server = server.account != nil
         server.onAccountChange = { [weak self] in
@@ -261,6 +277,9 @@ final class AppModel {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
+                    if name == UIApplication.willEnterForegroundNotification {
+                        self.handleMediaLibraryForeground()
+                    }
                     self.refreshPlayback()
                     self.gate.reset()
                     self.publishNowPlaying()
@@ -284,6 +303,9 @@ final class AppModel {
         refreshPlayback()
         // Copies left by an import that was cut short. Nothing else uses this folder.
         try? FileManager.default.removeItem(at: Self.importScratch)
+        if settings.mediaLibrary, appleLibrary.isAuthorized {
+            appleLibrary.start(userRequested: false)
+        }
         fillCovers()
     }
 
@@ -350,6 +372,12 @@ final class AppModel {
             else { continue }
             wanted.append(names)
         }
+        if navigation.settings.mediaLibrary {
+            for track in appleLibrary.tracks where !appleLibrary.hasArtwork(for: track.id) {
+                guard let names = coverNames(track), seen.insert(coverCacheKey(artist: names.artist, album: names.album)).inserted else { continue }
+                wanted.append(names)
+            }
+        }
         lookup.prefetch(wanted)
     }
 
@@ -389,7 +417,7 @@ final class AppModel {
         if navigation.settings != before.settings { try? store.saveSettings(navigation.settings) }
         if navigation.collection != before.collection { try? store.saveCollection(navigation.collection) }
         if navigation.collection == .owned, navigation.selectedTrackID == nil {
-            navigation.selectedTrackID = owned.first?.id
+            navigation.selectedTrackID = tracks.first?.id
         }
         if navigation.collection == .demo, navigation.selectedTrackID == nil {
             navigation.selectedTrackID = demo.first?.id
@@ -406,6 +434,7 @@ final class AppModel {
             if case .artistInfo(let name) = navigation.page, navigation.settings.lookup { lookup.findArtist(name) }
             if case .cloud(let path, _) = navigation.page { cloud.list(path) }
             if case .server(let place, _) = navigation.page { server.list(place) }
+            if case .mediaLibrary = navigation.page { appleLibrary.refreshAuthorization() }
         }
         if step.effect.transport != nil || navigation.selectedTrackID != before.selectedTrackID || navigation.collection != before.collection {
             publishNowPlaying()
@@ -443,9 +472,15 @@ final class AppModel {
             }
             return rows
         case .playlists:
-            return shownPlaylists.map { LCDRow(title: $0.kind.title, hint: "\($0.tracks.count)") }
+            let smart = shownPlaylists.map { LCDRow(title: $0.kind.title, hint: "\($0.tracks.count)") }
+            let media = shownMediaPlaylists.map { LCDRow(title: $0.ref.title, hint: "\($0.trackIDs.count)") }
+            return smart + media
         case .playlist(let kind, _):
             return playlistTracks(kind).map { LCDRow(title: $0.title, hint: shownArtist($0.artist)) }
+        case .mediaPlaylist(let ref, _):
+            return appleLibrary.playlistTracks(id: ref.id).map { LCDRow(title: $0.title, hint: shownArtist($0.artist)) }
+        case .mediaLibrary:
+            return mediaLibraryEntries().map(\.row)
         case .cloud(let path, _):
             return cloudEntries(path).map(\.row)
         case .server(let place, _):
@@ -489,6 +524,12 @@ final class AppModel {
     /// Playlists with nothing in them are left off the list.
     private var shownPlaylists: [(kind: SmartPlaylist, tracks: [Track])] {
         SmartPlaylist.allCases.map { ($0, playlistTracks($0)) }.filter { !$0.tracks.isEmpty }
+    }
+
+    /// Synced or user-built iTunes playlists that hold owned, playable songs on this iPhone.
+    private var shownMediaPlaylists: [MediaLibraryPlaylist] {
+        guard navigation.collection == .owned, navigation.settings.mediaLibrary else { return [] }
+        return appleLibrary.playlists
     }
 
     /// The list Now Playing counts through and that next and previous walk.
@@ -615,6 +656,11 @@ final class AppModel {
     /// A cover for an owned track: the picture inside the file first, then one found online if that is switched on.
     func cover(for track: Track?) -> UIImage? {
         guard let track, track.collection == .owned else { return nil }
+        if track.id.isFromMediaLibrary {
+            if let art = appleLibrary.cover(for: track.id) { return art }
+            guard let names = coverNames(track) else { return nil }
+            return lookup.cover(artist: names.artist, album: names.album, fetch: navigation.settings.lookup)
+        }
         if let streamed = serverTracks[track.id.rawValue] { return server.cover(streamed.song.cover) }
         if track.id.isRadio { return server.cover(radioTracks[track.id.rawValue]?.station.cover) }
         if let fetched = cloudTracks[track.id.rawValue] {
@@ -694,12 +740,17 @@ final class AppModel {
             return true
 
         case .playlists(let index):
+            let smart = shownPlaylists
+            let media = shownMediaPlaylists
             if isSelect {
                 pressFeedback()
-                let lists = shownPlaylists
-                if lists.indices.contains(index) { open(.playlist(lists[index].kind, index: 0)) }
+                if smart.indices.contains(index) {
+                    open(.playlist(smart[index].kind, index: 0))
+                } else if media.indices.contains(index - smart.count) {
+                    open(.mediaPlaylist(media[index - smart.count].ref, index: 0))
+                }
             } else {
-                moveRow(by: steps, count: shownPlaylists.count)
+                moveRow(by: steps, count: smart.count + media.count)
             }
             return true
 
@@ -709,6 +760,25 @@ final class AppModel {
                 if list.indices.contains(index) { play(list[index], in: list) }
             } else {
                 moveRow(by: steps, count: list.count)
+            }
+            return true
+
+        case .mediaPlaylist(let ref, let index):
+            let list = appleLibrary.playlistTracks(id: ref.id)
+            if isSelect {
+                if list.indices.contains(index) { play(list[index], in: list) }
+            } else {
+                moveRow(by: steps, count: list.count)
+            }
+            return true
+
+        case .mediaLibrary(let index):
+            let entries = mediaLibraryEntries()
+            if isSelect {
+                pressFeedback()
+                if entries.indices.contains(index) { perform(entries[index].action) }
+            } else {
+                moveRow(by: steps, count: entries.count)
             }
             return true
 
@@ -928,6 +998,233 @@ final class AppModel {
     /// The downloaded episodes of a show, newest first. Next and previous move through these.
     private func episodeTracks(of feed: String) -> [Track] {
         (podcasts.episodes[feed] ?? []).compactMap { ownedTrack(for: $0) }
+    }
+
+    // MARK: iTunes library
+
+    private enum MediaLibraryAction {
+        case connect
+        case openSettings
+        case openSongs
+        case openPlaylists
+        case refresh
+        case disconnect
+        case note(String)
+        case nothing
+    }
+
+    private func mediaLibraryEntries() -> [(row: LCDRow, action: MediaLibraryAction)] {
+        switch appleLibrary.authorization {
+        case .denied:
+            var rows: [(LCDRow, MediaLibraryAction)] = [
+                (LCDRow(title: "Access denied in Settings"), .openSettings),
+                (LCDRow(title: "Open Settings", hint: "›"), .openSettings),
+            ]
+            if navigation.settings.mediaLibrary {
+                rows.append((LCDRow(title: "Disconnect", hint: "Off"), .disconnect))
+            }
+            return rows
+        case .restricted:
+            var rows: [(LCDRow, MediaLibraryAction)] = [
+                (LCDRow(title: "iTunes library is restricted"), .note("Media & Apple Music access is restricted on this iPhone.")),
+            ]
+            if navigation.settings.mediaLibrary {
+                rows.append((LCDRow(title: "Disconnect", hint: "Off"), .disconnect))
+            }
+            return rows
+        case .notDetermined, .authorized:
+            break
+        @unknown default:
+            break
+        }
+
+        guard navigation.settings.mediaLibrary else {
+            return [(LCDRow(title: "Connect iTunes library", hint: "›"), .connect)]
+        }
+        if appleLibrary.loading && !appleLibrary.loaded {
+            return [(LCDRow(title: "Reading iTunes library…"), .nothing)]
+        }
+
+        var entries: [(LCDRow, MediaLibraryAction)] = []
+        if !appleLibrary.tracks.isEmpty {
+            entries.append((LCDRow(title: "Songs", hint: "\(appleLibrary.tracks.count)"), .openSongs))
+        } else {
+            let emptyScan = MediaLibraryScan(
+                tracks: [],
+                playlists: [],
+                skippedCloud: appleLibrary.skippedCloud,
+                skippedProtected: appleLibrary.skippedProtected,
+                skippedUnavailable: appleLibrary.skippedUnavailable
+            )
+            entries.append((LCDRow(title: "No owned songs found"), .note(mediaLibraryNotice(emptyScan))))
+        }
+        if !appleLibrary.playlists.isEmpty {
+            entries.append((LCDRow(title: "Playlists", hint: "\(appleLibrary.playlists.count)"), .openPlaylists))
+        }
+        if appleLibrary.skippedCloud > 0 {
+            entries.append((
+                LCDRow(title: "\(appleLibrary.skippedCloud) not downloaded", hint: "iCloud"),
+                .note("Download purchases in Apple's Music app to play them offline in 1Pod.")
+            ))
+        }
+        if appleLibrary.skippedProtected > 0 {
+            entries.append((
+                LCDRow(title: "\(appleLibrary.skippedProtected) copy-protected", hint: "DRM"),
+                .note("Apple Music streams and DRM tracks cannot play here. 1Pod plays owned, DRM-free music.")
+            ))
+        }
+        if appleLibrary.skippedUnavailable > 0 {
+            entries.append((
+                LCDRow(title: "\(appleLibrary.skippedUnavailable) unavailable"),
+                .note("Some items in the Music library have no local file on this iPhone.")
+            ))
+        }
+        entries.append((LCDRow(title: appleLibrary.loading ? "Refreshing…" : "Refresh library", hint: "↻"), .refresh))
+        entries.append((LCDRow(title: "Disconnect", hint: "Off"), .disconnect))
+        return entries
+    }
+
+    private func perform(_ action: MediaLibraryAction) {
+        switch action {
+        case .connect:
+            connectMediaLibrary()
+        case .openSettings:
+            pendingMediaSettings = true
+            if let url = URL(string: UIApplication.openSettingsURLString) {
+                UIApplication.shared.open(url)
+            }
+        case .openSongs:
+            showOwnedCollection()
+            open(.songs(index: 0))
+        case .openPlaylists:
+            showOwnedCollection()
+            open(.playlists(index: 0))
+        case .refresh:
+            guard !appleLibrary.loading else { return }
+            appleLibrary.refresh(userRequested: true)
+        case .disconnect:
+            disconnectMediaLibrary()
+        case .note(let text):
+            notice = text
+        case .nothing:
+            break
+        }
+    }
+
+    private func connectMediaLibrary() {
+        Task { [weak self] in
+            guard let self else { return }
+            let granted = await self.appleLibrary.requestAccess()
+            guard granted else {
+                self.notice = self.appleLibrary.authorization == .restricted
+                    ? "Media & Apple Music access is restricted on this iPhone."
+                    : "Allow Media & Apple Music in Settings to play your iTunes library."
+                return
+            }
+            self.navigation.settings.mediaLibrary = true
+            try? self.store.saveSettings(self.navigation.settings)
+            self.appleLibrary.start(userRequested: true)
+        }
+    }
+
+    private func disconnectMediaLibrary() {
+        pendingMediaSettings = false
+        navigation.settings.mediaLibrary = false
+        try? store.saveSettings(navigation.settings)
+        appleLibrary.disconnect()
+        indexed = nil
+        songResults = songIndex.search(songQuery)
+        stopMediaLibraryPlayback()
+        navigation.page = .mediaLibrary(index: 0)
+        notice = "iTunes library disconnected."
+    }
+
+    private func stopMediaLibraryPlayback() {
+        if let queue, queue.contains(where: \.id.isFromMediaLibrary) {
+            self.queue = nil
+        }
+        guard playback.track?.id.isFromMediaLibrary == true || navigation.selectedTrackID?.isFromMediaLibrary == true else { return }
+        if playback.track?.id.isFromMediaLibrary == true {
+            playback.pause()
+            if let first = tracks.first, let url = fileURL(first) {
+                try? playback.restore(
+                    PlaybackCheckpoint(collection: first.collection, trackID: first.id, position: 0, wasPlaying: false),
+                    track: first,
+                    url: url
+                )
+            } else {
+                playback.clear()
+                engine.unload()
+            }
+        }
+        navigation.selectedTrackID = tracks.first?.id
+        persistPlayback()
+        publishNowPlaying()
+    }
+
+    private func showOwnedCollection() {
+        if navigation.collection != .owned {
+            navigation.collection = .owned
+            try? store.saveCollection(.owned)
+            queue = nil
+            songResults = songIndex.search(songQuery)
+        }
+        if navigation.selectedTrackID == nil {
+            navigation.selectedTrackID = tracks.first?.id
+        }
+    }
+
+    private func mediaLibraryUpdated(_ scan: MediaLibraryScan, userRequested: Bool) {
+        indexed = nil
+        songResults = songIndex.search(songQuery)
+        guard navigation.settings.mediaLibrary else { return }
+        if userRequested {
+            notice = mediaLibraryNotice(scan)
+            if !scan.tracks.isEmpty, navigation.collection != .owned {
+                navigation.collection = .owned
+                try? store.saveCollection(.owned)
+                queue = nil
+                navigation.selectedTrackID = tracks.first?.id
+            }
+        }
+        if navigation.collection == .owned, navigation.selectedTrackID == nil {
+            navigation.selectedTrackID = tracks.first?.id
+        }
+        if let playing = playback.track, playing.id.isFromMediaLibrary, appleLibrary.track(for: playing.id) == nil {
+            stopMediaLibraryPlayback()
+        }
+        if case .mediaLibrary(let index) = navigation.page {
+            let count = mediaLibraryEntries().count
+            if index >= count {
+                navigation.page = .mediaLibrary(index: max(0, count - 1))
+            }
+        }
+        prefetchCovers()
+        publishNowPlaying()
+        refreshPlayback()
+    }
+
+    private func handleMediaLibraryForeground() {
+        appleLibrary.refreshAuthorization()
+        if pendingMediaSettings, appleLibrary.isAuthorized {
+            pendingMediaSettings = false
+            navigation.settings.mediaLibrary = true
+            try? store.saveSettings(navigation.settings)
+            appleLibrary.start(userRequested: true)
+            return
+        }
+        if navigation.settings.mediaLibrary {
+            if appleLibrary.isAuthorized {
+                if !appleLibrary.loaded && !appleLibrary.loading {
+                    appleLibrary.start(userRequested: false)
+                }
+            } else {
+                appleLibrary.disconnect()
+                indexed = nil
+                songResults = songIndex.search(songQuery)
+                stopMediaLibraryPlayback()
+            }
+        }
     }
 
     // MARK: Music server
@@ -1415,7 +1712,10 @@ final class AppModel {
     }
 
     private func refreshPlayback() {
-        let from = playback.track?.id.isRadio == true ? "RADIO" : playback.track?.id.isFromServer == true ? "SERVER" : "LOCAL"
+        let from = playback.track?.id.isRadio == true ? "RADIO"
+            : playback.track?.id.isFromServer == true ? "SERVER"
+            : playback.track?.id.isFromMediaLibrary == true ? "ITUNES"
+            : "LOCAL"
         if from != source { source = from }
         let playing = playback.engine.isPlaying
         let position = playback.engine.position
@@ -1431,21 +1731,27 @@ final class AppModel {
         if let track = playback.track ?? currentTrack, gate.isStale(info(for: track), now: ProcessInfo.processInfo.systemUptime) {
             publishNowPlaying()
         }
-        // A stream that could not be opened says so, once, instead of sitting at 0:00.
+        // A stream or media item that could not be opened says so, once, instead of sitting at 0:00.
         if engine.failed, let track = playback.track, track.id.isRadio { radioFailed(track) }
         if engine.failed, let track = playback.track, track.id.isFromServer, streamFailure != track.id {
             streamFailure = track.id
             notice = "Could not play \(track.title) from \(server.host.isEmpty ? "the server" : server.host)."
         }
+        if engine.failed, let track = playback.track, track.id.isFromMediaLibrary, streamFailure != track.id {
+            streamFailure = track.id
+            notice = "Could not play \(track.title) from iTunes library."
+        }
     }
 
     /// How long the loaded track plays, before the player has found out for itself. Read from the
-    /// file's header or the server's catalog, so Now Playing has it when it slides in.
+    /// file's header, the iTunes library, or the server's catalog, so Now Playing has it when it slides in.
     private func expectedDuration() -> TimeInterval {
         guard let track = playback.track ?? currentTrack, !track.id.isRadio else { return 0 }
         if let known = expected, known.id == track.id { return known.seconds }
         var seconds: TimeInterval = 0
-        if let streamed = serverTracks[track.id.rawValue] {
+        if track.id.isFromMediaLibrary {
+            seconds = appleLibrary.duration(for: track.id)
+        } else if let streamed = serverTracks[track.id.rawValue] {
             seconds = TimeInterval(streamed.song.seconds)
         } else if let url = fileURL(track), url.isFileURL {
             seconds = audioDuration(file: url) ?? 0
@@ -1583,6 +1889,7 @@ final class AppModel {
         if track.collection == .demo {
             return DemoCatalog.fileURL(id: track.id, audioDirectory: audioDirectory)
         }
+        if track.id.isFromMediaLibrary { return appleLibrary.url(for: track.id) }
         if let fetched = cloudTracks[track.id.rawValue] {
             return cloud.isLocal(fetched.item) ? cloud.local(fetched.item) : nil
         }
@@ -1608,7 +1915,10 @@ final class AppModel {
             queue = queueForNextPlay
             queueForNextPlay = nil
             guard let track = resolve(id), let url = fileURL(track) else { return }
-            if playback.track?.id != track.id { countIfHeard() }
+            if playback.track?.id != track.id {
+                countIfHeard()
+                streamFailure = nil
+            }
             // Chosen again, a stream that failed is opened again, and so is a station that was paused.
             if playback.track?.id == track.id, engine.failed || (track.id.isRadio && !playback.engine.isPlaying) {
                 streamFailure = nil
@@ -1745,7 +2055,11 @@ final class AppModel {
     }
 
     private func publishNowPlaying() {
-        guard let track = playback.track ?? currentTrack else { return }
+        guard let track = playback.track ?? currentTrack else {
+            gate.reset()
+            system.clear()
+            return
+        }
         let list = playingList
         let index = list.firstIndex { $0.id == track.id }
         let cover = systemCover(for: track)
@@ -1820,9 +2134,19 @@ final class AppModel {
     /// The library keeps covers small. The lock screen can show one across the whole display, so
     /// for the track that is playing the picture is read again from the file, at full size.
     private func sharpen(_ track: Track) {
-        guard sharpCover?.id != track.id, track.collection == .owned, cloudTracks[track.id.rawValue] == nil,
-              let file = try? store.fileURL(for: track.id)
-        else { return }
+        guard sharpCover?.id != track.id, track.collection == .owned, cloudTracks[track.id.rawValue] == nil else { return }
+        if track.id.isFromMediaLibrary {
+            sharpCover = (track.id, nil)
+            sharpJob?.cancel()
+            sharpJob = Task { [weak self] in
+                guard let self, let image = await self.appleLibrary.fullCover(for: track.id) else { return }
+                guard !Task.isCancelled, self.sharpCover?.id == track.id, image.size.width > 620 else { return }
+                self.sharpCover = (track.id, image)
+                self.publishNowPlaying()
+            }
+            return
+        }
+        guard let file = try? store.fileURL(for: track.id) else { return }
         sharpCover = (track.id, nil)
         sharpJob?.cancel()
         sharpJob = Task { [weak self] in
@@ -1838,7 +2162,9 @@ final class AppModel {
     }
 
     private func track(_ id: TrackID, in collection: CollectionKind) -> Track? {
-        let list = collection == .owned ? owned : demo
-        return list.first { $0.id == id }
+        if collection == .owned {
+            return owned.first { $0.id == id } ?? appleLibrary.track(for: id)
+        }
+        return demo.first { $0.id == id }
     }
 }

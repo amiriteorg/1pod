@@ -104,6 +104,12 @@ The Music server page is `Page.server(ServerPlace, index:)`. `AppModel.handleApp
 
 `Server/` holds a Navidrome compose file and a guide for hosting one for a family.
 
+## iTunes library
+
+`MediaLibrary.swift` in the package filters and sorts raw media snapshots and playlists into owned, downloaded, DRM-free `Track`s (`itunes-<hex>` ids) and `MediaLibraryPlaylist`s, counting cloud-only and DRM-protected items separately. `iOS/1Pod/AppleLibrary.swift` is the only place that queries `MPMediaLibrary` (`MediaPlayer` only — no `MusicKit`, no network). It runs scans off the main thread, waits for `PageClock.settled()` before publishing, observes `MPMediaLibraryDidChangeNotification`, and caches `MPMediaItemArtwork` by album persistent id.
+
+When enabled (`PlayerSettings.mediaLibrary`), those tracks join `AppModel.tracks` in the `.owned` collection so Album Shelf, Artists, Songs, Folders (`iTunes library`), Search, Smart Playlists, star ratings, play history, and cold-launch checkpoint restoration work identically to imported files, without copying audio onto disk. Synced iTunes playlists appear under Playlists (`Page.mediaPlaylist`). `PlaybackController` plays `ipod-library://` addresses only for `itunes-` tracks and still refuses network URLs for them.
+
 ## Outside the app
 
 The lock screen, Control Center and the Dynamic Island are drawn by iOS from what `SystemAudio.update` hands it. That now includes the cover the LCD shows. It is told on every change of track, however the change was asked for, and `NowPlayingGate` finds when what it must be showing is no longer true: a length that became known, a stall, a late cover. A change of track holds a little background time, so the app is not put to sleep in the silence between two. A track with no cover gets the sleeve the LCD draws for it. For the track that is playing, the cover is read again from the file at full size, because the lock screen can show it across the whole display.

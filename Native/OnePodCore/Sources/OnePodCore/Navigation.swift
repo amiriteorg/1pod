@@ -51,13 +51,17 @@ public enum Page: Equatable, Codable, Sendable {
     case cloud(String, index: Int)
     /// A place on the listener's own music server. The app supplies the rows.
     case server(ServerPlace, index: Int)
+    /// The iPhone's own iTunes / Music library of owned, DRM-free music. The app supplies the rows.
+    case mediaLibrary(index: Int)
+    /// A playlist synced or built in the iPhone's iTunes / Music library. The app supplies the rows.
+    case mediaPlaylist(MediaLibraryPlaylistRef, index: Int)
     case nowPlaying(seekMode: Bool)
 
     public var index: Int {
         switch self {
-        case .home(let index), .shelf(let index), .songs(let index), .artists(let index), .folders(let index), .settings(let index), .importMusic(let index), .extras(let index), .podcasts(let index), .podcastSearch(let index), .search(let index), .playlists(let index), .icons(let index):
+        case .home(let index), .shelf(let index), .songs(let index), .artists(let index), .folders(let index), .settings(let index), .importMusic(let index), .extras(let index), .podcasts(let index), .podcastSearch(let index), .search(let index), .playlists(let index), .icons(let index), .mediaLibrary(let index):
             return index
-        case .album(_, let index), .artist(_, let index), .folder(_, let index), .podcastShow(_, let index), .playlist(_, let index), .cloud(_, let index), .server(_, let index):
+        case .album(_, let index), .artist(_, let index), .folder(_, let index), .podcastShow(_, let index), .playlist(_, let index), .cloud(_, let index), .server(_, let index), .mediaPlaylist(_, let index):
             return index
         case .nowPlaying, .extra, .artistInfo, .about:
             return 0
@@ -89,6 +93,8 @@ public enum Page: Equatable, Codable, Sendable {
         case .icons: return .icons(index: index)
         case .cloud(let path, _): return .cloud(path, index: index)
         case .server(let place, _): return .server(place, index: index)
+        case .mediaLibrary: return .mediaLibrary(index: index)
+        case .mediaPlaylist(let ref, _): return .mediaPlaylist(ref, index: index)
         case .nowPlaying(let seek): return .nowPlaying(seekMode: seek)
         }
     }
@@ -118,6 +124,8 @@ public enum Page: Equatable, Codable, Sendable {
         case .icons: return "App icon"
         case .cloud(let path, _): return path.isEmpty ? "Nextcloud" : (path as NSString).lastPathComponent
         case .server(let place, _): return place.title
+        case .mediaLibrary: return "iTunes library"
+        case .mediaPlaylist(let ref, _): return ref.title
         case .nowPlaying(let seek): return seek ? "Seek" : "Now Playing"
         }
     }
@@ -231,6 +239,7 @@ public enum MenuAction: Equatable, Sendable {
     case openAbout
     case openCloud
     case openServer
+    case openMediaLibrary
     case openIcons
     case cycleHapticStrength
     case openExtras
@@ -312,13 +321,14 @@ public func menuRows(page: Page, tracks: [Track], collection: CollectionKind, se
         return [
             MenuRow(title: "Add audio files", hint: "›", action: .addFiles),
             MenuRow(title: "Add folder", hint: "›", action: .addFolder),
+            MenuRow(title: "iTunes library", hint: settings.mediaLibrary ? "On" : "›", action: .openMediaLibrary),
             MenuRow(title: "Nextcloud", hint: "›", action: .openCloud),
             MenuRow(title: "Music server", hint: "›", action: .openServer),
             MenuRow(title: toggle, hint: "›", action: .toggleCollection),
         ]
     case .extras:
         return ExtraApp.allCases.map { MenuRow(title: $0.title, hint: "›", action: .openExtra($0)) }
-    case .shelf, .nowPlaying, .extra, .podcasts, .podcastSearch, .podcastShow, .search, .playlists, .playlist, .artistInfo, .about, .cloud, .server, .icons:
+    case .shelf, .nowPlaying, .extra, .podcasts, .podcastSearch, .podcastShow, .search, .playlists, .playlist, .artistInfo, .about, .cloud, .server, .icons, .mediaLibrary, .mediaPlaylist:
         return []
     }
 }
@@ -524,6 +534,9 @@ private func perform(_ state: inout NavigationState, _ action: MenuAction, track
         return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
     case .openServer:
         push(&state, .server(.root, index: 0))
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
+    case .openMediaLibrary:
+        push(&state, .mediaLibrary(index: 0))
         return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
     case .openIcons:
         push(&state, .icons(index: 0))

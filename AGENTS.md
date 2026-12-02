@@ -31,7 +31,7 @@ Wheel and interaction owns `Native/OnePodCore/Sources/OnePodCore/WheelGesture.sw
 
 Local library and audio owns `LibraryStore.swift`, `Files.swift`, `SQL.swift`, `TagReader.swift`, `PlaybackController.swift`, `DemoCatalog.swift`, `iOS/1Pod/AVPlayerEngine.swift`, `iOS/1Pod/SystemAudio.swift`, and the import methods on `iOS/1Pod/AppModel.swift`. Tests are `LibraryStoreTests.swift`, `SessionTests.swift`, and the playback cases in `NavigationPlaybackTests.swift`.
 
-Local library and audio also owns `Podcasts.swift`, `Nextcloud.swift`, `Subsonic.swift` and `Smart.swift` in the package, and `iOS/1Pod/Podcasts.swift`, `iOS/1Pod/Nextcloud.swift`, `iOS/1Pod/MusicServer.swift` and `iOS/1Pod/Library.swift`. The package files only build addresses and parse replies. The four app files are the only places that may send a request.
+Local library and audio also owns `Podcasts.swift`, `Nextcloud.swift`, `Subsonic.swift`, `MediaLibrary.swift` and `Smart.swift` in the package, and `iOS/1Pod/Podcasts.swift`, `iOS/1Pod/Nextcloud.swift`, `iOS/1Pod/MusicServer.swift`, `iOS/1Pod/AppleLibrary.swift` and `iOS/1Pod/Library.swift`. The package files only build addresses and parse replies. The app files are the only places that may send a request or read `MPMediaLibrary`.
 
 Design fidelity owns `iOS/1Pod/Theme.swift`, `DeviceView.swift`, `LCDScreens.swift`, `Materials.swift`, `Shaders.metal`, `Extras.swift`, and `RootView.swift`.
 
@@ -84,7 +84,7 @@ The iPhone product is native SwiftUI. Do not put a WKWebView wrapper back around
 
 The bundle identifier is `app.1pod.player`, from the project's domain 1pod.app. The display name is 1Pod. The deployment target is iOS 17.
 
-Playback of owned files has to work with the radios off. `PlaybackController` plays file addresses, and an HTTPS address only for a track whose id says it is a song from the music server or a radio station on its list. Do not add analytics, and do not add an account with us. The network is used in four places, and only when the listener asks:
+Playback of owned files has to work with the radios off. `PlaybackController` plays file addresses, `ipod-library://` addresses for owned DRM-free tracks from the iPhone's iTunes library (`itunes-` ids), and an HTTPS address only for a track whose id says it is a song from the music server or a radio station on its list. Do not add analytics, and do not add an account with us. The network is used in four places, and only when the listener asks:
 
 - Podcasts. A search sends the search text to the iTunes directory. Opening a show fetches its feed. Choosing an episode downloads it, and the file is then imported like any other owned file.
 - Online lookup, which is off until it is switched on in Settings. It sends artist and album names to MusicBrainz, and to Wikidata where MusicBrainz has no answer, one request a second, and fetches covers from the Cover Art Archive. Nothing else is sent: not song titles, not file names. The owner left both choices open on 2026-11-30, and these are the ones made: an open catalogue as the second source, and no song titles.

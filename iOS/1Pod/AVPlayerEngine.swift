@@ -58,7 +58,7 @@ final class AVPlayerEngine: PlaybackEngine {
     func load(_ url: URL) throws {
         let item = AVPlayerItem(url: url)
         titles = nil
-        if !url.isFileURL {
+        if !url.isFileURL && url.scheme?.lowercased() != "ipod-library" {
             let listener = TitleListener { [weak self, weak item] text in
                 guard let self, let item, self.player.currentItem === item else { return }
                 self.onStreamTitle?(text)
@@ -109,6 +109,27 @@ final class AVPlayerEngine: PlaybackEngine {
     }
 
     func pause() { player.pause() }
+
+    /// Unloads the current item cleanly, e.g. after disconnecting its source with nothing left to play.
+    func unload() {
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        loadedURL = nil
+        failed = false
+        pinnedPosition = nil
+        pinnedByLoad = false
+        titles = nil
+        itemObservation = nil
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+            self.endObserver = nil
+        }
+        if let breakObserver {
+            NotificationCenter.default.removeObserver(breakObserver)
+            self.breakObserver = nil
+        }
+        onStreamTitle?(nil)
+    }
 
     /// True only while sound is moving: not while it loads.
     var isAdvancing: Bool { player.timeControlStatus == .playing }

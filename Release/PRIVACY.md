@@ -1,6 +1,6 @@
 # 1Pod privacy policy
 
-Last updated 30 November 2026.
+Last updated 2 December 2026.
 
 1Pod does not collect any data. There is no account, no advertising, no analytics and no tracking. We do not run a server that the app talks to, so there is nothing of yours for us to hold.
 
@@ -36,6 +36,7 @@ Playing files on your iPhone uses no network at all.
 
 - **Camera**, only if you open Camera under Extras. Nothing from it leaves your iPhone.
 - **Files**, for the audio files or folder you pick to import.
+- **Media & Apple Music**, only if you connect your iTunes library under Import music. 1Pod reads owned, DRM-free songs and playlists already stored on your iPhone and plays them locally without copying them. Nothing from your library leaves your iPhone.
 
 ## This website
 

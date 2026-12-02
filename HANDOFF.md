@@ -90,6 +90,8 @@ On the build after these fixes, in an iPhone 17 Pro Max Simulator (iOS 27.0): li
 
 Known and left alone: after the last song of a list has ended, Play does nothing.
 
+On 2026-12-02, for version 1.2 (macOS 27.2, Xcode 27.2 build 27B52): added on-device Apple iTunes / Music library playback (`MediaLibrary.swift` in `OnePodCore`, `iOS/1Pod/AppleLibrary.swift`, `NSAppleMusicUsageDescription` in `Info.plist`, no MusicKit and no streaming catalog). The package suite is 111 tests (0 failures), `Scripts/verify.sh` printed `verify_ok`, `Scripts/check-native-design.py` passed, and both Debug Simulator and Release `generic/platform=iOS` builds succeeded. In the Simulator (`1Pod iPhone 17 Pro Max`, iOS 27.0): `Import music › iTunes library` opens, `Connect iTunes library` presents the system Media & Apple Music prompt with our usage string, granting permission scans cleanly (reporting empty on Simulator), `Import` shows `iTunes library  On`, `Refresh library` and `Disconnect` work via the click wheel, the connected state survives relaunch, and `Settings › About` shows `1.2 (2)`.
+
 ## On the owner's phone
 
 On 2026-11-30 the owner used the TestFlight builds on an iPhone 18 Pro Max through the night and reported this. They did not name the build or the iOS version.
@@ -124,6 +126,7 @@ Nobody has run or reported on these.
 - Nextcloud against a real server: sign-in, listing, playing a file, adding a folder (addresses and parsing are unit-tested)
 - VoiceOver and a hardware keyboard
 - frame rate of the shader passes on older phones
+- iTunes library playback on a physical iPhone with real synced music and downloaded DRM-free iTunes Store purchases (`ipod-library://` playback in `AVPlayer`, album artwork on LCD and lock screen, synced playlists, live refresh on `MPMediaLibraryDidChangeNotification`, and skipped-count reporting for cloud-only and Apple Music DRM tracks) — the iOS Simulator has no synced iTunes media library
 
 ## Known gaps
 
