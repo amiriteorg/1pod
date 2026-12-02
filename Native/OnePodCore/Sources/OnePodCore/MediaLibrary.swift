@@ -1,8 +1,10 @@
 import Foundation
 
-// Owned, DRM-free music from the iPhone's own iTunes / Music library (MPMediaLibrary).
-// This file holds only pure data shapes, filtering, sorting and formatting. The app's
-// `AppleLibrary.swift` is the only place that talks to MediaPlayer.
+// Owned, downloaded, DRM-free music and audiobooks from the iPhone's iTunes / Music library
+// (MPMediaLibrary), plus optional opt-in playback of undownloaded iCloud purchases and Apple
+// Music library items through the system Music player. This file holds only pure data shapes,
+// filtering, sorting and formatting. The app's `AppleLibrary.swift` is the only place that
+// talks to MediaPlayer.
 
 /// A snapshot of one entry from the device's media library.
 public struct MediaLibraryItem: Equatable, Sendable {
@@ -19,6 +21,7 @@ public struct MediaLibraryItem: Equatable, Sendable {
     public var isCloudItem: Bool
     public var hasProtectedAsset: Bool
     public var isMusic: Bool
+    public var isAudiobook: Bool
     public var dateAddedMillis: Int64
 
     public init(
@@ -35,6 +38,7 @@ public struct MediaLibraryItem: Equatable, Sendable {
         isCloudItem: Bool = false,
         hasProtectedAsset: Bool = false,
         isMusic: Bool = true,
+        isAudiobook: Bool = false,
         dateAddedMillis: Int64 = 0
     ) {
         self.persistentID = persistentID
@@ -50,6 +54,7 @@ public struct MediaLibraryItem: Equatable, Sendable {
         self.isCloudItem = isCloudItem
         self.hasProtectedAsset = hasProtectedAsset
         self.isMusic = isMusic
+        self.isAudiobook = isAudiobook
         self.dateAddedMillis = dateAddedMillis
     }
 }
@@ -78,7 +83,7 @@ public struct MediaLibraryPlaylistInput: Equatable, Sendable {
     }
 }
 
-/// A playlist whose entries have been filtered to owned, playable songs on the device.
+/// A playlist whose entries have been filtered to playable songs in the scan.
 public struct MediaLibraryPlaylist: Equatable, Sendable {
     public var ref: MediaLibraryPlaylistRef
     public var trackIDs: [TrackID]
@@ -89,29 +94,40 @@ public struct MediaLibraryPlaylist: Equatable, Sendable {
     }
 }
 
-/// The owned, on-device, DRM-free portion of the iPhone's iTunes / Music library.
+/// Result of scanning the iPhone's iTunes / Music library.
 public struct MediaLibraryScan: Equatable, Sendable {
     public var tracks: [Track]
+    public var audiobooks: [Track]
     public var urls: [TrackID: URL]
     public var durations: [TrackID: TimeInterval]
     public var playlists: [MediaLibraryPlaylist]
+    /// Number of included tracks that play via the system Music player (cloud or DRM).
+    public var cloudIncluded: Int
+    /// Number of undownloaded cloud items in the library (whether included or skipped).
+    public var undownloadedCount: Int
     public var skippedCloud: Int
     public var skippedProtected: Int
     public var skippedUnavailable: Int
 
     public init(
         tracks: [Track] = [],
+        audiobooks: [Track] = [],
         urls: [TrackID: URL] = [:],
         durations: [TrackID: TimeInterval] = [:],
         playlists: [MediaLibraryPlaylist] = [],
+        cloudIncluded: Int = 0,
+        undownloadedCount: Int = 0,
         skippedCloud: Int = 0,
         skippedProtected: Int = 0,
         skippedUnavailable: Int = 0
     ) {
         self.tracks = tracks
+        self.audiobooks = audiobooks
         self.urls = urls
         self.durations = durations
         self.playlists = playlists
+        self.cloudIncluded = cloudIncluded
+        self.undownloadedCount = undownloadedCount
         self.skippedCloud = skippedCloud
         self.skippedProtected = skippedProtected
         self.skippedUnavailable = skippedUnavailable
@@ -124,16 +140,47 @@ public struct MediaLibraryScan: Equatable, Sendable {
     }
 }
 
-/// Stable track identifier for an owned item in the iPhone's iTunes / Music library.
-public func mediaLibraryTrackID(persistentID: UInt64) -> TrackID? {
+/// Stable track identifier for an item in the iPhone's iTunes / Music library.
+public func mediaLibraryTrackID(
+    persistentID: UInt64,
+    cloud: Bool = false,
+    audiobook: Bool = false
+) -> TrackID? {
     guard persistentID != 0 else { return nil }
-    return TrackID(rawValue: "itunes-" + String(persistentID, radix: 16))
+    let prefix: String
+    switch (cloud, audiobook) {
+    case (false, false): prefix = "itunes-"
+    case (false, true): prefix = "itunes-book-"
+    case (true, false): prefix = "apple-"
+    case (true, true): prefix = "apple-book-"
+    }
+    return TrackID(rawValue: prefix + String(persistentID, radix: 16))
 }
 
-/// Extracts the media library persistent ID from an `itunes-` track identifier.
+/// Extracts the media library persistent ID from any `itunes-` or `apple-` track identifier.
 public func mediaLibraryPersistentID(for id: TrackID) -> UInt64? {
-    guard id.isFromMediaLibrary else { return nil }
-    return UInt64(id.rawValue.dropFirst("itunes-".count), radix: 16)
+    for prefix in ["itunes-book-", "apple-book-", "itunes-", "apple-"] {
+        if id.rawValue.hasPrefix(prefix) {
+            return UInt64(id.rawValue.dropFirst(prefix.count), radix: 16)
+        }
+    }
+    return nil
+}
+
+/// Internal playback URL representing a cloud or DRM media item played through `MPMusicPlayerController`.
+public func appleMusicURL(persistentID: UInt64) -> URL? {
+    guard persistentID != 0 else { return nil }
+    return URL(string: "apple-music://item/" + String(persistentID, radix: 16))
+}
+
+/// Extracts the persistent ID from an `apple-music://item/<hex>` URL.
+public func appleMusicPersistentID(from url: URL) -> UInt64? {
+    guard url.scheme?.lowercased() == "apple-music",
+          url.host?.lowercased() == "item"
+    else { return nil }
+    let hex = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    guard !hex.isEmpty else { return nil }
+    return UInt64(hex, radix: 16)
 }
 
 /// Whether a media library asset address refers to local audio on this iPhone, never the network.
@@ -143,34 +190,56 @@ public func mediaLibraryURLIsPlayable(_ url: URL?) -> Bool {
 }
 
 /// Infers the audio format label from a local `ipod-library://` or file URL.
-public func mediaLibraryFormat(assetURL: URL) -> AudioFormat {
-    AudioFormat.from(extension: assetURL.pathExtension) ?? .m4a
+public func mediaLibraryFormat(assetURL: URL, audiobook: Bool = false) -> AudioFormat {
+    if let parsed = AudioFormat.from(extension: assetURL.pathExtension) { return parsed }
+    return audiobook ? .m4b : .m4a
 }
 
-/// Converts one local, DRM-free music item into a 1Pod track. Cloud-only, copy-protected,
-/// non-music, or missing-asset entries return nil.
-public func mediaLibraryTrack(from item: MediaLibraryItem) -> Track? {
-    guard item.isMusic,
-          !item.isCloudItem,
-          !item.hasProtectedAsset,
-          let url = item.assetURL,
-          mediaLibraryURLIsPlayable(url),
-          let id = mediaLibraryTrackID(persistentID: item.persistentID)
-    else { return nil }
+/// Converts one media library item into a 1Pod track.
+/// - When `allowCloud` is false, only downloaded, DRM-free local assets (`ipod-library://` / file) are accepted.
+/// - When `allowCloud` is true, undownloaded iCloud purchases and DRM/Apple Music items are also accepted
+///   under an `apple-` track ID for playback through the system Music player.
+public func mediaLibraryTrack(
+    from item: MediaLibraryItem,
+    allowCloud: Bool = false
+) -> (track: Track, url: URL, usesAppleMusicPlayer: Bool)? {
+    guard item.isMusic || item.isAudiobook, item.persistentID != 0 else { return nil }
+    let audiobook = item.isAudiobook && !item.isMusic
+
+    let localPlayable = !item.isCloudItem && !item.hasProtectedAsset && mediaLibraryURLIsPlayable(item.assetURL)
+    let url: URL
+    let usesApplePlayer: Bool
+    if localPlayable, let local = item.assetURL {
+        url = local
+        usesApplePlayer = false
+    } else if allowCloud, item.isCloudItem || item.hasProtectedAsset, let cloudURL = appleMusicURL(persistentID: item.persistentID) {
+        url = cloudURL
+        usesApplePlayer = true
+    } else {
+        return nil
+    }
+
+    guard let id = mediaLibraryTrackID(persistentID: item.persistentID, cloud: usesApplePlayer, audiobook: audiobook) else {
+        return nil
+    }
 
     let title = trimmedText(item.title) ?? "Untitled"
     let rawArtist = trimmedText(item.artist)
     let rawAlbumArtist = trimmedText(item.albumArtist)
     let artist = rawArtist ?? rawAlbumArtist ?? "Unknown artist"
-    let album = trimmedText(item.album) ?? "Untitled"
+    let album = trimmedText(item.album) ?? (audiobook ? title : "Untitled")
     let albumArtist = rawAlbumArtist ?? (item.isCompilation ? "Various Artists" : "")
     let disc = max(1, item.disc)
     let trackNumber = max(0, item.trackNumber)
-    let format = mediaLibraryFormat(assetURL: url)
+    let format: AudioFormat = usesApplePlayer
+        ? (audiobook ? .m4b : .m4a)
+        : mediaLibraryFormat(assetURL: url, audiobook: audiobook)
     let grouping = albumArtist.isEmpty ? artist : albumArtist
-    let path = "iTunes/\(safePathPart(grouping, or: "Unknown artist"))/\(safePathPart(album, or: "Untitled"))/\(safePathPart(title, or: "Untitled")).\(format.rawValue)"
+    let rootFolder = audiobook ? "Audiobooks" : "iTunes"
+    let displayFolder = audiobook ? "iTunes audiobooks" : "iTunes library"
+    let path = "\(rootFolder)/\(safePathPart(grouping, or: "Unknown artist"))/\(safePathPart(album, or: "Untitled"))/\(safePathPart(title, or: "Untitled")).\(format.rawValue)"
 
-    return Track(
+    let track = Track(
         id: id,
         collection: .owned,
         relativePath: path,
@@ -183,67 +252,93 @@ public func mediaLibraryTrack(from item: MediaLibraryItem) -> Track? {
         disc: disc,
         trackNumber: trackNumber,
         format: format,
-        folder: "iTunes library",
+        folder: displayFolder,
         available: true
     )
+    return (track, url, usesApplePlayer)
 }
 
-/// Filters a device's iTunes / Music library down to owned, downloaded, DRM-free songs and
-/// playlists that contain them. Tracks are sorted oldest-first by date added so smart
-/// playlists such as Recently Added list newest additions at the top.
+/// Backward-compatible convenience returning the local DRM-free `Track` for a media item.
+public func mediaLibraryTrack(from item: MediaLibraryItem) -> Track? {
+    mediaLibraryTrack(from: item, allowCloud: false)?.track
+}
+
+/// Filters a device's iTunes / Music library into songs, audiobooks, and playlists.
+/// Tracks are sorted oldest-first by date added so smart playlists such as Recently Added
+/// list newest additions at the top.
 public func buildMediaLibraryCatalog(
     items: [MediaLibraryItem],
-    playlists: [MediaLibraryPlaylistInput] = []
+    playlists: [MediaLibraryPlaylistInput] = [],
+    includeCloudAndProtected: Bool = false
 ) -> MediaLibraryScan {
-    var accepted: [(item: MediaLibraryItem, track: Track, url: URL)] = []
+    var acceptedMusic: [(item: MediaLibraryItem, track: Track, url: URL)] = []
+    var acceptedBooks: [(item: MediaLibraryItem, track: Track, url: URL)] = []
+    var musicByPID: [UInt64: TrackID] = [:]
     var seenTracks: Set<TrackID> = []
+    var cloudIncluded = 0
+    var undownloadedCount = 0
     var skippedCloud = 0
     var skippedProtected = 0
     var skippedUnavailable = 0
 
-    for item in items where item.isMusic {
+    for item in items where item.isMusic || item.isAudiobook {
+        if item.isCloudItem { undownloadedCount += 1 }
+        if let resolved = mediaLibraryTrack(from: item, allowCloud: includeCloudAndProtected) {
+            guard seenTracks.insert(resolved.track.id).inserted else { continue }
+            if resolved.usesAppleMusicPlayer { cloudIncluded += 1 }
+            if resolved.track.isAudiobook {
+                acceptedBooks.append((item, resolved.track, resolved.url))
+            } else {
+                acceptedMusic.append((item, resolved.track, resolved.url))
+                musicByPID[item.persistentID] = resolved.track.id
+            }
+            continue
+        }
+        // Skipped item: record why.
         if item.hasProtectedAsset {
             skippedProtected += 1
-            continue
-        }
-        if item.isCloudItem {
+        } else if item.isCloudItem {
             skippedCloud += 1
-            continue
-        }
-        guard let url = item.assetURL, mediaLibraryURLIsPlayable(url), let track = mediaLibraryTrack(from: item) else {
+        } else {
             skippedUnavailable += 1
-            continue
         }
-        guard seenTracks.insert(track.id).inserted else { continue }
-        accepted.append((item, track, url))
     }
 
-    accepted.sort { lhs, rhs in
-        if lhs.item.dateAddedMillis != rhs.item.dateAddedMillis {
-            return lhs.item.dateAddedMillis < rhs.item.dateAddedMillis
+    func sortEntries(_ list: inout [(item: MediaLibraryItem, track: Track, url: URL)]) {
+        list.sort { lhs, rhs in
+            if lhs.item.dateAddedMillis != rhs.item.dateAddedMillis {
+                return lhs.item.dateAddedMillis < rhs.item.dateAddedMillis
+            }
+            let albumOrder = lhs.track.album.localizedStandardCompare(rhs.track.album)
+            if albumOrder != .orderedSame { return albumOrder == .orderedAscending }
+            if lhs.track.disc != rhs.track.disc { return lhs.track.disc < rhs.track.disc }
+            if lhs.track.trackNumber != rhs.track.trackNumber { return lhs.track.trackNumber < rhs.track.trackNumber }
+            let titleOrder = lhs.track.title.localizedStandardCompare(rhs.track.title)
+            if titleOrder != .orderedSame { return titleOrder == .orderedAscending }
+            return lhs.item.persistentID < rhs.item.persistentID
         }
-        let albumOrder = lhs.track.album.localizedStandardCompare(rhs.track.album)
-        if albumOrder != .orderedSame { return albumOrder == .orderedAscending }
-        if lhs.track.disc != rhs.track.disc { return lhs.track.disc < rhs.track.disc }
-        if lhs.track.trackNumber != rhs.track.trackNumber { return lhs.track.trackNumber < rhs.track.trackNumber }
-        let titleOrder = lhs.track.title.localizedStandardCompare(rhs.track.title)
-        if titleOrder != .orderedSame { return titleOrder == .orderedAscending }
-        return lhs.item.persistentID < rhs.item.persistentID
     }
+
+    sortEntries(&acceptedMusic)
+    sortEntries(&acceptedBooks)
 
     var tracks: [Track] = []
+    var audiobooks: [Track] = []
     var urls: [TrackID: URL] = [:]
     var durations: [TrackID: TimeInterval] = [:]
-    tracks.reserveCapacity(accepted.count)
-    urls.reserveCapacity(accepted.count)
-    durations.reserveCapacity(accepted.count)
 
-    for entry in accepted {
+    for entry in acceptedMusic {
         tracks.append(entry.track)
         urls[entry.track.id] = entry.url
-        let seconds = entry.item.duration
-        if seconds.isFinite, seconds > 0 {
-            durations[entry.track.id] = seconds
+        if entry.item.duration.isFinite, entry.item.duration > 0 {
+            durations[entry.track.id] = entry.item.duration
+        }
+    }
+    for entry in acceptedBooks {
+        audiobooks.append(entry.track)
+        urls[entry.track.id] = entry.url
+        if entry.item.duration.isFinite, entry.item.duration > 0 {
+            durations[entry.track.id] = entry.item.duration
         }
     }
 
@@ -255,10 +350,7 @@ public func buildMediaLibraryCatalog(
         guard seenPlaylists.insert(playlistID).inserted else { continue }
         var seenInPlaylist: Set<TrackID> = []
         let trackIDs = input.itemPersistentIDs.compactMap { pid -> TrackID? in
-            guard let id = mediaLibraryTrackID(persistentID: pid),
-                  seenTracks.contains(id),
-                  seenInPlaylist.insert(id).inserted
-            else { return nil }
+            guard let id = musicByPID[pid], seenInPlaylist.insert(id).inserted else { return nil }
             return id
         }
         guard !trackIDs.isEmpty else { continue }
@@ -270,9 +362,12 @@ public func buildMediaLibraryCatalog(
 
     return MediaLibraryScan(
         tracks: tracks,
+        audiobooks: audiobooks,
         urls: urls,
         durations: durations,
         playlists: resolvedPlaylists,
+        cloudIncluded: cloudIncluded,
+        undownloadedCount: undownloadedCount,
         skippedCloud: skippedCloud,
         skippedProtected: skippedProtected,
         skippedUnavailable: skippedUnavailable
@@ -280,28 +375,35 @@ public func buildMediaLibraryCatalog(
 }
 
 /// Short status banner describing what a scan of the iTunes / Music library found.
-public func mediaLibraryNotice(_ scan: MediaLibraryScan) -> String {
+public func mediaLibraryNotice(_ scan: MediaLibraryScan, cloudEnabled: Bool = false) -> String {
     let found = scan.tracks.count
-    if found > 0 {
-        let songs = "\(found) \(found == 1 ? "song" : "songs") from iTunes library"
+    let books = scan.audiobooks.count
+    if found > 0 || books > 0 {
+        var headParts: [String] = []
+        if found > 0 { headParts.append("\(found) \(found == 1 ? "song" : "songs")") }
+        if books > 0 { headParts.append("\(books) \(books == 1 ? "audiobook" : "audiobooks")") }
+        let head = headParts.joined(separator: ", ") + " from iTunes library"
+        if cloudEnabled {
+            return scan.cloudIncluded > 0 ? "\(head) · \(scan.cloudIncluded) cloud/Apple Music" : head
+        }
         let skipped = scan.skippedTotal
-        guard skipped > 0 else { return songs }
+        guard skipped > 0 else { return head }
         if scan.skippedCloud > 0 && scan.skippedProtected == 0 && scan.skippedUnavailable == 0 {
-            return "\(songs) · \(scan.skippedCloud) not downloaded"
+            return "\(head) · \(scan.skippedCloud) not downloaded"
         }
         if scan.skippedProtected > 0 && scan.skippedCloud == 0 && scan.skippedUnavailable == 0 {
-            return "\(songs) · \(scan.skippedProtected) copy-protected skipped"
+            return "\(head) · \(scan.skippedProtected) copy-protected skipped"
         }
-        return "\(songs) · \(skipped) cloud or protected skipped"
+        return "\(head) · \(skipped) cloud or protected skipped"
     }
     if scan.skippedCloud > 0 && scan.skippedProtected == 0 {
-        return "No downloaded iTunes songs found. Download purchases in Music first."
+        return "No downloaded iTunes songs found. Turn on Cloud & Apple Music, or download purchases in Music."
     }
     if scan.skippedProtected > 0 && scan.skippedCloud == 0 {
-        return "Only copy-protected or Apple Music tracks found. 1Pod plays owned, DRM-free music."
+        return "Only Apple Music or DRM tracks found. Turn on Cloud & Apple Music to play them here."
     }
     if scan.skippedTotal > 0 {
-        return "No owned, downloaded songs found. Download iTunes purchases in Music; Apple Music streams are not included."
+        return "No local DRM-free songs found. Turn on Cloud & Apple Music to stream your library here."
     }
     return "No songs in this iPhone's iTunes library."
 }

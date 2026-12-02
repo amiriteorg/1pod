@@ -21,7 +21,7 @@
 <h2>What stays on your iPhone</h2>
 <ul>
 <li>The audio files you import, and the index 1Pod builds from them.</li>
-<li>Your settings, play counts, ratings and the place you stopped in a track.</li>
+<li>Your settings, play counts, ratings, audiobook bookmarks and the place you stopped in a track.</li>
 <li>Photos you take with the Camera under Extras. They are saved inside 1Pod, not to your photo library.</li>
 <li>The podcasts you follow and the episodes you download.</li>
 <li>If you connect a Nextcloud server: its address, your user name and an app password, kept in the iPhone's keychain. The app password comes from your server's own sign-in page. 1Pod never sees your real password, and you can revoke the app password on your server at any time.</li>
@@ -37,6 +37,7 @@
 <tr><td>Nextcloud, if you connect one</td><td>Requests for your folders and files, with your app password</td><td>Your own Nextcloud server, over HTTPS only</td></tr>
 <tr><td>Music server, if you connect one</td><td>Requests for your artists, albums, playlists, covers and songs, with your user name and that key. When a song counts as played, a note saying so.</td><td>Your own server, over HTTPS only</td></tr>
 <tr><td>A radio station on your music server's list, if you play one</td><td>A request for its stream. Nothing about your account.</td><td>The station's own host, over HTTPS only</td></tr>
+<tr><td>Cloud &amp; Apple Music, which is off until you turn it on under Import › iTunes library</td><td>Playback of undownloaded iCloud purchases or Apple Music library items, handled by iOS's built-in MediaPlayer</td><td>Apple, through iOS</td></tr>
 </tbody></table>
 <p>Like any service you connect to, these can see your IP address, and they have their own privacy policies. 1Pod sends them no identifier, and nothing about you or your device beyond what the request needs.</p>
 <p>Playing files on your iPhone uses no network at all.</p>
@@ -44,7 +45,7 @@
 <ul>
 <li><strong>Camera</strong>, only if you open Camera under Extras. Nothing from it leaves your iPhone.</li>
 <li><strong>Files</strong>, for the audio files or folder you pick to import.</li>
-<li><strong>Media &amp; Apple Music</strong>, only if you connect your iTunes library under Import music. 1Pod reads owned, DRM-free songs and playlists already stored on your iPhone and plays them locally without copying them. Nothing from your library leaves your iPhone.</li>
+<li><strong>Media &amp; Apple Music</strong>, only if you connect your iTunes library under Import. By default 1Pod reads only owned, downloaded, DRM-free songs, audiobooks and playlists stored on your iPhone and plays them locally without copying them. If you also turn on Cloud &amp; Apple Music, iOS's built-in music player streams undownloaded iCloud or Apple Music library tracks on your behalf. Nothing from your library is sent to us.</li>
 </ul>
 <h2>This website</h2>
 <p>1pod.app is a few static pages. It sets no cookies, runs no scripts and no analytics, and loads nothing from other sites. It is served by Cloudflare, which, like any host, receives your IP address and the page you asked for in order to deliver it.</p>

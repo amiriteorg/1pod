@@ -15,8 +15,19 @@ public struct TrackID: Hashable, Codable, Sendable {
     /// An internet radio station from the listener's music server's list. It plays from the station.
     public var isRadio: Bool { rawValue.hasPrefix("radio-") }
 
-    /// An owned song in the iPhone's iTunes / Music library, played directly from it without copying.
-    public var isFromMediaLibrary: Bool { rawValue.hasPrefix("itunes-") }
+    /// An owned, downloaded, DRM-free item in the iPhone's iTunes / Music library (`ipod-library://`).
+    public var isFromLocalMediaLibrary: Bool { rawValue.hasPrefix("itunes-") }
+
+    /// A cloud or DRM item in the listener's iTunes / Apple Music library, played via system Music player when opted in.
+    public var isFromAppleMusic: Bool { rawValue.hasPrefix("apple-") }
+
+    /// Any song or audiobook from the iPhone's iTunes / Music library (local or opted-in cloud).
+    public var isFromMediaLibrary: Bool { isFromLocalMediaLibrary || isFromAppleMusic }
+
+    /// An audiobook entry read from the iPhone's iTunes / Music library.
+    public var isMediaAudiobook: Bool {
+        rawValue.hasPrefix("itunes-book-") || rawValue.hasPrefix("apple-book-")
+    }
 }
 
 public enum CollectionKind: String, Codable, Sendable, CaseIterable {
@@ -25,7 +36,7 @@ public enum CollectionKind: String, Codable, Sendable, CaseIterable {
 }
 
 public enum AudioFormat: String, Codable, Sendable, CaseIterable {
-    case mp3, flac, m4a, mp4a, wav, aiff, aif, aac, ogg, opus, alac
+    case mp3, flac, m4a, m4b, mp4a, wav, aiff, aif, aac, ogg, opus, alac
 
     public var label: String { rawValue.uppercased() }
 
@@ -174,6 +185,11 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
     public var server: Bool
     /// True while the listener has connected their iPhone's iTunes / Music library of owned, DRM-free songs.
     public var mediaLibrary: Bool
+    /// Off until the listener opts in. When on, undownloaded iCloud purchases and Apple Music library items
+    /// also appear and play directly via the system Music player without needing to be downloaded first.
+    public var appleMusicCloud: Bool
+    /// Playback speed for audiobooks. Music always plays at 1.0×.
+    public var audiobookSpeed: AudiobookSpeed
 
     public init(
         shell: ShellFinish = .violet,
@@ -187,7 +203,9 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         lowered: Bool = false,
         hapticStrength: HapticStrength = .medium,
         server: Bool = false,
-        mediaLibrary: Bool = false
+        mediaLibrary: Bool = false,
+        appleMusicCloud: Bool = false,
+        audiobookSpeed: AudiobookSpeed = .x1_0
     ) {
         self.shell = shell
         self.wheel = wheel
@@ -201,10 +219,12 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         self.hapticStrength = hapticStrength
         self.server = server
         self.mediaLibrary = mediaLibrary
+        self.appleMusicCloud = appleMusicCloud
+        self.audiobookSpeed = audiobookSpeed
     }
 
     private enum CodingKeys: String, CodingKey {
-        case shell, wheel, lcd, haptics, clicks, material, lookup, dim, lowered, hapticStrength, server, mediaLibrary
+        case shell, wheel, lcd, haptics, clicks, material, lookup, dim, lowered, hapticStrength, server, mediaLibrary, appleMusicCloud, audiobookSpeed
     }
 
     public init(from decoder: Decoder) throws {
@@ -221,6 +241,8 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         hapticStrength = try box.decodeIfPresent(HapticStrength.self, forKey: .hapticStrength) ?? .medium
         server = try box.decodeIfPresent(Bool.self, forKey: .server) ?? false
         mediaLibrary = try box.decodeIfPresent(Bool.self, forKey: .mediaLibrary) ?? false
+        appleMusicCloud = try box.decodeIfPresent(Bool.self, forKey: .appleMusicCloud) ?? false
+        audiobookSpeed = try box.decodeIfPresent(AudiobookSpeed.self, forKey: .audiobookSpeed) ?? .x1_0
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -237,6 +259,8 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         try box.encode(hapticStrength, forKey: .hapticStrength)
         try box.encode(server, forKey: .server)
         try box.encode(mediaLibrary, forKey: .mediaLibrary)
+        try box.encode(appleMusicCloud, forKey: .appleMusicCloud)
+        try box.encode(audiobookSpeed, forKey: .audiobookSpeed)
     }
 }
 
@@ -290,6 +314,16 @@ public struct Track: Equatable, Codable, Sendable, Identifiable {
 
     public var groupingArtist: String {
         albumArtist.isEmpty ? artist : albumArtist
+    }
+
+    /// True when this track belongs in Audiobooks rather than Music: `.m4b` files, tracks
+    /// imported under `Audiobooks/`, or audiobooks from the iPhone's iTunes / Music library.
+    public var isAudiobook: Bool {
+        format == .m4b
+            || id.isMediaAudiobook
+            || relativePath.hasPrefix("Audiobooks/")
+            || folder == "Audiobooks"
+            || folder.hasPrefix("Audiobooks/")
     }
 }
 

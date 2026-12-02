@@ -69,19 +69,25 @@ final class NavigationPlaybackTests: XCTestCase {
 
     func testMenuOrderReachesImport() {
         let track = sampleTrack(id: "a")
-        var state = NavigationState(surface: .player, page: .home(index: 5), collection: .demo, selectedTrackID: track.id)
+        var state = NavigationState(surface: .player, page: .home(index: 4), collection: .demo, selectedTrackID: track.id)
         state = reduce(state, .select, tracks: [track]).state
         XCTAssertEqual(state.page, .importMusic(index: 0))
         let folder = reduce(state, .wheel(1), tracks: [track])
         XCTAssertEqual(folder.state.page, .importMusic(index: 1))
         XCTAssertEqual(reduce(folder.state, .select, tracks: [track]).effect.present, .folder)
+        let audiobook = reduce(folder.state, .wheel(1), tracks: [track])
+        XCTAssertEqual(audiobook.state.page, .importMusic(index: 2))
+        XCTAssertEqual(reduce(audiobook.state, .select, tracks: [track]).effect.present, .audiobookFiles)
+        let audiobookFolder = reduce(audiobook.state, .wheel(1), tracks: [track])
+        XCTAssertEqual(audiobookFolder.state.page, .importMusic(index: 3))
+        XCTAssertEqual(reduce(audiobookFolder.state, .select, tracks: [track]).effect.present, .audiobookFolder)
     }
 
     func testExtrasOpenFromHomeAndMenuBacksOutOfAnApp() {
         let track = sampleTrack(id: "a")
         let home = menuRows(page: .home(index: 0), tracks: [track], collection: .demo, settings: PlayerSettings())
         let extrasRow = try! XCTUnwrap(home.firstIndex { $0.action == .openExtras })
-        XCTAssertEqual(home[5].action, .openImport)
+        XCTAssertEqual(home[4].action, .openImport)
         XCTAssertEqual(home.last?.action, .openSettings)
 
         var state = NavigationState(surface: .player, page: .home(index: extrasRow), collection: .demo, selectedTrackID: track.id)
@@ -111,7 +117,10 @@ final class NavigationPlaybackTests: XCTestCase {
         let track = sampleTrack(id: "a")
         let home = menuRows(page: .home(index: 0), tracks: [track], collection: .demo, settings: PlayerSettings())
         let row = try XCTUnwrap(home.firstIndex { $0.action == .openPodcasts })
-        XCTAssertEqual(home.map(\.title), ["Now Playing", "Album Shelf", "Artists", "Songs", "Folders", "Import music", "Playlists", "Search", "Podcasts", "Extras", "Settings"])
+        XCTAssertEqual(home.map(\.title), ["Now Playing", "Music", "Audiobooks", "Podcasts", "Import", "Extras", "Settings"])
+
+        let music = menuRows(page: .music(index: 0), tracks: [track], collection: .demo, settings: PlayerSettings())
+        XCTAssertEqual(music.map(\.title), ["Album Shelf", "Playlists", "Artists", "Songs", "Folders", "Search"])
 
         var state = NavigationState(surface: .player, page: .home(index: row), collection: .demo, selectedTrackID: track.id)
         state = reduce(state, .select, tracks: [track]).state
@@ -368,14 +377,14 @@ final class NavigationPlaybackTests: XCTestCase {
 
         // The page for a folder, and the way back out of it.
         let track = sampleTrack(id: "a")
-        var state = NavigationState(surface: .player, page: .importMusic(index: 3), collection: .demo, selectedTrackID: track.id)
-        XCTAssertEqual(menuRows(page: state.page, tracks: [track], collection: .demo, settings: PlayerSettings()).map(\.title), ["Add audio files", "Add folder", "iTunes library", "Nextcloud", "Music server", "Open my collection"])
+        var state = NavigationState(surface: .player, page: .importMusic(index: 5), collection: .demo, selectedTrackID: track.id)
+        XCTAssertEqual(menuRows(page: state.page, tracks: [track], collection: .demo, settings: PlayerSettings()).map(\.title), ["Add audio files", "Add folder", "Add audiobook", "Add audiobook folder", "iTunes library", "Nextcloud", "Music server", "Open my collection"])
         state = reduce(state, .select, tracks: [track]).state
         XCTAssertEqual(state.page, .cloud("", index: 0))
         XCTAssertEqual(state.page.title, "Nextcloud")
         XCTAssertEqual(Page.cloud("Music/Low Tide", index: 3).title, "Low Tide")
         XCTAssertEqual(Page.cloud("Music", index: 3).replacingIndex(1), .cloud("Music", index: 1))
-        XCTAssertEqual(reduce(state, .menu, tracks: [track]).state.page, .importMusic(index: 3))
+        XCTAssertEqual(reduce(state, .menu, tracks: [track]).state.page, .importMusic(index: 5))
     }
 
     func testPlaybackOfOwnedFilesPauseSeekSkipAndRestore() throws {

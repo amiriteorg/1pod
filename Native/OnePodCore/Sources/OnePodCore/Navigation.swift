@@ -24,13 +24,19 @@ public enum ExtraApp: String, Codable, Equatable, Sendable, CaseIterable {
 
 public enum Page: Equatable, Codable, Sendable {
     case home(index: Int)
+    /// Music browsing hub: Album Shelf, Playlists, Artists, Songs, Folders, Search.
+    case music(index: Int)
     case shelf(index: Int)
     case album(AlbumKey, index: Int)
     case songs(index: Int)
     case artists(index: Int)
     case artist(String, index: Int)
+    case artistSongs(String, index: Int)
     case folders(index: Int)
     case folder(String, index: Int)
+    /// Audiobooks hub and individual book screen (chapters / parts / resume). The app supplies the rows.
+    case audiobooks(index: Int)
+    case audiobook(BookKey, index: Int)
     case settings(index: Int)
     case importMusic(index: Int)
     case extras(index: Int)
@@ -51,7 +57,7 @@ public enum Page: Equatable, Codable, Sendable {
     case cloud(String, index: Int)
     /// A place on the listener's own music server. The app supplies the rows.
     case server(ServerPlace, index: Int)
-    /// The iPhone's own iTunes / Music library of owned, DRM-free music. The app supplies the rows.
+    /// The iPhone's own iTunes / Music library of owned, DRM-free music (and optional cloud playback).
     case mediaLibrary(index: Int)
     /// A playlist synced or built in the iPhone's iTunes / Music library. The app supplies the rows.
     case mediaPlaylist(MediaLibraryPlaylistRef, index: Int)
@@ -59,9 +65,9 @@ public enum Page: Equatable, Codable, Sendable {
 
     public var index: Int {
         switch self {
-        case .home(let index), .shelf(let index), .songs(let index), .artists(let index), .folders(let index), .settings(let index), .importMusic(let index), .extras(let index), .podcasts(let index), .podcastSearch(let index), .search(let index), .playlists(let index), .icons(let index), .mediaLibrary(let index):
+        case .home(let index), .music(let index), .shelf(let index), .songs(let index), .artists(let index), .folders(let index), .audiobooks(let index), .settings(let index), .importMusic(let index), .extras(let index), .podcasts(let index), .podcastSearch(let index), .search(let index), .playlists(let index), .icons(let index), .mediaLibrary(let index):
             return index
-        case .album(_, let index), .artist(_, let index), .folder(_, let index), .podcastShow(_, let index), .playlist(_, let index), .cloud(_, let index), .server(_, let index), .mediaPlaylist(_, let index):
+        case .album(_, let index), .artist(_, let index), .artistSongs(_, let index), .folder(_, let index), .audiobook(_, let index), .podcastShow(_, let index), .playlist(_, let index), .cloud(_, let index), .server(_, let index), .mediaPlaylist(_, let index):
             return index
         case .nowPlaying, .extra, .artistInfo, .about:
             return 0
@@ -71,13 +77,17 @@ public enum Page: Equatable, Codable, Sendable {
     public func replacingIndex(_ index: Int) -> Page {
         switch self {
         case .home: return .home(index: index)
+        case .music: return .music(index: index)
         case .shelf: return .shelf(index: index)
         case .album(let key, _): return .album(key, index: index)
         case .songs: return .songs(index: index)
         case .artists: return .artists(index: index)
         case .artist(let name, _): return .artist(name, index: index)
+        case .artistSongs(let name, _): return .artistSongs(name, index: index)
         case .folders: return .folders(index: index)
         case .folder(let name, _): return .folder(name, index: index)
+        case .audiobooks: return .audiobooks(index: index)
+        case .audiobook(let key, _): return .audiobook(key, index: index)
         case .settings: return .settings(index: index)
         case .importMusic: return .importMusic(index: index)
         case .extras: return .extras(index: index)
@@ -102,13 +112,17 @@ public enum Page: Equatable, Codable, Sendable {
     public var title: String {
         switch self {
         case .home: return "1Pod"
+        case .music: return "Music"
         case .shelf: return "Album Shelf"
         case .album(let key, _): return key.title
         case .songs: return "Songs"
         case .artists: return "Artists"
         case .artist(let name, _): return name
+        case .artistSongs(let name, _): return name
         case .folders: return "Folders"
         case .folder(let name, _): return name
+        case .audiobooks: return "Audiobooks"
+        case .audiobook(let key, _): return key.title
         case .settings: return "Settings"
         case .importMusic: return "Import"
         case .extras: return "Extras"
@@ -194,6 +208,8 @@ public enum TransportRequest: Equatable, Sendable {
 public enum ImportPresentation: Equatable, Sendable {
     case files
     case folder
+    case audiobookFiles
+    case audiobookFolder
 }
 
 public struct NavEffect: Equatable, Sendable {
@@ -214,6 +230,7 @@ public enum NavCommand: Equatable, Sendable {
     case previous
     case next
     case openImport
+    case openMediaLibrary
     case openSettings
     case openAlbum(AlbumKey)
     case play(TrackID)
@@ -223,8 +240,11 @@ public enum NavCommand: Equatable, Sendable {
 
 public enum MenuAction: Equatable, Sendable {
     case openNowPlaying
+    case openMusic
+    case openAudiobooks
     case openShelf
     case openArtists
+    case openArtistSongs(String)
     case openSongs
     case openFolders
     case openImport
@@ -251,6 +271,8 @@ public enum MenuAction: Equatable, Sendable {
     case openFolder(String)
     case addFiles
     case addFolder
+    case addAudiobookFiles
+    case addAudiobookFolder
     case toggleCollection
     case cycleShell
     case cycleWheel
@@ -275,17 +297,22 @@ public func menuRows(page: Page, tracks: [Track], collection: CollectionKind, se
     case .home:
         return [
             MenuRow(title: "Now Playing", hint: "›", action: .openNowPlaying),
+            MenuRow(title: "Music", hint: "›", action: .openMusic),
+            MenuRow(title: "Audiobooks", hint: "›", action: .openAudiobooks),
+            MenuRow(title: "Podcasts", hint: "›", action: .openPodcasts),
+        ] + (settings.server ? [MenuRow(title: "Music server", hint: "›", action: .openServer)] : []) + [
+            MenuRow(title: "Import", hint: "›", action: .openImport),
+            MenuRow(title: "Extras", hint: "›", action: .openExtras),
+            MenuRow(title: "Settings", hint: "›", action: .openSettings),
+        ]
+    case .music:
+        return [
             MenuRow(title: "Album Shelf", hint: "›", action: .openShelf),
+            MenuRow(title: "Playlists", hint: "›", action: .openPlaylists),
             MenuRow(title: "Artists", hint: "›", action: .openArtists),
             MenuRow(title: "Songs", hint: "›", action: .openSongs),
             MenuRow(title: "Folders", hint: "›", action: .openFolders),
-        ] + (settings.server ? [MenuRow(title: "Music server", hint: "›", action: .openServer)] : []) + [
-            MenuRow(title: "Import music", hint: "›", action: .openImport),
-            MenuRow(title: "Playlists", hint: "›", action: .openPlaylists),
             MenuRow(title: "Search", hint: "›", action: .openSearch),
-            MenuRow(title: "Podcasts", hint: "›", action: .openPodcasts),
-            MenuRow(title: "Extras", hint: "›", action: .openExtras),
-            MenuRow(title: "Settings", hint: "›", action: .openSettings),
         ]
     case .songs:
         return tracks.map { MenuRow(title: $0.title, hint: $0.format.label, action: .play($0.id)) }
@@ -295,8 +322,19 @@ public func menuRows(page: Page, tracks: [Track], collection: CollectionKind, se
     case .artists:
         return unique(tracks.map(\.artist)).map { MenuRow(title: $0, hint: "›", action: .openArtist($0)) }
     case .artist(let name, _):
-        return tracks.filter { $0.artist == name }.map { MenuRow(title: $0.title, hint: $0.format.label, action: .play($0.id)) }
+        let songs = tracks.filter { $0.artist == name }
+        let albums = groupAlbums(songs)
+        if albums.count > 1 {
+            return albums.map { MenuRow(title: $0.title, hint: "›", action: .openAlbum($0.key)) }
+                + [
+                    MenuRow(title: "All songs", hint: "\(songs.count)", action: .openArtistSongs(name)),
+                    MenuRow(title: "About this artist", hint: "›", action: .openArtistInfo(name)),
+                ]
+        }
+        return songs.map { MenuRow(title: $0.title, hint: $0.format.label, action: .play($0.id)) }
             + [MenuRow(title: "About this artist", hint: "›", action: .openArtistInfo(name))]
+    case .artistSongs(let name, _):
+        return tracks.filter { $0.artist == name }.map { MenuRow(title: $0.title, hint: $0.format.label, action: .play($0.id)) }
     case .folders:
         return unique(tracks.map(\.folder)).map { MenuRow(title: $0, hint: "›", action: .openFolder($0)) }
     case .folder(let name, _):
@@ -318,17 +356,20 @@ public func menuRows(page: Page, tracks: [Track], collection: CollectionKind, se
         ]
     case .importMusic:
         let toggle = collection == .owned ? "Open demo collection" : "Open my collection"
+        let mediaHint = settings.mediaLibrary ? (settings.appleMusicCloud ? "Cloud" : "On") : "›"
         return [
             MenuRow(title: "Add audio files", hint: "›", action: .addFiles),
             MenuRow(title: "Add folder", hint: "›", action: .addFolder),
-            MenuRow(title: "iTunes library", hint: settings.mediaLibrary ? "On" : "›", action: .openMediaLibrary),
+            MenuRow(title: "Add audiobook", hint: "›", action: .addAudiobookFiles),
+            MenuRow(title: "Add audiobook folder", hint: "›", action: .addAudiobookFolder),
+            MenuRow(title: "iTunes library", hint: mediaHint, action: .openMediaLibrary),
             MenuRow(title: "Nextcloud", hint: "›", action: .openCloud),
             MenuRow(title: "Music server", hint: "›", action: .openServer),
             MenuRow(title: toggle, hint: "›", action: .toggleCollection),
         ]
     case .extras:
         return ExtraApp.allCases.map { MenuRow(title: $0.title, hint: "›", action: .openExtra($0)) }
-    case .shelf, .nowPlaying, .extra, .podcasts, .podcastSearch, .podcastShow, .search, .playlists, .playlist, .artistInfo, .about, .cloud, .server, .icons, .mediaLibrary, .mediaPlaylist:
+    case .shelf, .nowPlaying, .extra, .audiobooks, .audiobook, .podcasts, .podcastSearch, .podcastShow, .search, .playlists, .playlist, .artistInfo, .about, .cloud, .server, .icons, .mediaLibrary, .mediaPlaylist:
         return []
     }
 }
@@ -356,6 +397,10 @@ public func reduce(_ state: NavigationState, _ command: NavCommand, tracks: [Tra
         return side(&state, delta: 1, tracks: tracks)
     case .openImport:
         push(&state, .importMusic(index: 0))
+        state.surface = .player
+        return NavStep(state: state, effect: .none)
+    case .openMediaLibrary:
+        push(&state, .mediaLibrary(index: 0))
         state.surface = .player
         return NavStep(state: state, effect: .none)
     case .openSettings:
@@ -395,7 +440,7 @@ public func reduce(_ state: NavigationState, _ command: NavCommand, tracks: [Tra
     case .importFinished(let added):
         if added > 0 {
             state.collection = .owned
-            state.backStack = [.home(index: 3)]
+            state.backStack = [.home(index: 1), .music(index: 3)]
             state.page = .songs(index: 0)
             state.surface = .player
             state.selectedTrackID = tracks.first?.id
@@ -480,11 +525,20 @@ private func perform(_ state: inout NavigationState, _ action: MenuAction, track
     case .openNowPlaying:
         push(&state, .nowPlaying(seekMode: false))
         return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
+    case .openMusic:
+        push(&state, .music(index: 0))
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
+    case .openAudiobooks:
+        push(&state, .audiobooks(index: 0))
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
     case .openShelf:
         push(&state, .shelf(index: 0))
         return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
     case .openArtists:
         push(&state, .artists(index: 0))
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
+    case .openArtistSongs(let name):
+        push(&state, .artistSongs(name, index: 0))
         return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
     case .openSongs:
         push(&state, .songs(index: 0))
@@ -571,6 +625,10 @@ private func perform(_ state: inout NavigationState, _ action: MenuAction, track
         return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: .files))
     case .addFolder:
         return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: .folder))
+    case .addAudiobookFiles:
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: .audiobookFiles))
+    case .addAudiobookFolder:
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: .audiobookFolder))
     case .toggleCollection:
         state.collection = state.collection == .owned ? .demo : .owned
         state.page = .home(index: 0)

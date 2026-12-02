@@ -23,13 +23,14 @@ public final class PlaybackController {
 
     public func play(_ track: Track, url: URL, collection: CollectionKind) throws {
         guard track.available else { return }
-        // Files on the phone play. So does an owned song in the iPhone's iTunes / Music library
-        // (ipod-library://), a song from the listener's own music server, or a radio station from
-        // its list streamed over HTTPS. Nothing else does: a track from the library never plays
-        // from the network.
-        let onDeviceLibrary = track.id.isFromMediaLibrary && url.scheme?.lowercased() == "ipod-library"
+        // Files on the phone play. So do local DRM-free iTunes items (ipod-library://),
+        // opted-in cloud/Apple Music items routed through the system Music player (apple-music://),
+        // and songs or radio stations from the listener's own music server streamed over HTTPS.
+        // Nothing else plays from the network.
+        let onDeviceLibrary = track.id.isFromLocalMediaLibrary && url.scheme?.lowercased() == "ipod-library"
+        let appleMusic = track.id.isFromAppleMusic && url.scheme?.lowercased() == "apple-music"
         let streamed = (track.id.isFromServer || track.id.isRadio) && url.scheme?.lowercased() == "https"
-        guard url.isFileURL || onDeviceLibrary || streamed else { throw PlaybackRefusal.notLocal }
+        guard url.isFileURL || onDeviceLibrary || appleMusic || streamed else { throw PlaybackRefusal.notLocal }
         if self.track?.id != track.id || engine.loadedURL != url {
             try engine.load(url)
         }
@@ -105,8 +106,9 @@ public final class PlaybackController {
 
     public func restore(_ checkpoint: PlaybackCheckpoint, track: Track, url: URL) throws {
         guard track.id == checkpoint.trackID, track.available else { return }
-        let onDeviceLibrary = track.id.isFromMediaLibrary && url.scheme?.lowercased() == "ipod-library"
-        guard url.isFileURL || onDeviceLibrary else { throw PlaybackRefusal.notLocal }
+        let onDeviceLibrary = track.id.isFromLocalMediaLibrary && url.scheme?.lowercased() == "ipod-library"
+        let appleMusic = track.id.isFromAppleMusic && url.scheme?.lowercased() == "apple-music"
+        guard url.isFileURL || onDeviceLibrary || appleMusic else { throw PlaybackRefusal.notLocal }
         try engine.load(url)
         engine.seek(to: checkpoint.position)
         engine.pause()
@@ -118,6 +120,13 @@ public final class PlaybackController {
             position: engine.position,
             wasPlaying: checkpoint.wasPlaying
         )
+    }
+
+    /// Updates the tracked item when the underlying system player advances to the next track on its own.
+    public func syncExternalTrack(_ track: Track, collection: CollectionKind) {
+        self.track = track
+        self.collection = collection
+        storeCheckpoint(position: engine.position, wasPlaying: engine.isPlaying)
     }
 
     /// Pauses and forgets the loaded track, e.g. after disconnecting the source it came from.

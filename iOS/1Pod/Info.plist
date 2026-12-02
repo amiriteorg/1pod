@@ -12,7 +12,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>1Pod shows the camera on the player's screen when you open Camera under Extras. Photos stay on this iPhone.</string>
 	<key>NSAppleMusicUsageDescription</key>
-	<string>1Pod reads the owned, DRM-free music already stored on your iPhone so you can play it with the click wheel. Nothing leaves your iPhone.</string>
+	<string>1Pod plays your owned, DRM-free iTunes music and audiobooks offline, and—if you opt in—plays your iCloud and Apple Music library with the click wheel.</string>
 	<key>UIAppFonts</key>
 	<array>
 		<string>SourceSans3-Bold.ttf</string>

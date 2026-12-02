@@ -116,7 +116,12 @@ public func sniffFormat(header: Data, filename: String) -> AudioFormat? {
             let kind = header[8..<12]
             if kind.elementsEqual(Data("AIFF".utf8)) || kind.elementsEqual(Data("AIFC".utf8)) { return .aiff }
         }
-        if header.count >= 8, header[4..<8].elementsEqual(Data("ftyp".utf8)) { return .m4a }
+        if header.count >= 8, header[4..<8].elementsEqual(Data("ftyp".utf8)) {
+            let named = AudioFormat.from(extension: (filename as NSString).pathExtension)
+            if named == .m4b { return .m4b }
+            if header.count >= 12, header[8..<12].elementsEqual(Data("M4B ".utf8)) { return .m4b }
+            return .m4a
+        }
         if header.count >= 2, header[0] == 0xFF, (header[1] & 0xE0) == 0xE0 { return .mp3 }
     }
     return AudioFormat.from(extension: (filename as NSString).pathExtension)
@@ -774,6 +779,78 @@ private func readMP4(_ source: ByteSource) -> Found {
     if found.tags.trackNumber == 0 { found.tags.trackNumber = nil }
     if found.tags.disc == 0 { found.tags.disc = nil }
     return found
+}
+
+/// Reads Nero `chpl` chapters from an `.m4b` or `.m4a` file (`moov › udta › chpl`), returning
+/// chapters sorted by start time. Empty when the file holds no `chpl` atom.
+public func readMP4Chapters(file: URL) -> [AudioChapter] {
+    guard let bytes = FileBytes(file) else { return [] }
+    defer { bytes.close() }
+    return parseMP4Chapters(bytes)
+}
+
+public func readMP4Chapters(data: Data) -> [AudioChapter] {
+    parseMP4Chapters(MemoryBytes(Array(data)))
+}
+
+private func parseMP4Chapters(_ source: ByteSource) -> [AudioChapter] {
+    func children(_ from: Int, _ to: Int) -> [(type: String, start: Int, end: Int)] {
+        var boxes: [(String, Int, Int)] = []
+        var position = from
+        while position + 8 <= to, boxes.count < 4000 {
+            let head = source.read(position, 16)
+            guard head.count >= 8 else { break }
+            var size = uint32(head, 0)
+            var body = position + 8
+            if size == 1, head.count == 16 {
+                let long = head[8..<16].reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+                size = Int(clamping: long)
+                body = position + 16
+            } else if size == 0 {
+                size = to - position
+            }
+            guard size >= body - position, size <= to - position else { break }
+            boxes.append((String(data: Data(head[4..<8]), encoding: .isoLatin1) ?? "", body, position + size))
+            position += size
+        }
+        return boxes
+    }
+    guard let moov = children(0, source.size).first(where: { $0.type == "moov" }) else { return [] }
+    let inside = children(moov.start, moov.end)
+    for udta in inside where udta.type == "udta" {
+        for chpl in children(udta.start, udta.end) where chpl.type == "chpl" {
+            let length = min(chpl.end - chpl.start, 2 * 1024 * 1024)
+            guard length >= 9 else { continue }
+            let raw = source.read(chpl.start, length)
+            // FullBox: 1 byte version, 3 bytes flags. Version 1 adds 4 reserved bytes before count.
+            let version = raw[0]
+            let countOffset = version == 1 ? 8 : 4
+            guard countOffset < raw.count else { continue }
+            let count = Int(raw[countOffset])
+            var at = countOffset + 1
+            var parsed: [AudioChapter] = []
+            for index in 0..<count {
+                guard at + 9 <= raw.count else { break }
+                // Timestamp in 100-nanosecond ticks (10,000,000 ticks per second).
+                let ticks = raw[at..<(at + 8)].reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+                let startSeconds = Double(ticks) / 10_000_000.0
+                let nameLength = Int(raw[at + 8])
+                at += 9
+                guard at + nameLength <= raw.count else { break }
+                let title = nonEmpty(String(bytes: raw[at..<(at + nameLength)], encoding: .utf8)) ?? "Chapter \(index + 1)"
+                at += nameLength
+                parsed.append(AudioChapter(title: title, start: startSeconds))
+            }
+            if !parsed.isEmpty {
+                parsed.sort { $0.start < $1.start }
+                for index in 0..<(parsed.count - 1) {
+                    parsed[index].duration = max(0, parsed[index + 1].start - parsed[index].start)
+                }
+                return parsed
+            }
+        }
+    }
+    return []
 }
 
 /// WAV and AIFF: a row of chunks, one of which may be an ID3 tag. WAV also has its own INFO list.
