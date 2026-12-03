@@ -121,12 +121,13 @@ That answer is correct as long as the app has no server of ours, no analytics SD
 
 ## Where it stands
 
-As of 2026-12-01, 22:18 CET, read from App Store Connect:
+As of 2026-12-03, 09:57 CET, read from App Store Connect:
 
-- **On sale.** Version 1.0 with build 1.0 (20261130.2019) is on the App Store since 2026-12-01, free: https://apps.apple.com/app/id6840780346.
-- **App Review.** Version 1.1 is waiting for review with build 1.1 (20261201.2128), submitted 2026-12-01 at 22:17 CET. It is 1.0 plus the pink shell, the pink accent and the eight wheel icons. It is set to go on sale automatically when Apple approves it. The description with seven colors and "What's new in 1.1" are the ones above. The keywords, promotional text, screenshots and review notes are the same as 1.0's.
+- **On sale.** Version 1.1 with build 1.1 (20261201.2128) is on the App Store (`READY_FOR_DISTRIBUTION`), free: https://apps.apple.com/app/id6840780346. Version 1.0 (20261130.2019) went on sale on 2026-12-01.
+- **App Review.** Version 1.2.1 (`626be0ba-28cb-489a-a9d9-31b3870e6675`) is waiting for App Review (`WAITING_FOR_REVIEW`, submission `21ece9d2-2491-4921-be83-825df79484b0`) with build 1.2.1 (20261202.1709), submitted 2026-12-03 at 09:56 CET. It is set to go on sale automatically (`AFTER_APPROVAL`) when Apple approves it. It includes the updated 1.2.1 description, combined 1.2 + 1.2.1 release notes (iTunes library, opt-in Cloud & Apple Music, Audiobooks, and classic menu hierarchy), updated App Review notes, and the five 6.9-inch screenshots.
+- **Website.** `1pod.app` was deployed from `Site/` on 2026-12-03 (`7ca5b60b-84d2-4573-98f4-2ac454cc0ad0`) with seven colors, audiobooks, iTunes library, and opt-in Cloud & Apple Music reflected across `/`, `/privacy`, and `/support`.
 - **App Privacy** is published as Data Not Collected, and the owner has dealt with the Digital Services Act status. Both were done on the website by the owner.
-- **Beta review.** Apple approved 20261130.112 and 20261130.2019. The External group has 20261201.2128, 20261130.2019, 20261130.132 and 20261130.112; 20261130.132 was never submitted and can be skipped. 20261201.2128 is waiting for beta review, submitted 2026-12-01 at 21:53 CET. It was added and submitted on the website, not by the agent. Build 0.1 (20261130.44) has expired.
+- **Beta review.** Build 1.2.1 (20261202.1709) is `APPROVED` for External TestFlight (submitted 2026-12-02 at 19:12 CET). The External group has 20261202.1709, 20261201.2128, 20261130.2019, 20261130.132 and 20261130.112. Build 1.2 (20261202.1529) was uploaded before pivoting to 1.2.1 and stays Internal-only. Build 0.1 (20261130.44) has expired.
 - The External group has a public link, limited to 100 testers: https://testflight.apple.com/join/N4tDauw6. It is open.
 - The Internal group gets every build as soon as it is processed.
 - Build 1.0 (20261130.1200), uploaded 2026-11-30, has the import, cover, Unplayed and long-name fixes and the music server. It went to the Internal group.
@@ -142,8 +143,7 @@ As of 2026-12-01, 22:18 CET, read from App Store Connect:
 1. Send a message to `hello@1pod.app` and to `privacy@1pod.app` and check that both arrive.
 2. Choose the launch icon. Settings › App icon offers sixteen, all drawn by `Scripts/make-app-icon.swift`. The default, and the one on sale, is the boot wordmark.
 3. New builds: `ONEPOD_TEAM=<team id> Scripts/release.sh` runs the checks, archives and uploads. The build number is the date and time, `YYYYMMDD.HHMM`. Apple drops the leading zeros, so 20261130.0044 is listed as 20261130.44. A new build has to be added to the External group. The first build of a new version also has to be submitted for beta review.
-4. The page at 1pod.app says six colors. Make it seven when 1.1 is on sale.
-5. After 1.1 is approved, raise `MARKETING_VERSION` in `iOS/project.yml` and the project file before the next upload. Apple refuses new builds of a version that is on sale.
+4. After 1.2.1 is approved, raise `MARKETING_VERSION` in `iOS/project.yml` and the project file before the next upload. Apple refuses new builds of a version that is on sale.
 
 ## What could stop a review
 
