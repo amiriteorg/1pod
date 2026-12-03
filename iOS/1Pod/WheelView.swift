@@ -16,10 +16,15 @@ struct WheelView: View {
     var onPlay: () -> Void
     var onSelect: () -> Void
     var onCenterDown: () -> Void
+    /// The center held down without moving: what can be done with the song or album under the highlight.
+    var onHold: () -> Void = {}
 
     @State private var session = WheelSession()
     @State private var tracking = false
     @State private var centerDown = false
+    @State private var holdTimer: Task<Void, Never>?
+    /// The hold fired, so the release that follows is not a press as well.
+    @State private var held = false
 
     var body: some View {
         GeometryReader { geo in
@@ -164,10 +169,27 @@ struct WheelView: View {
     }
 
     private func apply(_ effect: WheelEffect) {
-        if effect.centerDown, !centerDown { onCenterDown() }
+        if effect.centerDown, !centerDown {
+            onCenterDown()
+            held = false
+            holdTimer?.cancel()
+            holdTimer = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(600))
+                guard !Task.isCancelled, centerDown else { return }
+                held = true
+                onHold()
+            }
+        }
+        if !effect.centerDown, centerDown { holdTimer?.cancel() }
         centerDown = effect.centerDown
         if effect.steps != 0 { onSteps(effect.steps) }
-        if let action = effect.action { perform(.control(action)) }
+        if let action = effect.action {
+            if action == .select, held {
+                held = false
+                return
+            }
+            perform(.control(action))
+        }
     }
 
     private func offset(_ location: CGPoint, side: CGFloat) -> CGSize {

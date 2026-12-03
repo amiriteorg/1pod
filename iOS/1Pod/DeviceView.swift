@@ -62,7 +62,8 @@ struct DeviceView: View {
                         onNext: { model.send(.next) },
                         onPlay: { model.send(.playPause) },
                         onSelect: { model.send(.select) },
-                        onCenterDown: { model.centerDown() }
+                        onCenterDown: { model.centerDown() },
+                        onHold: { model.send(.hold) }
                     )
                     .frame(width: layout.wheel.width, height: layout.wheel.height)
                     .geometryGroup()

@@ -158,6 +158,23 @@ public final class LibraryStore {
         }
     }
 
+    /// Takes songs off the phone: their file, their row, and their cover. The row goes first, so a
+    /// stop halfway leaves at most a file nothing refers to, which `recover` clears. Returns the
+    /// ids that were in the library.
+    @discardableResult
+    public func delete(_ ids: [TrackID]) throws -> [TrackID] {
+        var gone: [TrackID] = []
+        for id in ids {
+            let rows = try sql.query("SELECT stored_name FROM tracks WHERE id = ? AND pending_partial IS NULL", [.text(id.rawValue)])
+            guard let stored = rows.first?[0].string else { continue }
+            try sql.run("DELETE FROM tracks WHERE id = ?", [.text(id.rawValue)])
+            try deleteArtwork(id: id.rawValue)
+            try? files.remove(stored)
+            gone.append(id)
+        }
+        return gone
+    }
+
     /// Records the genre and compilation mark a reading of the file found, for a track that never
     /// had them read. Nothing else about the track, its cover included, is touched. True when
     /// either says something.
@@ -438,8 +455,20 @@ public final class LibraryStore {
                 try files.remove("incoming/\(name)")
             }
         }
+        try removeUnreferencedFiles()
         try reconcileArtworkFiles()
         try trimArtwork()
+    }
+
+    /// A song's file that no row refers to is left from a delete that stopped halfway. It is not
+    /// part of the library any more, so it is removed. Only the library's own folder is looked at.
+    private func removeUnreferencedFiles() throws {
+        let folder = root.appendingPathComponent("owned", isDirectory: true)
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path), !names.isEmpty else { return }
+        let referenced = Set(try sql.query("SELECT stored_name FROM tracks").map { $0[0].string })
+        for name in names where !name.hasPrefix(".") && !referenced.contains("owned/\(name)") {
+            try files.remove("owned/\(name)")
+        }
     }
 
     private func migrate() throws {

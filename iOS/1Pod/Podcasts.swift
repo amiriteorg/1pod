@@ -226,6 +226,15 @@ final class PodcastLibrary {
         save()
     }
 
+    /// The episode kept as this track was deleted from the phone. It can be downloaded again.
+    func forget(track: TrackID) {
+        guard showOfTrack[track.rawValue] != nil || owned.values.contains(track.rawValue) else { return }
+        owned = owned.filter { $0.value != track.rawValue }
+        showOfTrack[track.rawValue] = nil
+        titleOfTrack[track.rawValue] = nil
+        save()
+    }
+
     func download(_ episode: PodcastEpisode, from show: PodcastRef) {
         guard progress[episode.id] == nil else { return }
         progress[episode.id] = 0
