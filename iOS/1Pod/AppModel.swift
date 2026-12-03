@@ -849,6 +849,17 @@ final class AppModel {
 
     // MARK: Covers
 
+    /// A row as it is drawn: its cover is looked for now, and only for rows on screen.
+    func drawn(_ row: LCDRow) -> LCDRow {
+        guard case .cover(let ref) = row.thumb else { return row }
+        var shown = row
+        switch ref {
+        case .server(let id): shown.thumb = .image(server.cover(id).image)
+        case .track(let id): shown.thumb = .image(cover(for: resolve(id)))
+        }
+        return shown
+    }
+
     /// A song's cover, by one rule however it came in: from Files, a folder, Nextcloud, the music
     /// server, the iTunes library or a podcast. Its own picture comes first. While that is on its
     /// way, or when it has none, a cover another song of the same album has shown stands in, from
@@ -1654,9 +1665,9 @@ final class AppModel {
         var entries: [(LCDRow, AudiobookMenuAction)] = []
         for book in audiobooks {
             let mark = bookmarks[book.key.storageKey]
-            let art = cover(for: book.tracks.first)
+            let art: LCDRow.Thumb = book.tracks.first.map { .cover(.track($0.id)) } ?? .image(nil)
             entries.append((
-                LCDRow(title: book.title, hint: audiobookRowHint(book, bookmark: mark), thumb: .image(art)),
+                LCDRow(title: book.title, hint: audiobookRowHint(book, bookmark: mark), thumb: art),
                 .open(book.key)
             ))
         }
@@ -2173,7 +2184,7 @@ final class AppModel {
             for entry in found {
                 switch entry {
                 case .place(let next, let hint, let cover):
-                    let thumb: LCDRow.Thumb = next.kind == .album ? .image(server.cover(cover).image) : .none
+                    let thumb: LCDRow.Thumb = next.kind == .album ? .cover(.server(cover)) : .none
                     entries.append((LCDRow(title: next.title, hint: hint, thumb: thumb), .open(next)))
                 case .song(let song):
                     let here = serverTrackID(song) == playing

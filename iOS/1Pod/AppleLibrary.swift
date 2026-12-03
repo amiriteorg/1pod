@@ -37,11 +37,7 @@ final class AppleLibrary {
     @ObservationIgnored private var itemsByID: [TrackID: MPMediaItem] = [:]
     @ObservationIgnored private var itemsByPID: [UInt64: MPMediaItem] = [:]
     @ObservationIgnored private var albumKeys: [TrackID: String] = [:]
-    @ObservationIgnored private let covers: NSCache<NSString, UIImage> = {
-        let cache = NSCache<NSString, UIImage>()
-        cache.totalCostLimit = 48 * 1024 * 1024
-        return cache
-    }()
+    @ObservationIgnored private let covers = CoverCache(megabytes: 48)
     @ObservationIgnored private var bareCovers: Set<String> = []
     @ObservationIgnored private var decodingCovers: Set<String> = []
     /// Songs the library holds a picture for, found during the scan so nothing here asks again.
@@ -184,7 +180,7 @@ final class AppleLibrary {
         itemsByPID = [:]
         albumKeys = [:]
         withArtwork = []
-        covers.removeAllObjects()
+        covers.removeAll()
         bareCovers = []
     }
 
@@ -224,7 +220,7 @@ final class AppleLibrary {
         _ = coverArrivals
         guard let item = itemsByID[id] else { return .none }
         let key = albumKeys[id] ?? id.rawValue
-        if let cached = covers.object(forKey: key as NSString) { return .ready(cached) }
+        if let cached = covers.image(key) { return .ready(cached) }
         if bareCovers.contains(key) { return .none }
         guard decodingCovers.insert(key).inserted else { return .pending }
         let box = withArtwork.contains(id) ? item.artwork.map(ArtworkBox.init) : nil
@@ -242,8 +238,7 @@ final class AppleLibrary {
             guard let self else { return }
             self.decodingCovers.remove(key)
             if let image {
-                let cost = (image.cgImage?.bytesPerRow ?? 0) * (image.cgImage?.height ?? 0)
-                self.covers.setObject(image, forKey: key as NSString, cost: cost)
+                self.covers.hold(image, key)
             } else {
                 self.bareCovers.insert(key)
             }
@@ -278,7 +273,7 @@ final class AppleLibrary {
         itemsByPID = result.itemsByPID
         albumKeys = result.albumKeys
         withArtwork = result.withArtwork
-        covers.removeAllObjects()
+        covers.removeAll()
         bareCovers = []
         tracks = scan.tracks
         audiobooks = scan.audiobooks

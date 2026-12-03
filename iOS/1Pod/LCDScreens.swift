@@ -298,7 +298,7 @@ struct LCDScreens: View {
                                 }
                                 model.tapRow(index)
                             } label: {
-                                LCDRowView(row: row, selected: index == page.index, accent: model.navigation.settings.lcd, metrics: m)
+                                LCDRowView(row: model.drawn(row), selected: index == page.index, accent: model.navigation.settings.lcd, metrics: m)
                             }
                             .buttonStyle(LCDButton())
                             .simultaneousGesture(LongPressGesture(minimumDuration: 0.5).onEnded { _ in
@@ -524,11 +524,20 @@ struct LCDButton: ButtonStyle {
 }
 
 /// One line of a list on the LCD. `hint` of "›" draws the chevron for a row that opens something.
+/// Where a row's cover comes from.
+enum CoverRef: Equatable {
+    case server(String?)
+    case track(TrackID)
+}
+
 struct LCDRow: Equatable {
     /// A small cover at the start of the row. `.image(nil)` keeps the space while it loads.
     enum Thumb: Equatable {
         case none
         case image(UIImage?)
+        /// A cover looked for only when the row is drawn. A page makes all its rows, and asking
+        /// for every row's cover then asked a music server for a thousand covers to show eight.
+        case cover(CoverRef)
     }
 
     var title: String

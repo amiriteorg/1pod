@@ -195,3 +195,22 @@ final class BrowseTests: XCTestCase {
         XCTAssertEqual(LibraryIndex.of(changed).songs.first?.title, "Aardvark", "a changed list is sorted afresh")
     }
 }
+
+final class RecentItemsTests: XCTestCase {
+    func testTheLastUsedAreKeptAndTheLeastRecentlyUsedGoFirst() {
+        var recent = RecentItems<Int>(capacity: 3)
+        recent.set(1, for: "a")
+        recent.set(2, for: "b")
+        recent.set(3, for: "c")
+        XCTAssertEqual(recent.value(for: "a"), 1, "using one makes it the newest")
+        recent.set(4, for: "d")
+        XCTAssertNil(recent.value(for: "b"), "the least recently used went")
+        XCTAssertEqual([recent.value(for: "a"), recent.value(for: "c"), recent.value(for: "d")], [1, 3, 4])
+        recent.set(5, for: "c")
+        XCTAssertEqual(recent.count, 3, "setting one again does not add a second")
+        XCTAssertEqual(recent.value(for: "c"), 5)
+        recent.removeAll()
+        XCTAssertEqual(recent.count, 0)
+        XCTAssertEqual(RecentItems<Int>(capacity: 0).capacity, 1)
+    }
+}
