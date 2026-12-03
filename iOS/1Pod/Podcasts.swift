@@ -141,6 +141,9 @@ final class PodcastLibrary {
         showOfTrack[id.rawValue] != nil
     }
 
+    /// How many owned tracks are episodes. It changes when an episode is downloaded or let go.
+    var heldCount: Int { showOfTrack.count }
+
     func show(of id: TrackID) -> String? {
         showOfTrack[id.rawValue]
     }

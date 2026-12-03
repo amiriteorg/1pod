@@ -118,12 +118,12 @@ public final class LibraryStore {
     public func ownedTracks() throws -> [Track] {
         let rows = try sql.query("""
             SELECT id, relative_path, byte_length, modified_millis, title, artist, album, album_artist,
-                   disc, track_number, format, stored_name, pending_partial
+                   disc, track_number, format, stored_name, pending_partial, genre, compilation
             FROM tracks
             ORDER BY added_at, relative_path
             """)
         return try rows.compactMap { row in
-            guard row.count == 13, let id = TrackID(rawValue: row[0].string), let format = AudioFormat(rawValue: row[10].string) else {
+            guard row.count == 15, let id = TrackID(rawValue: row[0].string), let format = AudioFormat(rawValue: row[10].string) else {
                 throw LibraryError.corruptIndex
             }
             if row[12].optionalString != nil { return nil }
@@ -151,8 +151,33 @@ public final class LibraryStore {
                 trackNumber: Int(row[9].int),
                 format: format,
                 folder: described.folder,
-                available: available
+                available: available,
+                genre: row[13].optionalString ?? "",
+                compilation: row[14].optionalInt.map { $0 != 0 } ?? false
             )
+        }
+    }
+
+    /// Records the genre and compilation mark a reading of the file found, for a track that never
+    /// had them read. Nothing else about the track, its cover included, is touched. True when
+    /// either says something.
+    @discardableResult
+    public func settleDetails(_ tags: AudioTags, for id: TrackID) throws -> Bool {
+        let pending = try sql.query("SELECT id FROM tracks WHERE id = ? AND genre IS NULL AND pending_partial IS NULL", [.text(id.rawValue)])
+        guard !pending.isEmpty else { return false }
+        let genre = tags.genre.flatMap(cleanGenre) ?? ""
+        try sql.run("UPDATE tracks SET genre = ?, compilation = ? WHERE id = ?",
+                    [.text(genre), .integer(tags.compilation == true ? 1 : 0), .text(id.rawValue)])
+        return !genre.isEmpty || tags.compilation == true
+    }
+
+    /// Tracks whose genre and compilation mark have not been read from their file yet: those
+    /// added before the library kept them. The app reads these once, in the background.
+    public func detailsBacklog() throws -> [(id: TrackID, file: URL)] {
+        let rows = try sql.query("SELECT id, stored_name FROM tracks WHERE pending_partial IS NULL AND genre IS NULL ORDER BY added_at DESC")
+        return rows.compactMap { row in
+            guard let id = TrackID(rawValue: row[0].string), files.exists(row[1].string) else { return nil }
+            return (id, root.appendingPathComponent(row[1].string))
         }
     }
 
@@ -348,6 +373,8 @@ public final class LibraryStore {
         )
         guard let row = rows.first else { return false }
         rememberArtwork(tags.artwork, id: id)
+        // Genre and the compilation mark are only ever filled in where they were never read.
+        let detailed = try settleDetails(tags, for: id)
         let path = row[0].string
         let unnamed = describeTrack(relativePath: path, tags: AudioTags())
         let named = describeTrack(relativePath: path, tags: tags)
@@ -359,7 +386,7 @@ public final class LibraryStore {
         let number = row[6].int == Int64(unnamed.trackNumber) ? Int64(named.trackNumber) : row[6].int
         guard title != row[1].string || artist != row[2].string || album != row[3].string
             || albumArtist != row[4].string || disc != row[5].int || number != row[6].int
-        else { return false }
+        else { return detailed }
         try sql.run(
             "UPDATE tracks SET title = ?, artist = ?, album = ?, album_artist = ?, disc = ?, track_number = ? WHERE id = ?",
             [.text(title), .text(artist), .text(album), .text(albumArtist), .integer(disc), .integer(number), .text(id.rawValue)]
@@ -460,6 +487,10 @@ public final class LibraryStore {
               value TEXT NOT NULL
             );
             """)
+        // Added after the first release: NULL until the file has been read for them.
+        let columns = Set(try sql.query("PRAGMA table_info(tracks)").map { $0[1].string })
+        if !columns.contains("genre") { try sql.execute("ALTER TABLE tracks ADD COLUMN genre TEXT") }
+        if !columns.contains("compilation") { try sql.execute("ALTER TABLE tracks ADD COLUMN compilation INTEGER") }
         let rows = try sql.query("SELECT value FROM meta WHERE key = 'schema'")
         if rows.isEmpty {
             try sql.run("INSERT INTO meta(key, value) VALUES('schema', '1')")
@@ -526,14 +557,15 @@ public final class LibraryStore {
             """
             INSERT INTO tracks(
               id, relative_path, byte_length, modified_millis, title, artist, album, album_artist,
-              disc, track_number, format, stored_name, pending_partial, added_at
-            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              disc, track_number, format, stored_name, pending_partial, added_at, genre, compilation
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
                 .text(id.rawValue), .text(source.relativePath), .integer(byteLength), .integer(source.modifiedAtMillis),
                 .text(described.title), .text(described.artist), .text(described.album), .text(described.albumArtist),
                 .integer(Int64(described.disc)), .integer(Int64(described.trackNumber)), .text(format.rawValue),
                 .text(finalName), .text(partialName), .integer(addedAt),
+                .text(described.genre), .integer(described.compilation ? 1 : 0),
             ]
         )
         if crashAt == .afterInsert { throw LibraryError.interrupted }

@@ -23,6 +23,7 @@ public struct MediaLibraryItem: Equatable, Sendable {
     public var isMusic: Bool
     public var isAudiobook: Bool
     public var dateAddedMillis: Int64
+    public var genre: String?
 
     public init(
         persistentID: UInt64,
@@ -39,8 +40,10 @@ public struct MediaLibraryItem: Equatable, Sendable {
         hasProtectedAsset: Bool = false,
         isMusic: Bool = true,
         isAudiobook: Bool = false,
-        dateAddedMillis: Int64 = 0
+        dateAddedMillis: Int64 = 0,
+        genre: String? = nil
     ) {
+        self.genre = genre
         self.persistentID = persistentID
         self.title = title
         self.artist = artist
@@ -253,7 +256,9 @@ public func mediaLibraryTrack(
         trackNumber: trackNumber,
         format: format,
         folder: displayFolder,
-        available: true
+        available: true,
+        genre: item.genre.flatMap(cleanGenre) ?? "",
+        compilation: item.isCompilation
     )
     return (track, url, usesApplePlayer)
 }

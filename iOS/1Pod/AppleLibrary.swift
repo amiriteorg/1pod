@@ -400,7 +400,8 @@ final class AppleLibrary {
             hasProtectedAsset: item.hasProtectedAsset,
             isMusic: !audiobook && item.mediaType == .music,
             isAudiobook: audiobook || item.mediaType.contains(.audioBook),
-            dateAddedMillis: addedMillis
+            dateAddedMillis: addedMillis,
+            genre: item.genre
         )
     }
 
