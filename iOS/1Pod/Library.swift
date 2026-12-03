@@ -72,6 +72,8 @@ final class Lookup {
         var artist: String
         var album: String
         var tries: Int
+        /// Asked for by something on screen, not ahead of time.
+        var visible = false
     }
 
     private enum Found {
@@ -81,6 +83,8 @@ final class Lookup {
         case tryLater
         /// Neither catalogue can be reached, so there is no use asking about the next album.
         case closed
+        /// Put aside, unfinished, for a cover something on screen is waiting for.
+        case setAside
     }
 
     /// Albums the database had no cover for, and when to ask again. Kept so each launch does not ask afresh.
@@ -214,12 +218,16 @@ final class Lookup {
         guard fetch else { return nil }
         if case .queued = fetches[key] {
             // Asked for ahead of time and now on screen: it goes to the front of the line.
-            if let place = waiting.firstIndex(where: { $0.key == key }) { waiting.append(waiting.remove(at: place)) }
+            if let place = waiting.firstIndex(where: { $0.key == key }) {
+                var wanted = waiting.remove(at: place)
+                wanted.visible = true
+                waiting.append(wanted)
+            }
             return nil
         }
         if let tries = mayAsk(key) {
             fetches[key] = .queued
-            waiting.append(Wanted(key: key, artist: artist, album: album, tries: tries))
+            waiting.append(Wanted(key: key, artist: artist, album: album, tries: tries, visible: true))
             work()
         }
         return nil
@@ -268,6 +276,11 @@ final class Lookup {
                     self.fetches[wanted.key] = nil
                     continue
                 }
+                if case .setAside = found {
+                    // Back in line behind what is on screen, ahead of what was asked for ahead of time.
+                    self.waiting.insert(wanted, at: self.waiting.firstIndex(where: \.visible) ?? self.waiting.count)
+                    continue
+                }
                 if case .closed = found {
                     // Everything waits together, longer each time: a minute, two, up to ten.
                     self.waiting.append(wanted)
@@ -277,7 +290,7 @@ final class Lookup {
                 }
                 self.closures = 0
                 switch found {
-                case .closed: break
+                case .closed, .setAside: break
                 case .cover(let bytes, let image):
                     await PageClock.settled()
                     try? bytes.write(to: self.file(wanted.key), options: .atomic)
@@ -314,12 +327,17 @@ final class Lookup {
         var unanswered = false
         var reached = false
         var tried: Set<String> = []
+        /// A search for an album nobody is looking at makes way, between two questions, for one
+        /// that is on screen. Without this the one on screen waited behind every question of it.
+        func makeWay() -> Bool { !wanted.visible && waiting.contains(where: \.visible) }
         func cover(among ids: [String]) async -> Found? {
             for id in ids where tried.insert(id).inserted {
                 guard !halted else { return .tryLater }
+                if makeWay() { return .setAside }
                 switch await front(of: id) {
                 case .cover(let bytes, let image): return .cover(bytes, image)
                 case .nothing: continue
+                case .setAside: return .setAside
                 case .tryLater, .closed: unanswered = true
                 }
             }
@@ -330,6 +348,7 @@ final class Lookup {
         } else {
             for search in coverLookupURLs(artist: wanted.artist, album: wanted.album) {
                 guard !halted else { return .tryLater }
+                if makeWay() { return .setAside }
                 guard let reply = await ask(search) else {
                     unanswered = true
                     databaseClosures += 1
@@ -343,6 +362,7 @@ final class Lookup {
             }
         }
         guard !halted else { return .tryLater }
+        if makeWay() { return .setAside }
         if let search = catalogueSearchURL(artist: wanted.artist, album: wanted.album) {
             if let reply = await ask(search), let ids = parseCatalogueSearch(reply) {
                 reached = true
