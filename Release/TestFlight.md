@@ -40,6 +40,14 @@ No account. No ads. No analytics. Nothing about you is collected.
 
 1Pod is an independent project and is not connected with Apple.
 
+**What's new in 1.3**
+• Shuffle and repeat: shuffle songs or whole albums, repeat one song or the whole list, and Shuffle Songs in Music
+• Hold the center on a song or album: Play Next, add to On-The-Go or to a playlist, or delete it from your iPhone
+• Your own playlists, and On-The-Go, which you can keep as a playlist
+• Albums, Genres and Compilations, and every list A to Z
+• Podcasts and audiobooks pick up where you left off, and show what is new, part heard, heard or finished
+• Covers appear at once, from every kind of file and from your own music server
+
 **What's new in 1.2.1**
 • Audiobooks: native .m4b and multi-file audiobook support under Main menu › Audiobooks, with automatic per-book resume bookmarks, embedded chapter parsing & chapter skipping (or ±30s skip when unchaptered), 1.0×–2.0× playback speed, H:MM:SS clocks, and audiobooks kept separate from Music
 • Opt-in Cloud & Apple Music: under Import › iTunes library, switch on Cloud & Apple Music (off by default) to stream undownloaded iCloud purchases and Apple Music library tracks directly inside 1Pod, plus an Open Music app shortcut when you want offline downloads
@@ -82,6 +90,12 @@ A click-wheel player for the music files you already own. This build is the firs
 14. iTunes library & opt-in Cloud / Apple Music. Main menu › Import › iTunes library. Allow Media & Apple Music access and confirm owned, downloaded songs, audiobooks, and synced playlists play offline. Then toggle Cloud & Apple Music On and confirm undownloaded iCloud purchases and Apple Music library songs appear and play directly inside 1Pod, and Open Music app launches Apple Music when undownloaded items exist. Toggle Cloud & Apple Music Off or Disconnect and confirm clean removal.
 15. Audiobooks. Main menu › Audiobooks (or Import › Add audiobook / Add audiobook folder). Import an .m4b file with chapters and/or a multi-file MP3/M4A audiobook folder. Confirm audiobooks stay out of Music, chapter titles appear on Now Playing, next/previous skips chapters (or ±30s when unchaptered), Playback speed cycles 1.0×–2.0×, and leaving/relaunching offers Resume right where you stopped.
 16. Menu hierarchy. Check the compact 1-screen Home menu (Now Playing, Music, Audiobooks, Podcasts, Import, Extras, Settings), Music submenu (Album Shelf, Playlists, Artists, Songs, Folders, Search), and multi-album Artist drill-down (albums + All songs).
+17. Shuffle and repeat. Settings › Shuffle and Repeat, and Music › Shuffle Songs. An album played with Shuffle off should stay in that album, in order.
+18. Hold the center on a song for a second, or hold its row. Try Play Next, Add to On-The-Go, Add to Playlist, and Delete from iPhone on a song you can spare.
+19. Playlists. On-The-Go and your own playlists are at the top. Save On-The-Go, rename a playlist, delete one.
+20. Albums, Genres and Compilations under Music. Lists should read A to Z.
+21. Podcasts and audiobooks. Stop an episode part way, close the app, open it again: it should go on from there. An episode heard to its end gets a tick, a book "Finished".
+22. Covers from a music server. Skip through an album: each song's cover should be there as it starts.
 
 **Feedback email** hello@1pod.app. It is set in App Store Connect, and testers see it. The owner turned on Email Routing for 1pod.app on 2026-11-30, and the domain has Cloudflare's mail records. Nobody has sent a test message to `hello@` or `privacy@` yet.
 
@@ -135,6 +149,7 @@ As of 2026-12-03, 09:57 CET, read from App Store Connect:
 - Build 1.0 (20261130.2014), uploaded 2026-11-30, fixes what did not move with its page: the long title on Now Playing, a touched row's highlight, the shadow when Position changes, the change of shell material, the player when the keyboard comes up, and the pause mark between two songs. It went to the Internal group.
 - Build 1.0 (20261130.2019), uploaded 2026-11-30, is the same app as 20261130.2014, built from `main` after everything was merged. It is in the Internal and the External group and is the build 1.0 was submitted with.
 - Build 1.0 (20261201.2021), uploaded 2026-12-01, adds the pink shell in plastic and metal, the pink LCD accent, and the wheel icon in eight more colors. It is for the Internal group only. The owner chose not to add it to External. It never went to App Review, because 1.0 went on sale first.
+- Build 1.3 (20261203.1412), uploaded 2026-12-03 from `main`, adds shuffle and repeat, Albums, Genres and Compilations with A–Z lists, the song menu (Play Next, On-The-Go, playlists, delete), resume and played marks for podcasts and books, and covers by one rule from every source. It is for the Internal group only, at the owner's request; External and App Review were not touched, and 1.2.1 stays in review with 20261202.1709. The "What's new in 1.3" and test items 17–22 above are for when it goes further.
 - The listing: subtitle, category Music, description, keywords, promotional text, the three URLs, the age rating answers, content rights, the copyright line, the price, availability, and five 6.9-inch screenshots. The screenshots are in `Release/screenshots/6.9-inch/`: the app's own screen on an iPhone 17 Pro Max simulator, with the bundled demo recordings and nothing drawn around them.
 - The beta review contact and the App Review contact are the account holder, with the review notes above.
 
