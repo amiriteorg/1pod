@@ -38,14 +38,15 @@ final class MusicServer {
 
     @ObservationIgnored private let cache: URL
     @ObservationIgnored private let session: URLSession
-    @ObservationIgnored private let covers: NSCache<NSString, UIImage> = {
-        let cache = NSCache<NSString, UIImage>()
-        cache.totalCostLimit = 48 * 1024 * 1024
-        return cache
-    }()
+    @ObservationIgnored private let covers = CoverCache(megabytes: 48)
     @ObservationIgnored private var coverAsked: Set<String> = []
-    /// Covers the server did not give, and when. They are asked for again after a minute, not on every frame.
-    @ObservationIgnored private var coverMissing: [String: Date] = [:]
+    /// Covers waiting for the server, the newest last. The newest is what is on screen now, so it goes first.
+    @ObservationIgnored private var coverQueue: [String] = []
+    @ObservationIgnored private var coverFetching = 0
+    /// Covers the server did not give: how many times, and when last. Asked again later, each time later.
+    @ObservationIgnored private var coverFailures: [String: (count: Int, at: Date)] = [:]
+    /// How many covers are asked of the server at once. More would only wait in line there.
+    private static let coverLanes = 4
     @ObservationIgnored private var signIn: Task<Void, Never>?
 
     init() {
@@ -113,9 +114,10 @@ final class MusicServer {
         listings = [:]
         failed = [:]
         work = [:]
-        covers.removeAllObjects()
+        covers.removeAll()
         coverAsked = []
-        coverMissing = [:]
+        coverQueue = []
+        coverFailures = [:]
         try? FileManager.default.removeItem(at: cache)
         try? FileManager.default.createDirectory(at: cache.appendingPathComponent("covers", isDirectory: true), withIntermediateDirectories: true)
         onAccountChange?()
@@ -278,42 +280,88 @@ final class MusicServer {
 
     /// A cover from the server: ready, on its way, or not there. Once fetched it is kept on the
     /// phone. Reading it back and decoding it happen off the main thread, so the wheel never waits.
+    /// Only what is drawn asks: a list of albums asks for the rows on screen, not for all of them.
     func cover(_ id: String?) -> CoverState {
         _ = arrivals
-        guard let id, !id.isEmpty, let account else { return .none }
-        if let image = covers.object(forKey: id as NSString) { return .ready(image) }
-        if let since = coverMissing[id], Date.now.timeIntervalSince(since) < 60 { return .none }
-        guard coverAsked.insert(id).inserted else { return .pending }
-        let file = cache.appendingPathComponent("covers", isDirectory: true).appendingPathComponent(stableName(id) + ".jpg")
-        let url = serverCoverURL(account, cover: id, size: 600)
-        let session = session
+        guard let id, !id.isEmpty, account != nil else { return .none }
+        if let image = covers.image(id) { return .ready(image) }
+        if let failed = coverFailures[id], failed.count >= 4 || Date.now < failed.at.addingTimeInterval(Self.retryDelay(failed.count)) {
+            return .none
+        }
+        if coverAsked.contains(id) {
+            // Asked again while it waits for the server: it is on screen now, so it goes first.
+            if let at = coverQueue.firstIndex(of: id), at != coverQueue.count - 1 { coverQueue.append(coverQueue.remove(at: at)) }
+            return .pending
+        }
+        coverAsked.insert(id)
+        let file = coverFile(id)
         Task {
+            // One kept on the phone is read at once, without waiting for the server's turn.
             let kept = await Task.detached(priority: .userInitiated) { () -> UIImage? in
                 (try? Data(contentsOf: file)).flatMap { Lookup.picture($0) }
             }.value
-            var image = kept
-            if image == nil, let url {
-                image = await Task.detached(priority: .userInitiated) { () -> UIImage? in
-                    guard let (data, response) = try? await session.data(from: url),
+            if let kept {
+                finishCover(id, kept)
+            } else {
+                coverQueue.append(id)
+                pumpCovers()
+            }
+        }
+        return .pending
+    }
+
+    private func coverFile(_ id: String) -> URL {
+        cache.appendingPathComponent("covers", isDirectory: true).appendingPathComponent(stableName(id) + ".jpg")
+    }
+
+    /// Asked again after 15 seconds, then a minute, then four; after that not until the app is opened again.
+    private static func retryDelay(_ failures: Int) -> TimeInterval {
+        [0, 15, 60, 240][min(max(failures, 0), 3)]
+    }
+
+    /// Starts the newest waiting covers, a few at a time.
+    private func pumpCovers() {
+        while coverFetching < Self.coverLanes, let id = coverQueue.popLast() {
+            coverFetching += 1
+            let account = account
+            let file = coverFile(id)
+            let session = session
+            Task {
+                let image = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+                    guard let account, let url = serverCoverURL(account, cover: id, size: 600),
+                          let (data, response) = try? await session.data(from: url),
                           (response as? HTTPURLResponse)?.statusCode == 200,
                           let image = Lookup.picture(data)
                     else { return nil }
                     try? data.write(to: file, options: .atomic)
                     return image
                 }.value
-                if image != nil { await PageClock.settled() }
+                coverFetching -= 1
+                if let image { await PageClock.settled() }
+                finishCover(id, image)
+                pumpCovers()
             }
-            coverAsked.remove(id)
-            if let image {
-                hold(image, id)
-            } else {
-                // Not on the server, or not reachable now.
-                coverMissing[id] = .now
-            }
-            arrivals += 1
-            if image != nil { onArrival?() }
         }
-        return .pending
+    }
+
+    private func finishCover(_ id: String, _ image: UIImage?) {
+        coverAsked.remove(id)
+        if let image {
+            coverFailures[id] = nil
+            covers.hold(image, id)
+            arrivals += 1
+            onArrival?()
+            return
+        }
+        // Not on the server, or not reachable now. Asked for again by itself after a while, if it is
+        // still on screen: the screen is drawn again then, which asks.
+        let failures = (coverFailures[id]?.count ?? 0) + 1
+        coverFailures[id] = (failures, .now)
+        guard failures < 4 else { return }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.retryDelay(failures) + 0.5))
+            self?.arrivals += 1
+        }
     }
 
     /// The cover's bytes as the server sends them, for a song being kept on the phone.
@@ -322,11 +370,6 @@ final class MusicServer {
               let (data, response) = try? await session.data(from: url), (response as? HTTPURLResponse)?.statusCode == 200
         else { return nil }
         return data
-    }
-
-    private func hold(_ image: UIImage, _ id: String) {
-        let cost = (image.cgImage?.bytesPerRow ?? 0) * (image.cgImage?.height ?? 0)
-        covers.setObject(image, forKey: id as NSString, cost: cost)
     }
 
     /// Downloads a song's file, as it is on the server, to a file of the app's own. The download

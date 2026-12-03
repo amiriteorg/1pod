@@ -27,6 +27,37 @@ extension Page {
     }
 }
 
+/// Decoded covers: the last ones used kept whatever happens, and more as memory allows. See
+/// `RecentItems` for why both.
+@MainActor
+final class CoverCache {
+    private let spare = NSCache<NSString, UIImage>()
+    private var recent: RecentItems<UIImage>
+
+    init(megabytes: Int, keep: Int = 24) {
+        spare.totalCostLimit = megabytes * 1024 * 1024
+        recent = RecentItems(capacity: keep)
+    }
+
+    func image(_ key: String) -> UIImage? {
+        if let image = recent.value(for: key) { return image }
+        guard let image = spare.object(forKey: key as NSString) else { return nil }
+        recent.set(image, for: key)
+        return image
+    }
+
+    func hold(_ image: UIImage, _ key: String) {
+        let cost = (image.cgImage?.bytesPerRow ?? 0) * (image.cgImage?.height ?? 0)
+        spare.setObject(image, forKey: key as NSString, cost: cost)
+        recent.set(image, for: key)
+    }
+
+    func removeAll() {
+        spare.removeAllObjects()
+        recent.removeAll()
+    }
+}
+
 /// Where a cover stands for the screen: decoded and ready, being decoded off the main thread, or
 /// not there. While one is being decoded nothing else is looked for, so a song whose own picture
 /// is a moment away does not go asking online.
@@ -99,11 +130,7 @@ final class Lookup {
     @ObservationIgnored private let directory: URL
     /// Decoded covers. A cover is over a megabyte once decoded and a library has thousands, so
     /// this holds the ones in use and lets the rest go. They are read back from the phone when needed.
-    @ObservationIgnored private let pictures: NSCache<NSString, UIImage> = {
-        let cache = NSCache<NSString, UIImage>()
-        cache.totalCostLimit = 96 * 1024 * 1024
-        return cache
-    }()
+    @ObservationIgnored private let pictures = CoverCache(megabytes: 96)
     /// Tracks known to have no picture of their own, so the library is not asked on every frame.
     @ObservationIgnored private var bare: Set<String> = []
     /// Covers being decoded now, by their key in `pictures`.
@@ -150,8 +177,7 @@ final class Lookup {
     }
 
     private func hold(_ image: UIImage, as key: String) {
-        let cost = (image.cgImage?.bytesPerRow ?? 0) * (image.cgImage?.height ?? 0)
-        pictures.setObject(image, forKey: key as NSString, cost: cost)
+        pictures.hold(image, key)
     }
 
     /// The picture inside a file. Reading the few kilobytes kept for it is quick and happens here.
@@ -160,7 +186,7 @@ final class Lookup {
     func embedded(_ id: TrackID, read: () -> EmbeddedArtwork?) -> CoverState {
         _ = arrivals
         let key = "track/" + id.rawValue
-        if let image = pictures.object(forKey: key as NSString) { return .ready(image) }
+        if let image = pictures.image(key) { return .ready(image) }
         if bare.contains(id.rawValue) { return .none }
         if decoding.contains(key) { return .pending }
         guard let art = read() else {
@@ -189,7 +215,7 @@ final class Lookup {
     func share(_ image: UIImage, artist: String, album: String) {
         guard !album.trimmingCharacters(in: .whitespaces).isEmpty else { return }
         let key = "album/" + coverCacheKey(artist: artist, album: album)
-        if pictures.object(forKey: key as NSString) !== image { hold(image, as: key) }
+        if pictures.image(key) !== image { hold(image, as: key) }
     }
 
     /// A cover was found for a track that had none. Whatever shows it draws again.
@@ -204,7 +230,7 @@ final class Lookup {
         _ = arrivals
         guard !album.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
         let key = coverCacheKey(artist: artist, album: album)
-        if let image = pictures.object(forKey: "album/" + key as NSString) { return image }
+        if let image = pictures.image("album/" + key) { return image }
         // One fetched before is on the phone. It is decoded off the main thread, and nothing is
         // asked online meanwhile.
         if !unfetched.contains(key) {
