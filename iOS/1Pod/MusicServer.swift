@@ -44,6 +44,8 @@ final class MusicServer {
         return cache
     }()
     @ObservationIgnored private var coverAsked: Set<String> = []
+    /// Covers the server did not give, and when. They are asked for again after a minute, not on every frame.
+    @ObservationIgnored private var coverMissing: [String: Date] = [:]
     @ObservationIgnored private var signIn: Task<Void, Never>?
 
     init() {
@@ -113,6 +115,7 @@ final class MusicServer {
         work = [:]
         covers.removeAllObjects()
         coverAsked = []
+        coverMissing = [:]
         try? FileManager.default.removeItem(at: cache)
         try? FileManager.default.createDirectory(at: cache.appendingPathComponent("covers", isDirectory: true), withIntermediateDirectories: true)
         onAccountChange?()
@@ -273,32 +276,44 @@ final class MusicServer {
         Task { _ = try? await session.data(from: url) }
     }
 
-    /// A cover from the server, or nil while it is fetched. Once fetched it is kept on the phone.
-    func cover(_ id: String?) -> UIImage? {
+    /// A cover from the server: ready, on its way, or not there. Once fetched it is kept on the
+    /// phone. Reading it back and decoding it happen off the main thread, so the wheel never waits.
+    func cover(_ id: String?) -> CoverState {
         _ = arrivals
-        guard let id, !id.isEmpty, let account else { return nil }
-        if let image = covers.object(forKey: id as NSString) { return image }
+        guard let id, !id.isEmpty, let account else { return .none }
+        if let image = covers.object(forKey: id as NSString) { return .ready(image) }
+        if let since = coverMissing[id], Date.now.timeIntervalSince(since) < 60 { return .none }
+        guard coverAsked.insert(id).inserted else { return .pending }
         let file = cache.appendingPathComponent("covers", isDirectory: true).appendingPathComponent(stableName(id) + ".jpg")
-        if let data = try? Data(contentsOf: file), let image = Lookup.picture(data) {
-            hold(image, id)
-            return image
-        }
-        guard coverAsked.insert(id).inserted, let url = serverCoverURL(account, cover: id, size: 600) else { return nil }
+        let url = serverCoverURL(account, cover: id, size: 600)
+        let session = session
         Task {
-            guard let (data, response) = try? await session.data(from: url),
-                  (response as? HTTPURLResponse)?.statusCode == 200,
-                  let image = Lookup.picture(data)
-            else {
-                coverAsked.remove(id)
-                return
+            let kept = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+                (try? Data(contentsOf: file)).flatMap { Lookup.picture($0) }
+            }.value
+            var image = kept
+            if image == nil, let url {
+                image = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+                    guard let (data, response) = try? await session.data(from: url),
+                          (response as? HTTPURLResponse)?.statusCode == 200,
+                          let image = Lookup.picture(data)
+                    else { return nil }
+                    try? data.write(to: file, options: .atomic)
+                    return image
+                }.value
+                if image != nil { await PageClock.settled() }
             }
-            try? data.write(to: file, options: .atomic)
-            await PageClock.settled()
-            hold(image, id)
+            coverAsked.remove(id)
+            if let image {
+                hold(image, id)
+            } else {
+                // Not on the server, or not reachable now.
+                coverMissing[id] = .now
+            }
             arrivals += 1
-            onArrival?()
+            if image != nil { onArrival?() }
         }
-        return nil
+        return .pending
     }
 
     /// The cover's bytes as the server sends them, for a song being kept on the phone.

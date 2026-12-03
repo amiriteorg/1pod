@@ -126,6 +126,22 @@ public let cloudListingBody = Data("""
 /// Reads a WebDAV listing of `path`: the folders in it, then the audio files, each in name order.
 /// The folder itself, other kinds of file, and anything the server names outside `path` are left out.
 public func parseCloudListing(_ data: Data, account: CloudAccount, path: String) -> [CloudItem] {
+    parseCloudFolder(data, account: account, path: path).items
+}
+
+/// What one folder on the server holds: the folders and audio files a listener can open, and
+/// apart from those the pictures, which only ever serve as an album's cover.
+public struct CloudFolder: Equatable, Sendable {
+    public var items: [CloudItem]
+    public var pictures: [CloudItem]
+
+    public init(items: [CloudItem], pictures: [CloudItem]) {
+        self.items = items
+        self.pictures = pictures
+    }
+}
+
+public func parseCloudFolder(_ data: Data, account: CloudAccount, path: String) -> CloudFolder {
     let reader = ListingReader()
     let parser = XMLParser(data: data)
     parser.shouldProcessNamespaces = true
@@ -134,6 +150,7 @@ public func parseCloudListing(_ data: Data, account: CloudAccount, path: String)
     let root = "/remote.php/dav/files/"
     let folder = path.split(separator: "/").joined(separator: "/")
     var items: [CloudItem] = []
+    var pictures: [CloudItem] = []
     var seen = Set<String>()
     for entry in reader.entries {
         guard let decoded = entry.href.removingPercentEncoding, let range = decoded.range(of: root) else { continue }
@@ -146,12 +163,17 @@ public func parseCloudListing(_ data: Data, account: CloudAccount, path: String)
         let parent = parts.dropLast().joined(separator: "/")
         guard !itemPath.isEmpty, itemPath != folder, parent == folder, seen.insert(itemPath).inserted else { continue }
         let item = CloudItem(path: itemPath, isFolder: entry.isFolder, byteLength: entry.length, modifiedAtMillis: entry.modified)
-        if item.isFolder || item.format != nil { items.append(item) }
+        if item.isFolder || item.format != nil {
+            items.append(item)
+        } else if pictureEndings.contains((item.name as NSString).pathExtension.lowercased()) {
+            pictures.append(item)
+        }
     }
-    return items.sorted { lhs, rhs in
+    let sorted = items.sorted { lhs, rhs in
         if lhs.isFolder != rhs.isFolder { return lhs.isFolder }
         return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
     }
+    return CloudFolder(items: sorted, pictures: pictures)
 }
 
 private final class ListingReader: NSObject, XMLParserDelegate {

@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import MediaPlayer
 import OnePodCore
@@ -21,9 +22,13 @@ final class AppleLibrary {
     private(set) var skippedUnavailable = 0
     private(set) var loading = false
     private(set) var loaded = false
+    /// Goes up when a cover has been decoded, so whatever asked for it draws again.
+    private(set) var coverArrivals = 0
 
     /// Called after a scan finishes. `userRequested` is true when triggered by Connect, Refresh, or Cloud toggle.
     @ObservationIgnored var onChange: ((MediaLibraryScan, Bool) -> Void)?
+    /// Called when a cover has been decoded, for whoever shows covers outside the views.
+    @ObservationIgnored var onArrival: (() -> Void)?
 
     @ObservationIgnored private var includeCloud = false
     @ObservationIgnored private var urls: [TrackID: URL] = [:]
@@ -38,6 +43,9 @@ final class AppleLibrary {
         return cache
     }()
     @ObservationIgnored private var bareCovers: Set<String> = []
+    @ObservationIgnored private var decodingCovers: Set<String> = []
+    /// Songs the library holds a picture for, found during the scan so nothing here asks again.
+    @ObservationIgnored private var withArtwork: Set<TrackID> = []
     @ObservationIgnored private var scanJob: Task<Void, Never>?
     @ObservationIgnored private var changeObserver: NSObjectProtocol?
     @ObservationIgnored private var changeDebounce: Task<Void, Never>?
@@ -48,6 +56,7 @@ final class AppleLibrary {
         var items: [TrackID: MPMediaItem]
         var itemsByPID: [UInt64: MPMediaItem]
         var albumKeys: [TrackID: String]
+        var withArtwork: Set<TrackID>
     }
 
     private final class ArtworkBox: @unchecked Sendable {
@@ -114,6 +123,7 @@ final class AppleLibrary {
         itemsByID[track.id] = item
         itemsByPID[item.persistentID] = item
         albumKeys[track.id] = Self.artworkKey(for: item)
+        if item.artwork != nil { withArtwork.insert(track.id) }
         if track.isAudiobook {
             if !audiobooks.contains(where: { $0.id == track.id }) { audiobooks = [track] }
         } else {
@@ -173,6 +183,7 @@ final class AppleLibrary {
         itemsByID = [:]
         itemsByPID = [:]
         albumKeys = [:]
+        withArtwork = []
         covers.removeAllObjects()
         bareCovers = []
     }
@@ -203,24 +214,49 @@ final class AppleLibrary {
     }
 
     func hasArtwork(for id: TrackID) -> Bool {
-        itemsByID[id]?.artwork != nil
+        withArtwork.contains(id)
     }
 
-    /// Cover artwork for the LCD and Album Shelf, cached per album to avoid re-decoding per row.
-    func cover(for id: TrackID) -> UIImage? {
-        guard let item = itemsByID[id] else { return nil }
+    /// A song's cover, kept once per album. The library's own picture comes first. A song that
+    /// has none there and lies on the phone is read for the picture inside its file. Both are
+    /// decoded off the main thread, so the wheel never waits on them.
+    func cover(for id: TrackID) -> CoverState {
+        _ = coverArrivals
+        guard let item = itemsByID[id] else { return .none }
         let key = albumKeys[id] ?? id.rawValue
-        if let cached = covers.object(forKey: key as NSString) { return cached }
-        if bareCovers.contains(key) { return nil }
-        guard let artwork = item.artwork,
-              let image = artwork.image(at: CGSize(width: 600, height: 600))
-        else {
-            bareCovers.insert(key)
-            return nil
+        if let cached = covers.object(forKey: key as NSString) { return .ready(cached) }
+        if bareCovers.contains(key) { return .none }
+        guard decodingCovers.insert(key).inserted else { return .pending }
+        let box = withArtwork.contains(id) ? item.artwork.map(ArtworkBox.init) : nil
+        let file = id.isFromLocalMediaLibrary ? urls[id] : nil
+        Task { [weak self] in
+            let image = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+                if let image = box?.artwork.image(at: CGSize(width: 600, height: 600)) { return Self.small(image) }
+                guard let file else { return nil }
+                let items = (try? await AVURLAsset(url: file).load(.commonMetadata)) ?? []
+                for entry in AVMetadataItem.metadataItems(from: items, filteredByIdentifier: .commonIdentifierArtwork) {
+                    if let data = try? await entry.load(.dataValue), let image = Lookup.picture(data) { return image }
+                }
+                return nil
+            }.value
+            guard let self else { return }
+            self.decodingCovers.remove(key)
+            if let image {
+                let cost = (image.cgImage?.bytesPerRow ?? 0) * (image.cgImage?.height ?? 0)
+                self.covers.setObject(image, forKey: key as NSString, cost: cost)
+            } else {
+                self.bareCovers.insert(key)
+            }
+            self.coverArrivals += 1
+            if image != nil { self.onArrival?() }
         }
-        let cost = (image.cgImage?.bytesPerRow ?? 0) * (image.cgImage?.height ?? 0)
-        covers.setObject(image, forKey: key as NSString, cost: cost)
-        return image
+        return .pending
+    }
+
+    /// The library can hand back a picture larger than asked. It is kept at the size the screen shows.
+    nonisolated private static func small(_ image: UIImage) -> UIImage {
+        guard max(image.size.width, image.size.height) * image.scale > 700, let data = image.jpegData(compressionQuality: 0.9) else { return image }
+        return Lookup.picture(data) ?? image
     }
 
     /// Full-resolution artwork for the lock screen and Control Center, read off the main thread.
@@ -241,6 +277,7 @@ final class AppleLibrary {
         itemsByID = result.items
         itemsByPID = result.itemsByPID
         albumKeys = result.albumKeys
+        withArtwork = result.withArtwork
         covers.removeAllObjects()
         bareCovers = []
         tracks = scan.tracks
@@ -329,6 +366,7 @@ final class AppleLibrary {
         var acceptedItems: [TrackID: MPMediaItem] = [:]
         var acceptedPIDs: [UInt64: MPMediaItem] = [:]
         var keys: [TrackID: String] = [:]
+        var pictured: Set<TrackID> = []
         let all = scan.tracks + scan.audiobooks
         acceptedItems.reserveCapacity(all.count)
         acceptedPIDs.reserveCapacity(all.count)
@@ -339,9 +377,10 @@ final class AppleLibrary {
             acceptedItems[track.id] = item
             acceptedPIDs[pid] = item
             keys[track.id] = artworkKey(for: item)
+            if item.artwork != nil { pictured.insert(track.id) }
         }
 
-        return RawScan(scan: scan, items: acceptedItems, itemsByPID: acceptedPIDs, albumKeys: keys)
+        return RawScan(scan: scan, items: acceptedItems, itemsByPID: acceptedPIDs, albumKeys: keys, withArtwork: pictured)
     }
 
     nonisolated private static func snapshot(_ item: MPMediaItem, audiobook: Bool) -> MediaLibraryItem {

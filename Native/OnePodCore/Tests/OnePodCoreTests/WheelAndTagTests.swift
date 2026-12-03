@@ -322,6 +322,17 @@ final class WheelAndTagTests: XCTestCase {
         XCTAssertEqual(sniffFormat(header: orbit.prefix(16), filename: "orbit.flac"), .flac)
     }
 
+    func testRawAACIsNotTakenForMP3() {
+        // An ADTS frame starts with the same eleven bits as an MP3 frame. Its layer bits are zero.
+        let adts = Data([0xFF, 0xF1, 0x50, 0x80, 0x2B, 0x1F, 0xFC, 0xDC])
+        XCTAssertEqual(sniffFormat(header: adts, filename: "song.aac"), .aac)
+        XCTAssertEqual(sniffFormat(header: adts, filename: "song.mp3"), .aac)
+        XCTAssertEqual(sniffFormat(header: Data([0xFF, 0xF9, 0x50, 0x80]), filename: "song"), .aac)
+        // MPEG-1 and MPEG-2 layer III frames are still MP3.
+        XCTAssertEqual(sniffFormat(header: Data([0xFF, 0xFB, 0x90, 0x64]), filename: "song.aac"), .mp3)
+        XCTAssertEqual(sniffFormat(header: Data([0xFF, 0xF3, 0x90, 0x64]), filename: "song"), .mp3)
+    }
+
     func testFilenameFallbackAndDiscOrder() {
         let described = describeTrack(relativePath: "Rips/glass.mp3", tags: AudioTags())
         XCTAssertEqual(described.title, "glass")
