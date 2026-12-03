@@ -122,7 +122,10 @@ public func sniffFormat(header: Data, filename: String) -> AudioFormat? {
             if header.count >= 12, header[8..<12].elementsEqual(Data("M4B ".utf8)) { return .m4b }
             return .m4a
         }
-        if header.count >= 2, header[0] == 0xFF, (header[1] & 0xE0) == 0xE0 { return .mp3 }
+        if header.count >= 2, header[0] == 0xFF, (header[1] & 0xE0) == 0xE0 {
+            // Raw AAC (ADTS) shares the frame sync. Its layer bits are zero, which no MP3 frame has.
+            return (header[1] & 0x06) == 0 ? .aac : .mp3
+        }
     }
     return AudioFormat.from(extension: (filename as NSString).pathExtension)
 }
