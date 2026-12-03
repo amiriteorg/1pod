@@ -21,6 +21,10 @@ final class CloudLibrary {
     var work = ""
 
     @ObservationIgnored private var signIn: Task<Void, Never>?
+    /// The pictures each listed folder holds, which only serve as covers.
+    @ObservationIgnored private var pictures: [String: [CloudItem]] = [:]
+    /// The cover found for a folder, or nil inside when it has none. Asked for once per folder.
+    @ObservationIgnored private var folderCovers: [String: EmbeddedArtwork?] = [:]
     @ObservationIgnored private let cache: URL
 
     init() {
@@ -88,6 +92,8 @@ final class CloudLibrary {
         CloudKeychain.delete()
         account = nil
         listings = [:]
+        pictures = [:]
+        folderCovers = [:]
         failed = []
         try? FileManager.default.removeItem(at: cache)
         try? FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
@@ -120,7 +126,66 @@ final class CloudLibrary {
         request.setValue(account.authorization, forHTTPHeaderField: "Authorization")
         request.httpBody = cloudListingBody
         guard let (data, response) = try? await URLSession.shared.data(for: request), (response as? HTTPURLResponse)?.statusCode == 207 else { return nil }
-        return await Task.detached { parseCloudListing(data, account: account, path: path) }.value
+        let folder = await Task.detached { parseCloudFolder(data, account: account, path: path) }.value
+        pictures[path] = folder.pictures
+        return folder.items
+    }
+
+    // MARK: Covers
+
+    /// The cover lying beside a song on the server, for a song with none inside it: cover.jpg,
+    /// folder.jpg and the rest, chosen as on the phone. For one disc of an album it is looked for
+    /// in the album's folder too, never above `root`. Each folder is asked about once.
+    func folderCover(for item: CloudItem, within root: String) async -> EmbeddedArtwork? {
+        for folder in coverFolders(forFile: item.path, within: root) {
+            if let known = folderCovers[folder] {
+                if let known { return known }
+                continue
+            }
+            let found = await fetchCover(in: folder)
+            folderCovers[folder] = .some(found)
+            if let found { return found }
+        }
+        return nil
+    }
+
+    /// A folder's cover found earlier, without asking the server.
+    func knownFolderCover(for item: CloudItem) -> EmbeddedArtwork? {
+        for folder in coverFolders(forFile: item.path, within: "") {
+            if case .some(.some(let art)) = folderCovers[folder] { return art }
+        }
+        return nil
+    }
+
+    private func fetchCover(in folder: String) async -> EmbeddedArtwork? {
+        if pictures[folder] == nil, let items = await fetchListing(folder) { listings[folder] = items }
+        var candidates: [(folder: String, pictures: [CloudItem])] = [(folder, pictures[folder] ?? [])]
+        // A folder of scans inside the album's folder.
+        for sub in listings[folder] ?? [] where sub.isFolder && scanFolderNames.contains(sub.name.lowercased()) {
+            if pictures[sub.path] == nil, let items = await fetchListing(sub.path) { listings[sub.path] = items }
+            candidates.append((sub.path, pictures[sub.path] ?? []))
+        }
+        for (place, found) in candidates {
+            guard let chosen = folderCoverName(among: found.map(\.name), folder: (place as NSString).lastPathComponent),
+                  let picture = found.first(where: { $0.name == chosen }),
+                  (picture.byteLength ?? 0) < Int64(EmbeddedArtwork.maxBytes),
+                  let bytes = await download(picture)
+            else { continue }
+            if let art = await Task.detached(operation: { EmbeddedArtwork(mime: "", bytes: bytes).map { shrunkCover($0) } }).value { return art }
+        }
+        return nil
+    }
+
+    /// A picture from the server, kept in memory only. Nil for anything that is not a picture.
+    private func download(_ picture: CloudItem) async -> Data? {
+        guard let account else { return nil }
+        var request = URLRequest(url: cloudFilesURL(account: account, path: picture.path), timeoutInterval: 30)
+        request.setValue(account.authorization, forHTTPHeaderField: "Authorization")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              data.count < EmbeddedArtwork.maxBytes
+        else { return nil }
+        return data
     }
 
     /// Every audio file under a folder, including the folders inside it, in the order they are listed.

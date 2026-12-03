@@ -177,30 +177,55 @@ public func pickedFiles(at url: URL) -> PickedSelection? {
     return PickedSelection(isFolder: folder, files: files)
 }
 
-private let pictureEndings: Set<String> = ["jpg", "jpeg", "jpe", "jfif", "png", "webp", "gif", "bmp", "tif", "tiff", "heic", "avif"]
+let pictureEndings: Set<String> = ["jpg", "jpeg", "jpe", "jfif", "png", "webp", "gif", "bmp", "tif", "tiff", "heic", "avif"]
+
+/// The folders inside an album folder that may hold its scans.
+public let scanFolderNames: Set<String> = ["artwork", "art", "cover", "covers", "scans", "scan", "images", "album art", "folder art"]
 
 /// The picture an album folder carries beside its songs: cover.jpg, folder.jpg and the many
 /// ways those are spelled. A folder holding exactly one picture is taken to mean that one.
 public func folderCover(in directory: URL) -> URL? {
     let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+    return folderCoverName(among: names, folder: directory.lastPathComponent).map { directory.appendingPathComponent($0) }
+}
+
+/// The same choice as `folderCover(in:)`, made from the names in a folder wherever it is: on
+/// the phone, or on a server that lists them.
+public func folderCoverName(among names: [String], folder: String) -> String? {
     let pictures = names.filter { name in
         !name.hasPrefix(".") && pictureEndings.contains((name as NSString).pathExtension.lowercased())
     }.sorted()
     func stem(_ name: String) -> String { (name as NSString).deletingPathExtension.lowercased() }
     for wanted in ["cover", "folder", "front", "album", "albumart", "artwork"] {
-        if let match = pictures.first(where: { stem($0) == wanted }) { return directory.appendingPathComponent(match) }
+        if let match = pictures.first(where: { stem($0) == wanted }) { return match }
     }
-    let album = SongIndex.words(directory.lastPathComponent)
+    let album = SongIndex.words(folder)
     let others: Set<String> = ["back", "rear", "inside", "inlay", "inner", "booklet", "disc", "disk", "cd", "label", "spine", "tray", "matrix", "small", "thumb"]
     let clean = pictures.filter { name in !SongIndex.words(stem(name)).contains { others.contains($0) } }
     // "Artist - Album (Front)", "cover_large", "AlbumArt_{...}_Large", or the album's own name.
     for part in ["front", "cover", "folder", "albumart", "album art", "artwork"] {
-        if let match = clean.first(where: { stem($0).contains(part) }) { return directory.appendingPathComponent(match) }
+        if let match = clean.first(where: { stem($0).contains(part) }) { return match }
     }
     if !album.isEmpty, let match = clean.first(where: { SongIndex.words(stem($0)) == album }) {
-        return directory.appendingPathComponent(match)
+        return match
     }
-    return pictures.count == 1 ? directory.appendingPathComponent(pictures[0]) : nil
+    return pictures.count == 1 ? pictures[0] : nil
+}
+
+/// The folders to look in for a song's cover, nearest first: its own, and for one disc of an
+/// album the album's folder above it, never above `root`. Paths are the server's, split by "/".
+public func coverFolders(forFile path: String, within root: String) -> [String] {
+    var parts = path.split(separator: "/").map(String.init)
+    let top = root.split(separator: "/").map(String.init)
+    guard !parts.isEmpty else { return [] }
+    parts.removeLast()
+    var folders: [String] = []
+    while true {
+        folders.append(parts.joined(separator: "/"))
+        guard let name = parts.last, isDiscFolder(name), parts.count > top.count, Array(parts.prefix(top.count)) == top else { break }
+        parts.removeLast()
+    }
+    return folders
 }
 
 /// True for a folder that is one disc of an album: "CD1", "Disc 2", "Disk 01", "Side A".
@@ -232,7 +257,7 @@ public func folderArtwork(in directory: URL) -> EmbeddedArtwork? {
     }
     if let found = read(folderCover(in: directory)) { return found }
     let names = ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []).sorted()
-    for name in names where ["artwork", "art", "cover", "covers", "scans", "scan", "images", "album art", "folder art"].contains(name.lowercased()) {
+    for name in names where scanFolderNames.contains(name.lowercased()) {
         if let found = read(folderCover(in: directory.appendingPathComponent(name, isDirectory: true))) { return found }
     }
     return nil

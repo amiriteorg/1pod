@@ -348,6 +348,40 @@ final class CoverFinderTests: XCTestCase {
         for name in ["CD", "Discovery", "Side Effects", "1", "cd sampler 2004"] { XCTAssertFalse(isDiscFolder(name), name) }
     }
 
+    func testAnAlbumOnTheServerTakesTheCoverBesideItsSongs() throws {
+        // The same choice as on the phone, made from the names the server lists.
+        XCTAssertEqual(folderCoverName(among: ["back.jpg", "Cover.JPEG", "01.flac"], folder: "a"), "Cover.JPEG")
+        XCTAssertEqual(folderCoverName(among: ["Tears for Fears - Elemental (Back).jpg", "CD.jpg", "Tears for Fears - Elemental (Front).jpg"], folder: "b"), "Tears for Fears - Elemental (Front).jpg")
+        XCTAssertEqual(folderCoverName(among: ["AlbumArt_{1B2C}_Small.jpg", "AlbumArt_{1B2C}_Large.jpg", "notes.png"], folder: "c"), "AlbumArt_{1B2C}_Large.jpg")
+        XCTAssertEqual(folderCoverName(among: ["booklet.png", "the hurting.webp"], folder: "The Hurting"), "the hurting.webp")
+        XCTAssertEqual(folderCoverName(among: ["only.png", "01.mp3"], folder: "e"), "only.png")
+        XCTAssertNil(folderCoverName(among: ["scan1.jpg", "scan2.jpg"], folder: "d"))
+        XCTAssertNil(folderCoverName(among: [".cover.jpg", "01.flac"], folder: "f"), "a hidden file is not a cover")
+
+        // The folders to look in: the song's own, then for one disc the album's, never above what was added.
+        XCTAssertEqual(coverFolders(forFile: "Music/Elemental/01.flac", within: "Music"), ["Music/Elemental"])
+        XCTAssertEqual(coverFolders(forFile: "Music/Two Discs/CD 1/01.flac", within: "Music"), ["Music/Two Discs/CD 1", "Music/Two Discs"])
+        XCTAssertEqual(coverFolders(forFile: "Music/Two Discs/CD 1/01.flac", within: "Music/Two Discs/CD 1"), ["Music/Two Discs/CD 1"])
+        XCTAssertEqual(coverFolders(forFile: "Music/Artist/Album/01.flac", within: "Music"), ["Music/Artist/Album"], "only a disc folder looks up")
+        XCTAssertEqual(coverFolders(forFile: "Disc 2/01.flac", within: ""), ["Disc 2", ""])
+        XCTAssertEqual(coverFolders(forFile: "01.flac", within: ""), [""])
+
+        // A listing keeps its pictures apart. They are never offered as something to play.
+        let account = CloudAccount(server: URL(string: "https://example.org")!, user: "mira", appPassword: "p")
+        let base = "/remote.php/dav/files/mira"
+        let listing = Data(("<d:multistatus xmlns:d=\"DAV:\">" + [
+            ("\(base)/Music/Elemental/", true), ("\(base)/Music/Elemental/01.flac", false), ("\(base)/Music/Elemental/Folder.JPG", false),
+            ("\(base)/Music/Elemental/notes.txt", false), ("\(base)/Music/Elemental/Scans/", true),
+            ("\(base)/Music/Elemental/../cover.jpg", false), ("\(base)/Music/Other/cover.jpg", false),
+        ].map { href, folder in
+            "<d:response><d:href>\(href)</d:href><d:propstat><d:prop><d:resourcetype>\(folder ? "<d:collection/>" : "")</d:resourcetype><d:getcontentlength>10</d:getcontentlength></d:prop></d:propstat></d:response>"
+        }.joined() + "</d:multistatus>").utf8)
+        let folder = parseCloudFolder(listing, account: account, path: "Music/Elemental")
+        XCTAssertEqual(folder.items.map(\.path), ["Music/Elemental/Scans", "Music/Elemental/01.flac"])
+        XCTAssertEqual(folder.pictures.map(\.path), ["Music/Elemental/Folder.JPG"])
+        XCTAssertEqual(parseCloudListing(listing, account: account, path: "Music/Elemental"), folder.items)
+    }
+
     // MARK: Songs of one album
 
     private func song(_ id: String, artist: String, album: String, albumArtist: String = "", folder: String, path: String = "x.mp3") -> Track {

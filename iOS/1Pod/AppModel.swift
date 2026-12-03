@@ -724,7 +724,7 @@ final class AppModel {
         if let streamed = serverTracks[track.id.rawValue] { return server.cover(streamed.song.cover) }
         if track.id.isRadio { return server.cover(radioTracks[track.id.rawValue]?.station.cover) }
         if let fetched = cloudTracks[track.id.rawValue] {
-            return lookup.embedded(track.id, read: { self.embeddedArt(in: self.cloud.local(fetched.item)) })
+            return lookup.embedded(track.id, read: { self.embeddedArt(in: self.cloud.local(fetched.item)) ?? self.cloud.knownFolderCover(for: fetched.item) })
                 ?? coverNames(track).flatMap { lookup.cover(artist: $0.artist, album: $0.album, fetch: navigation.settings.lookup) }
         }
         if let embedded = lookup.embedded(track.id, read: { try? self.store.artwork(for: track.id) }) { return embedded }
@@ -1927,6 +1927,13 @@ final class AppModel {
             }
             play(track, in: ready)
             fetchNextCloudFile(after: item)
+            // A song with no picture of its own shows the one lying beside it on the server.
+            if embeddedArt(in: file) == nil, await cloud.folderCover(for: item, within: "") != nil {
+                for fetched in cloudTracks.values where cloud.knownFolderCover(for: fetched.item) != nil {
+                    lookup.found(coverFor: fetched.track.id)
+                }
+                publishNowPlaying()
+            }
         }
     }
 
@@ -1974,7 +1981,10 @@ final class AppModel {
                 let scratch = Self.importScratch
                 switch await Self.offMain({ Self.stage(file, into: scratch, take: !wasLocal) }) {
                 case .success(let ready):
-                    let source = ImportSource(relativePath: relative, modifiedAtMillis: item.modifiedAtMillis, fileURL: ready.copy, staged: true, tags: ready.tags)
+                    var tags = ready.tags
+                    // A song with no picture of its own takes the one lying beside it on the server.
+                    if tags.artwork == nil { tags.artwork = await cloud.folderCover(for: item, within: path) }
+                    let source = ImportSource(relativePath: relative, modifiedAtMillis: item.modifiedAtMillis, fileURL: ready.copy, staged: true, tags: tags)
                     let report = (try? store.import([source])) ?? ImportReport(results: [.failed(filename: item.name, reason: .unreadable)])
                     if wasLocal { try? FileManager.default.removeItem(at: ready.copy) }
                     results += report.results
