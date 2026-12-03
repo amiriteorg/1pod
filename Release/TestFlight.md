@@ -151,6 +151,7 @@ As of 2026-12-03, 09:57 CET, read from App Store Connect:
 - Build 1.0 (20261201.2021), uploaded 2026-12-01, adds the pink shell in plastic and metal, the pink LCD accent, and the wheel icon in eight more colors. It is for the Internal group only. The owner chose not to add it to External. It never went to App Review, because 1.0 went on sale first.
 - Build 1.3 (20261203.1412), uploaded 2026-12-03 from `main`, adds shuffle and repeat, Albums, Genres and Compilations with A–Z lists, the song menu (Play Next, On-The-Go, playlists, delete), resume and played marks for podcasts and books, and covers by one rule from every source. It is for the Internal group only, at the owner's request; External and App Review were not touched, and 1.2.1 stays in review with 20261202.1709. The "What's new in 1.3" and test items 17–22 above are for when it goes further.
 - Build 1.3 (20261203.1516), uploaded 2026-12-03 from `main`, is 20261203.1412 with the cover fix of #31: only rows on screen ask for covers, and covers no longer decode over and over. Internal group only, like 20261203.1412.
+- Build 1.3 (20261203.2352), uploaded 2026-12-03 from `main`, adds #33: covers beside songs on Nextcloud are kept on the phone, a Nextcloud file is fetched once, and a cover that is not square stays inside its sleeve. 1.2.1 went on sale on 2026-12-03. On 2026-12-04 at 00:08 CET, at the owner's request, 1.3 was created with this build and the "What's new in 1.3" above, and submitted to App Review, to be released automatically on approval. The description and review notes carried over from 1.2.1 and match this file. It is in the Internal group; it was not added to External.
 - The listing: subtitle, category Music, description, keywords, promotional text, the three URLs, the age rating answers, content rights, the copyright line, the price, availability, and five 6.9-inch screenshots. The screenshots are in `Release/screenshots/6.9-inch/`: the app's own screen on an iPhone 17 Pro Max simulator, with the bundled demo recordings and nothing drawn around them.
 - The beta review contact and the App Review contact are the account holder, with the review notes above.
 
@@ -159,7 +160,7 @@ As of 2026-12-03, 09:57 CET, read from App Store Connect:
 1. Send a message to `hello@1pod.app` and to `privacy@1pod.app` and check that both arrive.
 2. Choose the launch icon. Settings › App icon offers sixteen, all drawn by `Scripts/make-app-icon.swift`. The default, and the one on sale, is the boot wordmark.
 3. New builds: `ONEPOD_TEAM=<team id> Scripts/release.sh` runs the checks, archives and uploads. The build number is the date and time, `YYYYMMDD.HHMM`. Apple drops the leading zeros, so 20261130.0044 is listed as 20261130.44. A new build has to be added to the External group. The first build of a new version also has to be submitted for beta review.
-4. After 1.2.1 is approved, raise `MARKETING_VERSION` in `iOS/project.yml` and the project file before the next upload. Apple refuses new builds of a version that is on sale.
+4. After 1.3 is on sale, raise `MARKETING_VERSION` in `iOS/project.yml` and the project file before the next upload. Apple refuses new builds of a version that is on sale.
 
 ## What could stop a review
 
