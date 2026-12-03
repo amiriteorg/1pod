@@ -31,6 +31,8 @@ final class CloudLibrary {
     @ObservationIgnored private let kept: KeptCovers
     /// What has been read back of those, or nil inside when nothing is kept for the folder.
     @ObservationIgnored private var keptRead: [String: EmbeddedArtwork?] = [:]
+    /// Files being fetched now, by their path on the server.
+    @ObservationIgnored private var fetching: [String: Task<URL, Error>] = [:]
     @ObservationIgnored private let cache: URL
 
     init() {
@@ -261,20 +263,28 @@ final class CloudLibrary {
     }
 
     /// Fetches a file from the server unless it is already on the phone, and returns where it is.
+    /// A file asked for again while it is on its way is fetched once: playing a song asks for the
+    /// next one, and so does the song starting.
     func file(for item: CloudItem) async throws -> URL {
         let destination = local(item)
         if FileManager.default.fileExists(atPath: destination.path) { return destination }
+        if let running = fetching[item.path] { return try await running.value }
         guard let account else { throw URLError(.userAuthenticationRequired) }
-        var request = URLRequest(url: cloudFilesURL(account: account, path: item.path), timeoutInterval: 60)
-        request.setValue(account.authorization, forHTTPHeaderField: "Authorization")
-        let (temporary, response) = try await URLSession.shared.download(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-            try? FileManager.default.removeItem(at: temporary)
-            throw URLError(.badServerResponse)
+        let fetch = Task { () throws -> URL in
+            var request = URLRequest(url: cloudFilesURL(account: account, path: item.path), timeoutInterval: 60)
+            request.setValue(account.authorization, forHTTPHeaderField: "Authorization")
+            let (temporary, response) = try await URLSession.shared.download(for: request)
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+                try? FileManager.default.removeItem(at: temporary)
+                throw URLError(.badServerResponse)
+            }
+            try? FileManager.default.removeItem(at: destination)
+            try FileManager.default.moveItem(at: temporary, to: destination)
+            return destination
         }
-        try? FileManager.default.removeItem(at: destination)
-        try FileManager.default.moveItem(at: temporary, to: destination)
-        return destination
+        fetching[item.path] = fetch
+        defer { fetching[item.path] = nil }
+        return try await fetch.value
     }
 
     func forget(_ item: CloudItem) {
