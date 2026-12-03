@@ -913,23 +913,26 @@ struct SleeveArt: View {
     var image: UIImage?
 
     var body: some View {
-        Group {
-            if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fill)
-            } else if let name = sleeveAsset(album), !missing {
-                Image(name)
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fill)
-            } else {
-                GrooveCover()
+        // The picture fills the square the sleeve is given and is cut to it. Filled on its own, a
+        // cover that is not square grows past that square and over the screen around it.
+        Color.clear
+            .overlay {
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fill)
+                } else if let name = sleeveAsset(album), !missing {
+                    Image(name)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fill)
+                } else {
+                    GrooveCover()
+                }
             }
-        }
-        .clipShape(Rectangle())
-        .overlay(Rectangle().strokeBorder(Theme.lcdInk.opacity(0.35), lineWidth: 1))
+            .clipShape(Rectangle())
+            .overlay(Rectangle().strokeBorder(Theme.lcdInk.opacity(0.35), lineWidth: 1))
     }
 }
 
