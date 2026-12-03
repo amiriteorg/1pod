@@ -47,6 +47,7 @@ No account. No ads. No analytics. Nothing about you is collected.
 • Albums, Genres and Compilations, and every list A to Z
 • Podcasts and audiobooks pick up where you left off, and show what is new, part heard, heard or finished
 • Covers appear at once, from every kind of file, your own music server and Nextcloud, and a cover that is not square stays inside its frame
+• Audiobook covers are shown whole, tall or wide, in the list and on Now Playing
 
 **What's new in 1.2.1**
 • Audiobooks: native .m4b and multi-file audiobook support under Main menu › Audiobooks, with automatic per-book resume bookmarks, embedded chapter parsing & chapter skipping (or ±30s skip when unchaptered), 1.0×–2.0× playback speed, H:MM:SS clocks, and audiobooks kept separate from Music

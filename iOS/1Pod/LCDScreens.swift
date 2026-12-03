@@ -383,8 +383,11 @@ struct LCDScreens: View {
                     Spacer(minLength: 4 * m.unit)
                     HStack(alignment: .center, spacing: 12 * m.unit) {
                         let cover = model.cover(for: track)
-                        SleeveArt(album: track.album, missing: !knownSleeve(track.album), image: cover)
-                            .frame(width: side, height: side)
+                        // A book's cover keeps its shape. A tall one takes less width, and the words
+                        // come up beside it rather than leaving a gap.
+                        let widthShare = track.isAudiobook ? min(1, cover.map { $0.size.width / max(1, $0.size.height) } ?? 1) : 1
+                        SleeveArt(album: track.album, missing: !knownSleeve(track.album), image: cover, whole: track.isAudiobook)
+                            .frame(width: side * widthShare, height: side)
                             .shadow(color: Theme.lcdInk.opacity(0.28), radius: 2.5 * m.unit, x: 0, y: 1.5 * m.unit)
                             .accessibilityLabel(cover != nil || knownSleeve(track.album) ? track.album : "Missing cover")
                         VStack(alignment: .leading, spacing: 5 * m.unit) {
@@ -545,6 +548,9 @@ struct LCDRow: Equatable {
     /// A download in flight, 0 to 1, drawn along the bottom of the row.
     var progress: Double?
     var thumb: Thumb = .none
+    /// The thumbnail is a book's cover, shown whole rather than cut to the square: book covers
+    /// are tall, and cut to a square they lose their title.
+    var wholeThumb = false
 }
 
 struct LCDRowView: View {
@@ -556,17 +562,27 @@ struct LCDRowView: View {
     var body: some View {
         HStack(spacing: 8 * metrics.unit) {
             if case .image(let picture) = row.thumb {
-                ZStack {
-                    Theme.lcdTitle
-                    if let picture {
-                        Image(uiImage: picture).resizable().interpolation(.medium).aspectRatio(contentMode: .fill)
+                Group {
+                    if row.wholeThumb, let picture {
+                        // In the middle of the square, edged where the cover ends.
+                        Image(uiImage: picture).resizable().interpolation(.medium).aspectRatio(contentMode: .fit)
+                            .overlay(Rectangle().strokeBorder(Theme.lcdInk.opacity(0.35), lineWidth: 0.75))
                             .transition(.opacity)
+                    } else {
+                        ZStack {
+                            Theme.lcdTitle
+                            if let picture {
+                                Image(uiImage: picture).resizable().interpolation(.medium).aspectRatio(contentMode: .fill)
+                                    .transition(.opacity)
+                            }
+                        }
+                        .frame(width: metrics.row - 6, height: metrics.row - 6)
+                        .clipShape(Rectangle())
+                        .overlay(Rectangle().strokeBorder(Theme.lcdInk.opacity(0.35), lineWidth: 0.75))
                     }
                 }
                 .animation(.easeOut(duration: 0.18), value: picture == nil)
                 .frame(width: metrics.row - 6, height: metrics.row - 6)
-                .clipShape(Rectangle())
-                .overlay(Rectangle().strokeBorder(Theme.lcdInk.opacity(0.35), lineWidth: 0.75))
                 .accessibilityHidden(true)
             }
             SlidingText(text: shownTitle(row.title), font: .lcd(metrics.row * 0.58), active: selected, unit: metrics.unit)
@@ -911,8 +927,22 @@ struct SleeveArt: View {
     var missing: Bool
     /// A cover read from the file or found online. It wins over the built-in sleeves.
     var image: UIImage?
+    /// A book's cover is shown whole, in the middle of the square and edged where it ends.
+    var whole = false
 
     var body: some View {
+        if whole, let image {
+            Image(uiImage: image)
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fit)
+                .overlay(Rectangle().strokeBorder(Theme.lcdInk.opacity(0.35), lineWidth: 1))
+        } else {
+            filled
+        }
+    }
+
+    private var filled: some View {
         // The picture fills the square the sleeve is given and is cut to it. Filled on its own, a
         // cover that is not square grows past that square and over the screen around it.
         Color.clear

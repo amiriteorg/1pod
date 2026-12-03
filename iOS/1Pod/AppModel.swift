@@ -1667,7 +1667,7 @@ final class AppModel {
             let mark = bookmarks[book.key.storageKey]
             let art: LCDRow.Thumb = book.tracks.first.map { .cover(.track($0.id)) } ?? .image(nil)
             entries.append((
-                LCDRow(title: book.title, hint: audiobookRowHint(book, bookmark: mark), thumb: art),
+                LCDRow(title: book.title, hint: audiobookRowHint(book, bookmark: mark), thumb: art, wholeThumb: true),
                 .open(book.key)
             ))
         }
@@ -2603,7 +2603,7 @@ final class AppModel {
             owned = Self.labelled((try? store.ownedTracks()) ?? owned, by: podcasts)
             let report = ImportReport(results: results)
             notice = importNotice(report)
-            send(.importFinished(added: report.added.count))
+            showImported(report)
         }
     }
 
@@ -2820,6 +2820,12 @@ final class AppModel {
         // Open the matching section when the listener is still where the import began. Anywhere
         // else they are left to what they are doing.
         guard navigation.page.screen == cameFrom.screen else { return }
+        showImported(report, asAudiobook: asAudiobook)
+    }
+
+    /// Opens the section that shows what an import brought in: Audiobooks when it was all books,
+    /// which Songs leaves out, and Songs otherwise.
+    private func showImported(_ report: ImportReport, asAudiobook: Bool = false) {
         let addedTracks = report.added.compactMap { id in owned.first { $0.id == id } }
         let addedAudiobooks = asAudiobook || (!addedTracks.isEmpty && addedTracks.allSatisfy(\.isAudiobook))
         if addedAudiobooks, !report.added.isEmpty {
