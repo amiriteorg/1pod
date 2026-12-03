@@ -203,6 +203,8 @@ public enum TransportRequest: Equatable, Sendable {
     case play(TrackID)
     case skip(Int)
     case seek(by: TimeInterval)
+    /// Every song of the collection, in any order.
+    case shuffleAll
 }
 
 public enum ImportPresentation: Equatable, Sendable {
@@ -279,6 +281,9 @@ public enum MenuAction: Equatable, Sendable {
     case cycleLCD
     case toggleHaptics
     case toggleClicks
+    case cycleShuffle
+    case cycleRepeat
+    case shuffleSongs
 }
 
 public struct MenuRow: Equatable, Sendable {
@@ -313,6 +318,7 @@ public func menuRows(page: Page, tracks: [Track], collection: CollectionKind, se
             MenuRow(title: "Songs", hint: "›", action: .openSongs),
             MenuRow(title: "Folders", hint: "›", action: .openFolders),
             MenuRow(title: "Search", hint: "›", action: .openSearch),
+            MenuRow(title: "Shuffle Songs", hint: "", action: .shuffleSongs),
         ]
     case .songs:
         return tracks.map { MenuRow(title: $0.title, hint: $0.format.label, action: .play($0.id)) }
@@ -341,6 +347,8 @@ public func menuRows(page: Page, tracks: [Track], collection: CollectionKind, se
         return tracks.filter { $0.folder == name }.map { MenuRow(title: $0.title, hint: $0.format.label, action: .play($0.id)) }
     case .settings:
         return [
+            MenuRow(title: "Shuffle", hint: settings.shuffle.title, action: .cycleShuffle),
+            MenuRow(title: "Repeat", hint: settings.repeatMode.title, action: .cycleRepeat),
             MenuRow(title: "Shell", hint: settings.shell.title(in: settings.material), action: .cycleShell),
             MenuRow(title: "Shell material", hint: settings.material.title, action: .cycleMaterial),
             MenuRow(title: "LCD accent", hint: settings.lcd.title, action: .cycleLCD),
@@ -657,6 +665,39 @@ private func perform(_ state: inout NavigationState, _ action: MenuAction, track
     case .toggleClicks:
         state.settings.clicks.toggle()
         return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
+    case .cycleShuffle:
+        let all = ShuffleMode.allCases
+        state.settings.shuffle = all[((all.firstIndex(of: state.settings.shuffle) ?? 0) + 1) % all.count]
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
+    case .cycleRepeat:
+        let all = RepeatMode.allCases
+        state.settings.repeatMode = all[((all.firstIndex(of: state.settings.repeatMode) ?? 0) + 1) % all.count]
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
+    case .shuffleSongs:
+        guard !tracks.isEmpty else { return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil)) }
+        push(&state, .nowPlaying(seekMode: false))
+        state.surface = .player
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: .shuffleAll, present: nil))
+    }
+}
+
+/// The songs a page lists, in the order it lists them. A song chosen there plays on through
+/// these, and no further. Pages that list no songs give none.
+public func listedTracks(on page: Page, tracks: [Track]) -> [Track] {
+    switch page {
+    case .songs:
+        return tracks
+    case .album(let key, _):
+        return groupAlbums(tracks).first { $0.key == key }?.tracks ?? []
+    case .artist(let name, _):
+        let songs = tracks.filter { $0.artist == name }
+        return groupAlbums(songs).count > 1 ? [] : songs
+    case .artistSongs(let name, _):
+        return tracks.filter { $0.artist == name }
+    case .folder(let name, _):
+        return tracks.filter { $0.folder == name }
+    default:
+        return []
     }
 }
 

@@ -101,9 +101,17 @@ final class AppModel {
     }
     var songKey = SearchKeys.start
     private(set) var songResults: [Track] = []
-    /// What plays next when the track came from a playlist or a search instead of the whole collection.
+    /// The list that plays, in the order it plays: the list a song was chosen from, shuffled if
+    /// Shuffle is on. Nil means the whole collection.
     private(set) var queue: [Track]?
+    /// The same list in the order it was shown, so switching Shuffle off puts it back.
+    private var queueSource: [Track]?
     private var queueForNextPlay: [Track]?
+    /// The shuffle a play asks for, whatever Settings says. Shuffle Songs shuffles even with Shuffle off.
+    private var shuffleForNextPlay: ShuffleMode?
+    /// The track whose play was counted, until it plays again. A song that ended and was counted is
+    /// not counted a second time when the listener moves on from it.
+    private var countedPlay: TrackID?
     private var history: PlayHistory = [:]
     /// True while the wheel is setting stars on Now Playing.
     private(set) var rating = false
@@ -435,6 +443,11 @@ final class AppModel {
         var listed = tracks
         if case .play = command, let queueForNextPlay { listed += queueForNextPlay }
         let step = reduce(navigation, command, tracks: listed)
+        if case .play(let id) = step.effect.transport, queueForNextPlay == nil {
+            // A song chosen on an album, an artist, a folder or Songs plays through what that page lists.
+            let shown = listedTracks(on: before.page, tracks: listed)
+            if shown.contains(where: { $0.id == id }) { queueForNextPlay = shown }
+        }
         if step.state.page.screen != before.page.screen {
             // MENU always goes back, also from a page the app opened on with nothing behind it. On
             // the home menu it opens Now Playing, which is forward.
@@ -448,6 +461,7 @@ final class AppModel {
         if navigation.settings.lookup != before.settings.lookup {
             if navigation.settings.lookup { prefetchCovers() } else { lookup.stopFetching() }
         }
+        if navigation.settings.shuffle != before.settings.shuffle { reorderQueue() }
         haptics.strength = Float(navigation.settings.hapticStrength.scale)
         feel(step.effect.feedback, command: command, moved: step.state != before)
         switch step.effect.present {
@@ -601,8 +615,22 @@ final class AppModel {
         send(.play(track.id))
     }
 
+    /// Shuffle was switched while a list plays. The song playing goes on; what follows it is the
+    /// rest of its list in the new order, or back in the order it was shown.
+    private func reorderQueue() {
+        guard let current = playback.track, let source = queueSource,
+              let shown = source.firstIndex(where: { $0.id == current.id }),
+              !source.contains(where: { $0.isAudiobook || podcasts.holds($0.id) || $0.id.isRadio })
+        else { return }
+        let order = playOrder(source, from: shown, shuffle: navigation.settings.shuffle)
+        queue = order.tracks
+        playback.moved(to: order.index)
+        publishNowPlaying()
+    }
+
     private func countPlay(of track: Track?) {
-        guard let track else { return }
+        guard let track, countedPlay != track.id else { return }
+        countedPlay = track.id
         recordPlay(&history, track: track.id, atMillis: Int64(Date().timeIntervalSince1970 * 1000))
         saveHistory()
         if let streamed = serverTracks[track.id.rawValue] { server.scrobble(streamed.song) }
@@ -2312,15 +2340,30 @@ final class AppModel {
             }
         case .play(let id):
             stayAwake()
-            // A track chosen from a playlist, audiobook, or search plays on through that list.
-            queue = queueForNextPlay
+            // A track plays on through the list it was chosen from, in the order Shuffle gives.
+            let source = queueForNextPlay
+            // Books, episodes and stations are heard in order whatever Shuffle says.
+            let inOrder = source?.contains { $0.isAudiobook || podcasts.holds($0.id) || $0.id.isRadio } == true
+            let shuffle = shuffleForNextPlay ?? (inOrder ? .off : navigation.settings.shuffle)
             queueForNextPlay = nil
+            shuffleForNextPlay = nil
+            var place: Int?
+            if let source, let chosen = source.firstIndex(where: { $0.id == id }) {
+                let order = playOrder(source, from: chosen, shuffle: shuffle)
+                queueSource = source
+                queue = order.tracks
+                place = order.index
+            } else {
+                queueSource = nil
+                queue = nil
+            }
             guard let track = resolve(id), let url = fileURL(track) else { return }
             if playback.track?.id != track.id {
                 recordBookProgress(force: true)
                 countIfHeard()
                 streamFailure = nil
             }
+            countedPlay = nil
             engine.setRate(track.isAudiobook ? navigation.settings.audiobookSpeed.rate : 1.0)
             if track.isAudiobook { loadChapters(for: track) }
             // Chosen again, a stream that failed is opened again, and so is a station that was paused.
@@ -2328,10 +2371,17 @@ final class AppModel {
                 streamFailure = nil
                 try? engine.load(url)
             }
-            try? playback.play(track, url: url, collection: track.collection)
+            try? playback.play(track, url: url, collection: track.collection, at: place ?? playingList.firstIndex { $0.id == id })
             navigation.selectedTrackID = id
             navigation.surface = .player
             if let fetched = cloudTracks[id.rawValue] { fetchNextCloudFile(after: fetched.item) }
+        case .shuffleAll:
+            let all = tracks
+            guard !all.isEmpty else { return }
+            queueForNextPlay = all
+            shuffleForNextPlay = navigation.settings.shuffle == .albums ? .albums : .songs
+            apply(.play(all[Int.random(in: all.indices)].id))
+            return
         case .skip(let delta) where playback.track?.id.isRadio == true:
             tune(by: delta)
         case .seek where playback.track?.id.isRadio == true:
@@ -2355,6 +2405,7 @@ final class AppModel {
             recordBookProgress(force: true)
             if delta > 0 { countIfHeard() }
             try? playback.skip(delta: delta, tracks: playingList, url: { self.fileURL($0) })
+            countedPlay = nil
             if let next = playback.track {
                 engine.setRate(next.isAudiobook ? navigation.settings.audiobookSpeed.rate : 1.0)
                 if next.isAudiobook { loadChapters(for: next) }
@@ -2414,8 +2465,9 @@ final class AppModel {
             } else if playback.track?.id == track.id, !track.id.isRadio, duration > 1, elapsed >= duration - 0.5 {
                 // Pressing Play at the very end of a track restarts it from 0:00.
                 playback.seek(to: 0)
+                countedPlay = nil
             }
-            try? playback.play(track, url: url, collection: track.collection)
+            try? playback.play(track, url: url, collection: track.collection, at: playback.track?.id == track.id ? playback.listIndex : playingList.firstIndex { $0.id == track.id })
             navigation.selectedTrackID = track.id
         }
         persistPlayback()
@@ -2456,7 +2508,10 @@ final class AppModel {
         }
         recordBookProgress(force: true)
         countPlay(of: playback.track)
-        try? playback.advanceAfterEnd(tracks: playingList, url: { self.fileURL($0) })
+        let ended = (playback.track?.id, playback.listIndex)
+        try? playback.advanceAfterEnd(tracks: playingList, url: { self.fileURL($0) }, repeatMode: navigation.settings.repeatMode)
+        // The next song, or the same one again, starts to count afresh. A list that stopped at its end does not.
+        if playback.engine.isPlaying || (playback.track?.id, playback.listIndex) != ended { countedPlay = nil }
         if let next = playback.track {
             engine.setRate(next.isAudiobook ? navigation.settings.audiobookSpeed.rate : 1.0)
             if next.isAudiobook {

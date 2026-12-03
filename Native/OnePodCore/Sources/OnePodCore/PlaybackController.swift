@@ -16,12 +16,20 @@ public final class PlaybackController {
     public private(set) var track: Track?
     public private(set) var collection: CollectionKind?
     public private(set) var checkpoint: PlaybackCheckpoint?
+    /// Where the track is in the list it plays from. A song can be in a list twice, so its id
+    /// alone does not say which time it is playing.
+    public private(set) var listIndex: Int?
 
     public init(engine: PlaybackEngine) {
         self.engine = engine
     }
 
     public func play(_ track: Track, url: URL, collection: CollectionKind) throws {
+        try play(track, url: url, collection: collection, at: nil)
+    }
+
+    /// Plays a track and remembers its place in the list it plays from.
+    public func play(_ track: Track, url: URL, collection: CollectionKind, at index: Int?) throws {
         guard track.available else { return }
         // Files on the phone play. So do local DRM-free iTunes items (ipod-library://),
         // opted-in cloud/Apple Music items routed through the system Music player (apple-music://),
@@ -36,8 +44,21 @@ public final class PlaybackController {
         }
         self.track = track
         self.collection = collection
+        listIndex = index
         engine.play()
         storeCheckpoint(position: engine.position, wasPlaying: true)
+    }
+
+    /// The list was put in another order around the track that plays, which is now at `index`.
+    public func moved(to index: Int?) {
+        listIndex = index
+    }
+
+    /// The place of the track in a list: the one remembered when it matches, or its first.
+    public func place(in tracks: [Track]) -> Int? {
+        guard let track else { return nil }
+        if let listIndex, tracks.indices.contains(listIndex), tracks[listIndex].id == track.id { return listIndex }
+        return tracks.firstIndex { $0.id == track.id }
     }
 
     public func pause() {
@@ -79,29 +100,45 @@ public final class PlaybackController {
             return
         }
         let count = tracks.count
-        let current = tracks.firstIndex { $0.id == track?.id } ?? 0
+        let current = place(in: tracks) ?? 0
         let nextIndex = ((current + delta) % count + count) % count
         let next = tracks[nextIndex]
         guard next.available, let file = url(next) else { return }
-        try play(next, url: file, collection: next.collection)
+        try play(next, url: file, collection: next.collection, at: nextIndex)
         if !wasPlaying { pause() }
     }
 
-    public func advanceAfterEnd(tracks: [Track], url: (Track) -> URL?) throws {
-        guard let track, let index = tracks.firstIndex(where: { $0.id == track.id }) else {
+    /// A track has played to its end. Repeat one plays it again, repeat all goes round to the
+    /// start of the list, and otherwise the list stops at its end.
+    public func advanceAfterEnd(tracks: [Track], url: (Track) -> URL?, repeatMode: RepeatMode = .off) throws {
+        guard track != nil, let index = place(in: tracks) else {
             pause()
             return
         }
-        guard index + 1 < tracks.count else {
-            pause()
+        if repeatMode == .one {
+            engine.seek(to: 0)
+            engine.play()
+            storeCheckpoint(position: engine.position, wasPlaying: true)
             return
         }
-        let next = tracks[index + 1]
+        var nextIndex = index + 1
+        if nextIndex >= tracks.count {
+            guard repeatMode == .all else {
+                pause()
+                return
+            }
+            nextIndex = 0
+        }
+        let next = tracks[nextIndex]
         guard next.available, let file = url(next) else {
             pause()
             return
         }
-        try play(next, url: file, collection: next.collection)
+        if next.id == track?.id, engine.loadedURL == file {
+            // The same song again, at another place in the list: it is played from its start.
+            engine.seek(to: 0)
+        }
+        try play(next, url: file, collection: next.collection, at: nextIndex)
     }
 
     public func restore(_ checkpoint: PlaybackCheckpoint, track: Track, url: URL) throws {
@@ -114,6 +151,7 @@ public final class PlaybackController {
         engine.pause()
         self.track = track
         self.collection = checkpoint.collection
+        listIndex = nil
         self.checkpoint = PlaybackCheckpoint(
             collection: checkpoint.collection,
             trackID: checkpoint.trackID,
@@ -124,6 +162,7 @@ public final class PlaybackController {
 
     /// Updates the tracked item when the underlying system player advances to the next track on its own.
     public func syncExternalTrack(_ track: Track, collection: CollectionKind) {
+        listIndex = nil
         self.track = track
         self.collection = collection
         storeCheckpoint(position: engine.position, wasPlaying: engine.isPlaying)
@@ -132,6 +171,7 @@ public final class PlaybackController {
     /// Pauses and forgets the loaded track, e.g. after disconnecting the source it came from.
     public func clear() {
         engine.pause()
+        listIndex = nil
         track = nil
         collection = nil
         checkpoint = nil
