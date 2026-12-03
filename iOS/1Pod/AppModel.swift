@@ -1667,7 +1667,7 @@ final class AppModel {
             let mark = bookmarks[book.key.storageKey]
             let art: LCDRow.Thumb = book.tracks.first.map { .cover(.track($0.id)) } ?? .image(nil)
             entries.append((
-                LCDRow(title: book.title, hint: audiobookRowHint(book, bookmark: mark), thumb: art),
+                LCDRow(title: book.title, hint: audiobookRowHint(book, bookmark: mark), thumb: art, wholeThumb: true),
                 .open(book.key)
             ))
         }
