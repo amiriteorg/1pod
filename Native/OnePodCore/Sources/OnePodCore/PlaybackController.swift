@@ -61,6 +61,12 @@ public final class PlaybackController {
         return tracks.firstIndex { $0.id == track.id }
     }
 
+    /// Notes where playback is now, so the place is kept if the app is closed while it plays.
+    public func remember() {
+        guard track != nil else { return }
+        storeCheckpoint(position: engine.position, wasPlaying: engine.isPlaying)
+    }
+
     public func pause() {
         engine.pause()
         storeCheckpoint(position: engine.position, wasPlaying: false)

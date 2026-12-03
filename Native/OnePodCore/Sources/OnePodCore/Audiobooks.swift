@@ -89,17 +89,32 @@ public struct AudiobookBookmark: Equatable, Codable, Sendable {
     public var position: TimeInterval
     public var duration: TimeInterval
     public var updatedAtMillis: Int64
+    /// The book was heard to its end, or marked so. Starting it again clears this.
+    public var finished: Bool
 
-    public init(trackID: TrackID, position: TimeInterval, duration: TimeInterval, updatedAtMillis: Int64) {
+    public init(trackID: TrackID, position: TimeInterval, duration: TimeInterval, updatedAtMillis: Int64, finished: Bool = false) {
         self.trackID = trackID
         self.position = max(0, position)
         self.duration = max(0, duration)
         self.updatedAtMillis = max(0, updatedAtMillis)
+        self.finished = finished
+    }
+
+    private enum CodingKeys: String, CodingKey { case trackID, position, duration, updatedAtMillis, finished }
+
+    /// Bookmarks saved before books could be finished have no such mark, and still open.
+    public init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        trackID = try box.decode(TrackID.self, forKey: .trackID)
+        position = max(0, try box.decodeIfPresent(TimeInterval.self, forKey: .position) ?? 0)
+        duration = max(0, try box.decodeIfPresent(TimeInterval.self, forKey: .duration) ?? 0)
+        updatedAtMillis = max(0, try box.decodeIfPresent(Int64.self, forKey: .updatedAtMillis) ?? 0)
+        finished = try box.decodeIfPresent(Bool.self, forKey: .finished) ?? false
     }
 
     /// True when the listener is part way through the book rather than at the very start or end.
     public var isResumable: Bool {
-        guard position >= 3 else { return false }
+        guard !finished, position >= 3 else { return false }
         if duration > 15, position >= duration - 5 { return false }
         return true
     }
@@ -201,6 +216,7 @@ public func chapterSkipTarget(from position: TimeInterval, delta: Int, chapters:
 
 /// Short right-hand hint for one audiobook row on the Audiobooks menu.
 public func audiobookRowHint(_ book: Audiobook, bookmark: AudiobookBookmark?) -> String {
+    if bookmark?.finished == true { return "Finished" }
     if let bookmark, bookmark.isResumable {
         if book.tracks.count > 1, let partIndex = book.tracks.firstIndex(where: { $0.id == bookmark.trackID }) {
             return "Part \(partIndex + 1)/\(book.tracks.count)"
