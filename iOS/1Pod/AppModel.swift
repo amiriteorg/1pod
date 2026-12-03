@@ -289,6 +289,7 @@ final class AppModel {
         }
         lookup.onArrival = { [weak self] in self?.publishNowPlaying() }
         server.onArrival = { [weak self] in self?.publishNowPlaying() }
+        appleLibrary.onArrival = { [weak self] in self?.publishNowPlaying() }
         podcasts.onCover = { [weak self] in self?.publishNowPlaying() }
         appleLibrary.onChange = { [weak self] scan, userRequested in
             self?.mediaLibraryUpdated(scan, userRequested: userRequested)
@@ -713,28 +714,53 @@ final class AppModel {
 
     // MARK: Covers
 
-    /// A cover for an owned track: the picture inside the file first, then one found online if that is switched on.
+    /// A song's cover, by one rule however it came in: from Files, a folder, Nextcloud, the music
+    /// server, the iTunes library or a podcast. Its own picture comes first. While that is on its
+    /// way, or when it has none, a cover another song of the same album has shown stands in, from
+    /// whichever source that song came. Last comes one found online, if that is switched on.
     func cover(for track: Track?) -> UIImage? {
         guard let track, track.collection == .owned else { return nil }
-        if track.id.isFromMediaLibrary {
-            if let art = appleLibrary.cover(for: track.id) { return art }
-            guard let names = coverNames(track) else { return nil }
-            return lookup.cover(artist: names.artist, album: names.album, fetch: navigation.settings.lookup)
+        // A station is not an album, so nothing is looked for by its name.
+        if track.id.isRadio { return server.cover(radioTracks[track.id.rawValue]?.station.cover).image }
+        let names = coverNames(track)
+        switch ownCover(for: track) {
+        case .ready(let image):
+            if let names { lookup.share(image, artist: names.artist, album: names.album) }
+            return image
+        case .pending:
+            return names.flatMap { lookup.cover(artist: $0.artist, album: $0.album, fetch: false) }
+        case .none:
+            return names.flatMap { lookup.cover(artist: $0.artist, album: $0.album, fetch: navigation.settings.lookup) }
         }
+    }
+
+    /// The picture that belongs to the song itself, wherever it came from: inside its file, beside
+    /// it in its folder, on the server it streams from, in the iTunes library, or its show's. For
+    /// a song in the library with none, the picture of another song of its album.
+    private func ownCover(for track: Track) -> CoverState {
+        if track.id.isFromMediaLibrary { return appleLibrary.cover(for: track.id) }
         if let streamed = serverTracks[track.id.rawValue] { return server.cover(streamed.song.cover) }
-        if track.id.isRadio { return server.cover(radioTracks[track.id.rawValue]?.station.cover) }
         if let fetched = cloudTracks[track.id.rawValue] {
             return lookup.embedded(track.id, read: { self.embeddedArt(in: self.cloud.local(fetched.item)) ?? self.cloud.knownFolderCover(for: fetched.item) })
-                ?? coverNames(track).flatMap { lookup.cover(artist: $0.artist, album: $0.album, fetch: navigation.settings.lookup) }
         }
-        if let embedded = lookup.embedded(track.id, read: { try? self.store.artwork(for: track.id) }) { return embedded }
-        if let show = podcasts.cover(forTrack: track.id) { return show }
-        // A song with no picture takes one from another song of its album.
+        let own = lookup.embedded(track.id, read: { try? self.store.artwork(for: track.id) })
+        guard case .none = own else { return own }
+        if let show = podcasts.cover(forTrack: track.id) { return .ready(show) }
         for id in mates.others(of: track) {
-            if let lent = lookup.embedded(id, read: { try? self.store.artwork(for: id) }) { return lent }
+            let lent = lookup.embedded(id, read: { try? self.store.artwork(for: id) })
+            if case .none = lent { continue }
+            return lent
         }
-        guard let names = coverNames(track) else { return nil }
-        return lookup.cover(artist: names.artist, album: names.album, fetch: navigation.settings.lookup)
+        return .none
+    }
+
+    /// Starts decoding or fetching the covers of the songs either side of this one, so a change of
+    /// song shows its cover at once.
+    private func warmCovers(around index: Int?, in list: [Track]) {
+        guard let index else { return }
+        for near in [index + 1, index - 1, index + 2] where list.indices.contains(near) {
+            _ = cover(for: list[near])
+        }
     }
 
     /// Pages whose rows live in the app, so the wheel is read here instead of in the reducer.
@@ -1584,7 +1610,7 @@ final class AppModel {
             for entry in found {
                 switch entry {
                 case .place(let next, let hint, let cover):
-                    let thumb: LCDRow.Thumb = next.kind == .album ? .image(server.cover(cover)) : .none
+                    let thumb: LCDRow.Thumb = next.kind == .album ? .image(server.cover(cover).image) : .none
                     entries.append((LCDRow(title: next.title, hint: hint, thumb: thumb), .open(next)))
                 case .song(let song):
                     let here = serverTrackID(song) == playing
@@ -2489,6 +2515,7 @@ final class AppModel {
         let extra = "\(track.id.rawValue)|\(cover?.key ?? "")|\(index ?? -1)|\(list.count)"
         guard gate.pass(info, extra: extra, now: ProcessInfo.processInfo.systemUptime) else { return }
         system.update(info, cover: cover, index: index, count: list.count, live: track.id.isRadio)
+        warmCovers(around: index, in: list)
     }
 
     /// Asks the phone for a little time while a track gives way to the next. With the app in the

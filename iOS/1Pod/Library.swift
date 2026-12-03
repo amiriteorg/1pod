@@ -27,6 +27,20 @@ extension Page {
     }
 }
 
+/// Where a cover stands for the screen: decoded and ready, being decoded off the main thread, or
+/// not there. While one is being decoded nothing else is looked for, so a song whose own picture
+/// is a moment away does not go asking online.
+enum CoverState {
+    case ready(UIImage)
+    case pending
+    case none
+
+    var image: UIImage? {
+        if case .ready(let image) = self { return image }
+        return nil
+    }
+}
+
 /// Covers and artist details. Pictures inside the listener's own files are read locally.
 /// Anything fetched comes from MusicBrainz, or Wikidata where that has no answer, and the Cover
 /// Art Archive, and only after "Online lookup" is switched on in Settings. Searches go out one a second.
@@ -88,6 +102,8 @@ final class Lookup {
     }()
     /// Tracks known to have no picture of their own, so the library is not asked on every frame.
     @ObservationIgnored private var bare: Set<String> = []
+    /// Covers being decoded now, by their key in `pictures`.
+    @ObservationIgnored private var decoding: Set<String> = []
     /// Albums with no fetched cover on the phone.
     @ObservationIgnored private var unfetched: Set<String> = []
     @ObservationIgnored private var fetches: [String: Fetch] = [:]
@@ -134,18 +150,42 @@ final class Lookup {
         pictures.setObject(image, forKey: key as NSString, cost: cost)
     }
 
-    /// The picture inside a file.
-    func embedded(_ id: TrackID, read: () -> EmbeddedArtwork?) -> UIImage? {
+    /// The picture inside a file. Reading the few kilobytes kept for it is quick and happens here.
+    /// Decoding it takes milliseconds, enough to make the wheel stutter, so that happens off the
+    /// main thread and the screen draws again when it is done.
+    func embedded(_ id: TrackID, read: () -> EmbeddedArtwork?) -> CoverState {
         _ = arrivals
         let key = "track/" + id.rawValue
-        if let image = pictures.object(forKey: key as NSString) { return image }
-        if bare.contains(id.rawValue) { return nil }
-        guard let image = read().flatMap({ Self.picture($0.bytes) }) else {
+        if let image = pictures.object(forKey: key as NSString) { return .ready(image) }
+        if bare.contains(id.rawValue) { return .none }
+        if decoding.contains(key) { return .pending }
+        guard let art = read() else {
             bare.insert(id.rawValue)
-            return nil
+            return .none
         }
-        hold(image, as: key)
-        return image
+        decode(art.bytes, as: key) { [weak self] in self?.bare.insert(id.rawValue) }
+        return .pending
+    }
+
+    /// Decodes a picture off the main thread and keeps it. `failed` runs when it is not a picture.
+    private func decode(_ bytes: Data, as key: String, failed: @escaping () -> Void) {
+        decoding.insert(key)
+        Task { [weak self] in
+            let image = await Task.detached(priority: .userInitiated) { Self.picture(bytes) }.value
+            guard let self else { return }
+            self.decoding.remove(key)
+            if let image { self.hold(image, as: key) } else { failed() }
+            self.arrivals += 1
+            if image != nil { self.onArrival?() }
+        }
+    }
+
+    /// A cover one song of an album has shown, lent to the other songs of that album wherever they
+    /// came from. It is kept with the covers found online, in memory only.
+    func share(_ image: UIImage, artist: String, album: String) {
+        guard !album.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        let key = "album/" + coverCacheKey(artist: artist, album: album)
+        if pictures.object(forKey: key as NSString) !== image { hold(image, as: key) }
     }
 
     /// A cover was found for a track that had none. Whatever shows it draws again.
@@ -161,11 +201,13 @@ final class Lookup {
         guard !album.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
         let key = coverCacheKey(artist: artist, album: album)
         if let image = pictures.object(forKey: "album/" + key as NSString) { return image }
-        // One fetched before is on the phone, and is shown at once.
+        // One fetched before is on the phone. It is decoded off the main thread, and nothing is
+        // asked online meanwhile.
         if !unfetched.contains(key) {
-            if let data = try? Data(contentsOf: file(key)), let image = Self.picture(data) {
-                hold(image, as: "album/" + key)
-                return image
+            if decoding.contains("album/" + key) { return nil }
+            if let data = try? Data(contentsOf: file(key)) {
+                decode(data, as: "album/" + key) { [weak self] in self?.unfetched.insert(key) }
+                return nil
             }
             unfetched.insert(key)
         }
