@@ -155,17 +155,15 @@ Apple approved 1.0 with both bodies on 2026-12-01. Each update is reviewed again
 
 ## Worth adding next
 
-In rough order of how much a listener would miss them.
+In rough order of how much a listener would miss them. Shuffle and repeat, playlists the listener makes, On-The-Go, deleting, resume and played marks, and A–Z with Genres and Compilations were added on 2026-12-03.
 
-1. Lock screen artwork. The title and controls are published, the cover is not.
-2. Shuffle and repeat. There is no way to shuffle an album or the whole library.
-3. Volume on the wheel. On the original the wheel sets volume on Now Playing, and the center steps to seek. Here it goes straight to seek.
-4. Playlists the listener makes by hand, and On-The-Go.
-5. A played mark and resume per podcast episode. Episodes are already kept apart from songs.
-6. Deleting music and episodes from inside the app.
-7. Gapless playback for albums that need it.
-8. A backlight that dims after a few seconds and wakes on touch, as the hardware did.
-9. A first-run hint for the wheel, for people who never used one.
-10. A VoiceOver pass on the LCD pages added in this round.
-11. CarPlay, and AirPlay route selection from Now Playing.
-12. Backup. The library is not in iCloud, so a new phone starts empty.
+1. Volume on the wheel. On the original the wheel sets volume on Now Playing, and the center steps to seek. Here it goes straight to seek.
+2. Gapless playback for albums that need it.
+3. A sleep timer that fades out, for books and for falling asleep to music.
+4. Search on the music server, and the song menu on its pages.
+5. A track page with play count, year and format.
+6. A backlight that dims after a few seconds and wakes on touch, as the hardware did.
+7. A first-run hint for the wheel, for people who never used one.
+8. A VoiceOver pass on the LCD pages added since 1.2.
+9. CarPlay, and AirPlay route selection from Now Playing.
+10. Backup. The library is not in iCloud, so a new phone starts empty.
