@@ -30,6 +30,11 @@ public struct RecentItems<Value> {
         }
     }
 
+    public mutating func remove(_ key: String) {
+        values.removeValue(forKey: key)
+        order.removeAll { $0 == key }
+    }
+
     public mutating func removeAll() {
         values = [:]
         order = []

@@ -382,6 +382,34 @@ final class CoverFinderTests: XCTestCase {
         XCTAssertEqual(parseCloudListing(listing, account: account, path: "Music/Elemental"), folder.items)
     }
 
+    func testACoverFromTheServerIsKeptOnThePhoneUntilItChanges() throws {
+        let root = try Fixture.makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let covers = KeptCovers(directory: root.appendingPathComponent("covers"))
+        let jpeg = try XCTUnwrap(EmbeddedArtwork(mime: "", bytes: Data([0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3])))
+        let png = try XCTUnwrap(EmbeddedArtwork(mime: "", bytes: Data([0x89, 0x50, 0x4E, 0x47, 4, 5, 6])))
+        XCTAssertNil(covers.picture("Music/Elemental"))
+        XCTAssertNil(covers.mark("Music/Elemental"))
+
+        covers.keep(jpeg, mark: "cover.jpg 10 1", as: "Music/Elemental")
+        XCTAssertEqual(covers.picture("Music/Elemental"), jpeg)
+        XCTAssertEqual(covers.mark("Music/Elemental"), "cover.jpg 10 1")
+        XCTAssertEqual(KeptCovers(directory: covers.directory).picture("Music/Elemental"), jpeg, "it is still there when the app opens again")
+        XCTAssertNil(covers.picture("Music/Other"), "each folder has its own")
+
+        covers.keep(png, mark: "cover.png 12 2", as: "Music/Elemental")
+        XCTAssertEqual(covers.picture("Music/Elemental"), png, "a changed picture replaces the one kept")
+        XCTAssertEqual(covers.mark("Music/Elemental"), "cover.png 12 2")
+
+        let names = try FileManager.default.contentsOfDirectory(atPath: covers.directory.path)
+        XCTAssertEqual(Set(names.map { ($0 as NSString).pathExtension }), ["cover", "mark"])
+        XCTAssertTrue(names.allSatisfy { ($0 as NSString).deletingPathExtension.allSatisfy(\.isHexDigit) }, "only hex from the folder's name reaches the file system: \(names)")
+
+        covers.forget("Music/Elemental")
+        XCTAssertNil(covers.picture("Music/Elemental"))
+        XCTAssertNil(covers.mark("Music/Elemental"))
+    }
+
     // MARK: Songs of one album
 
     private func song(_ id: String, artist: String, album: String, albumArtist: String = "", folder: String, path: String = "x.mp3") -> Track {

@@ -23,13 +23,20 @@ final class CloudLibrary {
     @ObservationIgnored private var signIn: Task<Void, Never>?
     /// The pictures each listed folder holds, which only serve as covers.
     @ObservationIgnored private var pictures: [String: [CloudItem]] = [:]
-    /// The cover found for a folder, or nil inside when it has none. Asked for once per folder.
+    /// The cover found for a folder, or nil inside when it has none. Asked for once per folder
+    /// while the app is open.
     @ObservationIgnored private var folderCovers: [String: EmbeddedArtwork?] = [:]
+    /// Covers found for folders before, kept on the phone, so the app opening again does not
+    /// fetch them again.
+    @ObservationIgnored private let kept: KeptCovers
+    /// What has been read back of those, or nil inside when nothing is kept for the folder.
+    @ObservationIgnored private var keptRead: [String: EmbeddedArtwork?] = [:]
     @ObservationIgnored private let cache: URL
 
     init() {
         cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("1Pod-nextcloud", isDirectory: true)
         try? FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+        kept = KeptCovers(directory: cache.appendingPathComponent("covers", isDirectory: true))
         account = CloudKeychain.load()
     }
 
@@ -94,6 +101,7 @@ final class CloudLibrary {
         listings = [:]
         pictures = [:]
         folderCovers = [:]
+        keptRead = [:]
         failed = []
         try? FileManager.default.removeItem(at: cache)
         try? FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
@@ -135,7 +143,8 @@ final class CloudLibrary {
 
     /// The cover lying beside a song on the server, for a song with none inside it: cover.jpg,
     /// folder.jpg and the rest, chosen as on the phone. For one disc of an album it is looked for
-    /// in the album's folder too, never above `root`. Each folder is asked about once.
+    /// in the album's folder too, never above `root`. Each folder is asked about once while the app
+    /// is open, and its picture is fetched only when it is not the one kept on the phone.
     func folderCover(for item: CloudItem, within root: String) async -> EmbeddedArtwork? {
         for folder in coverFolders(forFile: item.path, within: root) {
             if let known = folderCovers[folder] {
@@ -143,40 +152,78 @@ final class CloudLibrary {
                 continue
             }
             let found = await fetchCover(in: folder)
-            folderCovers[folder] = .some(found)
-            if let found { return found }
+            // When the server could not answer, the cover kept from before stands in, and the
+            // folder is asked about again the next time.
+            if found.answered { folderCovers[folder] = .some(found.art) }
+            if let art = found.art { return art }
         }
         return nil
     }
 
-    /// A folder's cover found earlier, without asking the server.
+    /// A folder's cover found earlier, without asking the server: this time the app is open, or
+    /// before and kept on the phone.
     func knownFolderCover(for item: CloudItem) -> EmbeddedArtwork? {
         for folder in coverFolders(forFile: item.path, within: "") {
-            if case .some(.some(let art)) = folderCovers[folder] { return art }
+            switch folderCovers[folder] {
+            case .some(.some(let art)): return art
+            case .some(.none): continue
+            case .none: if let art = keptCover(folder) { return art }
+            }
         }
         return nil
     }
 
-    private func fetchCover(in folder: String) async -> EmbeddedArtwork? {
+    /// The cover kept on the phone for a folder. Read from the phone once, then from memory.
+    private func keptCover(_ folder: String) -> EmbeddedArtwork? {
+        if let read = keptRead[folder] { return read }
+        let art = kept.picture(folder)
+        keptRead[folder] = .some(art)
+        return art
+    }
+
+    /// The cover in a folder, or in a folder of scans inside it, and whether the server answered.
+    /// A picture is fetched only when it is not the one kept: a different file, size or date.
+    private func fetchCover(in folder: String) async -> (art: EmbeddedArtwork?, answered: Bool) {
         if pictures[folder] == nil, let items = await fetchListing(folder) { listings[folder] = items }
+        guard pictures[folder] != nil else { return (keptCover(folder), false) }
+        var unsure = false
         var candidates: [(folder: String, pictures: [CloudItem])] = [(folder, pictures[folder] ?? [])]
         // A folder of scans inside the album's folder.
         for sub in listings[folder] ?? [] where sub.isFolder && scanFolderNames.contains(sub.name.lowercased()) {
             if pictures[sub.path] == nil, let items = await fetchListing(sub.path) { listings[sub.path] = items }
+            if pictures[sub.path] == nil { unsure = true }
             candidates.append((sub.path, pictures[sub.path] ?? []))
         }
         for (place, found) in candidates {
             guard let chosen = folderCoverName(among: found.map(\.name), folder: (place as NSString).lastPathComponent),
                   let picture = found.first(where: { $0.name == chosen }),
-                  (picture.byteLength ?? 0) < Int64(EmbeddedArtwork.maxBytes),
-                  let bytes = await download(picture)
+                  (picture.byteLength ?? 0) < Int64(EmbeddedArtwork.maxBytes)
             else { continue }
-            if let art = await Task.detached(operation: { EmbeddedArtwork(mime: "", bytes: bytes).map { shrunkCover($0) } }).value { return art }
+            let mark = "\(picture.path)\n\(picture.byteLength ?? -1)\n\(picture.modifiedAtMillis)"
+            if kept.mark(folder) == mark, let art = keptCover(folder) { return (art, true) }
+            guard let bytes = await download(picture) else {
+                unsure = true
+                continue
+            }
+            let store = kept
+            let shrunk = await Task.detached { () -> EmbeddedArtwork? in
+                guard let art = EmbeddedArtwork(mime: "", bytes: bytes).map({ shrunkCover($0) }) else { return nil }
+                store.keep(art, mark: mark, as: folder)
+                return art
+            }.value
+            if let shrunk {
+                keptRead[folder] = .some(shrunk)
+                return (shrunk, true)
+            }
         }
-        return nil
+        if unsure { return (keptCover(folder), false) }
+        // The folder has no cover now, so one kept from before is not shown any more.
+        kept.forget(folder)
+        keptRead[folder] = .some(nil)
+        return (nil, true)
     }
 
-    /// A picture from the server, kept in memory only. Nil for anything that is not a picture.
+    /// A picture from the server. Nil for anything that is not a picture.
     private func download(_ picture: CloudItem) async -> Data? {
         guard let account else { return nil }
         var request = URLRequest(url: cloudFilesURL(account: account, path: picture.path), timeoutInterval: 30)

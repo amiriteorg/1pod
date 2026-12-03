@@ -52,6 +52,11 @@ final class CoverCache {
         recent.set(image, for: key)
     }
 
+    func remove(_ key: String) {
+        spare.removeObject(forKey: key as NSString)
+        recent.remove(key)
+    }
+
     func removeAll() {
         spare.removeAllObjects()
         recent.removeAll()
@@ -135,6 +140,8 @@ final class Lookup {
     @ObservationIgnored private var bare: Set<String> = []
     /// Covers being decoded now, by their key in `pictures`.
     @ObservationIgnored private var decoding: Set<String> = []
+    /// Pictures let go while they were being decoded. What comes of those is not kept.
+    @ObservationIgnored private var outdated: Set<String> = []
     /// Albums with no fetched cover on the phone.
     @ObservationIgnored private var unfetched: Set<String> = []
     @ObservationIgnored private var fetches: [String: Fetch] = [:]
@@ -204,6 +211,11 @@ final class Lookup {
             let image = await Task.detached(priority: .userInitiated) { Self.picture(bytes) }.value
             guard let self else { return }
             self.decoding.remove(key)
+            if self.outdated.remove(key) != nil {
+                // The picture it came from is not the one to show any more. Drawing again reads the new one.
+                self.arrivals += 1
+                return
+            }
             if let image { self.hold(image, as: key) } else { failed() }
             self.arrivals += 1
             if image != nil { self.onArrival?() }
@@ -216,6 +228,16 @@ final class Lookup {
         guard !album.trimmingCharacters(in: .whitespaces).isEmpty else { return }
         let key = "album/" + coverCacheKey(artist: artist, album: album)
         if pictures.image(key) !== image { hold(image, as: key) }
+    }
+
+    /// A song's picture changed where it came from. The one decoded before is let go, so it is read
+    /// again: its own picture first, as always, and otherwise the new one.
+    func refresh(coverFor id: TrackID) {
+        let key = "track/" + id.rawValue
+        pictures.remove(key)
+        // The old one may still be on its way, and must not land after the new one.
+        if decoding.contains(key) { outdated.insert(key) }
+        found(coverFor: id)
     }
 
     /// A cover was found for a track that had none. Whatever shows it draws again.

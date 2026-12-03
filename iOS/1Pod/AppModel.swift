@@ -2529,12 +2529,17 @@ final class AppModel {
             }
             play(track, in: ready)
             fetchNextCloudFile(after: item)
-            // A song with no picture of its own shows the one lying beside it on the server.
-            if embeddedArt(in: file) == nil, await cloud.folderCover(for: item, within: "") != nil {
-                for fetched in cloudTracks.values where cloud.knownFolderCover(for: fetched.item) != nil {
-                    lookup.found(coverFor: fetched.track.id)
+            // A song with no picture of its own shows the one lying beside it on the server. One
+            // kept from before shows at once; when the server's has changed since, it takes its place.
+            if embeddedArt(in: file) == nil {
+                let shown = cloud.knownFolderCover(for: item)
+                if let cover = await cloud.folderCover(for: item, within: "") {
+                    let changed = shown != nil && shown != cover
+                    for fetched in cloudTracks.values where cloud.knownFolderCover(for: fetched.item) == cover {
+                        if changed { lookup.refresh(coverFor: fetched.track.id) } else { lookup.found(coverFor: fetched.track.id) }
+                    }
+                    publishNowPlaying()
                 }
-                publishNowPlaying()
             }
         }
     }
