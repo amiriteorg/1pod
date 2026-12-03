@@ -119,6 +119,11 @@ final class AppModel {
     private var ratingIdle: Task<Void, Never>?
     private var screenBrightness = 1.0
     private let historyFile: URL
+    /// Where the listener is in each podcast episode, and which have been heard.
+    private(set) var resumePoints = ResumePoints()
+    private let resumeFile: URL
+    @ObservationIgnored private var lastEpisodeSave = Date.distantPast
+    @ObservationIgnored private var lastCheckpointSave = Date.distantPast
     /// The listener's own playlists and On-The-Go.
     private(set) var playlists = UserPlaylists()
     private let playlistsFile: URL
@@ -238,6 +243,10 @@ final class AppModel {
         self.lookup = Lookup(root: root)
         self.historyFile = root.appendingPathComponent("history.json")
         self.playlistsFile = root.appendingPathComponent("playlists.json")
+        self.resumeFile = root.appendingPathComponent("episodes.json")
+        if let data = try? Data(contentsOf: resumeFile), let saved = try? JSONDecoder().decode(ResumePoints.self, from: data) {
+            self.resumePoints = saved
+        }
         if let data = try? Data(contentsOf: playlistsFile), let saved = try? JSONDecoder().decode(UserPlaylists.self, from: data) {
             self.playlists = saved
         }
@@ -282,8 +291,17 @@ final class AppModel {
         }
         // Only pick up where it left off when that track is in the collection on screen.
         // Otherwise the display would name one track while another one played.
-        if let checkpoint, checkpoint.collection == navigation.collection,
-           let track = track(checkpoint.trackID, in: checkpoint.collection), let url = fileURL(track) {
+        if var checkpoint, checkpoint.collection == navigation.collection,
+           var track = track(checkpoint.trackID, in: checkpoint.collection), var url = fileURL(track) {
+            // A book's bookmark is saved while it plays and when the app goes to the background. The
+            // general place may be older, so for a book the bookmark says where to come back to.
+            if track.isAudiobook, let mark = bookmarks[audiobookKey(for: track).storageKey], mark.isResumable,
+               let marked = self.track(mark.trackID, in: checkpoint.collection), let markedURL = fileURL(marked) {
+                track = marked
+                url = markedURL
+                checkpoint = PlaybackCheckpoint(collection: checkpoint.collection, trackID: marked.id, position: mark.position, wasPlaying: false)
+                navigation.selectedTrackID = marked.id
+            }
             engine.setRate(track.isAudiobook ? settings.audiobookSpeed.rate : 1.0)
             try? playback.restore(checkpoint, track: track, url: url)
             if let feed = podcasts.show(of: track.id) {
@@ -350,6 +368,9 @@ final class AppModel {
                     guard let self else { return }
                     if name == UIApplication.didEnterBackgroundNotification {
                         self.recordBookProgress(force: true)
+                        // The place is kept, in case the app is closed while it is away.
+                        self.playback.remember()
+                        try? self.store.saveCheckpoint(self.playback.checkpoint)
                     } else if name == UIApplication.willEnterForegroundNotification {
                         self.handleMediaLibraryForeground()
                     }
@@ -579,7 +600,10 @@ final class AppModel {
         switch page {
         case .podcasts:
             return [LCDRow(title: "Search", hint: "›")]
-                + podcasts.subscriptions.map { LCDRow(title: $0.title, hint: "›", thumb: .image(podcasts.cover(for: $0.feed))) }
+                + podcasts.subscriptions.map { show in
+                    let new = unheardEpisodes(of: show.feed)
+                    return LCDRow(title: show.title, hint: new > 0 ? "\(new) new" : "›", thumb: .image(podcasts.cover(for: show.feed)))
+                }
         case .podcastShow(let show, _):
             var rows = [LCDRow(
                 title: podcasts.isSubscribed(show) ? "Subscribed" : "Subscribe",
@@ -595,7 +619,8 @@ final class AppModel {
                 if let fraction = podcasts.progress[episode.id] {
                     return LCDRow(title: episode.title, hint: "\(Int(fraction * 100))%", progress: fraction)
                 }
-                return LCDRow(title: episode.title, hint: ownedTrack(for: episode) != nil ? "▶" : episodeHint(episode))
+                if let kept = ownedTrack(for: episode) { return LCDRow(title: episode.title, hint: listenHint(kept.id)) }
+                return LCDRow(title: episode.title, hint: episodeHint(episode))
             }
             return rows
         case .playlists:
@@ -636,6 +661,20 @@ final class AppModel {
             return menuRows(page: page, tracks: tracks, collection: navigation.collection, settings: navigation.settings)
                 .map { LCDRow(title: $0.title, hint: $0.hint) }
         }
+    }
+
+    /// A downloaded episode's row: a dot when it is new, the time left when it is part heard, a tick when heard.
+    private func listenHint(_ id: TrackID) -> String {
+        switch resumePoints.state(id) {
+        case .unplayed: return "●"
+        case .inProgress(let left): return left > 0 ? "\(max(1, Int((left / 60).rounded()))) min left" : "▶"
+        case .played: return "✓"
+        }
+    }
+
+    /// Downloaded episodes of a show not heard yet.
+    private func unheardEpisodes(of feed: String) -> Int {
+        (podcasts.episodes[feed] ?? []).compactMap { ownedTrack(for: $0) }.filter { resumePoints.state($0.id) != .played }.count
     }
 
     private func episodeHint(_ episode: PodcastEpisode) -> String {
@@ -1285,6 +1324,8 @@ final class AppModel {
         case clearOnTheGo
         case rename(String)
         case askDeletePlaylist(String)
+        case markPlayed(Bool)
+        case markFinished(Bool)
         case confirm
         case cancel
     }
@@ -1362,8 +1403,18 @@ final class AppModel {
             default: break
             }
         }
+        if held.count == 1, let episode = held.first, podcasts.holds(episode.id) {
+            let played = resumePoints.state(episode.id) == .played
+            entries.append((LCDRow(title: played ? "Mark as Unplayed" : "Mark as Played"), .markPlayed(!played)))
+        }
+        let book = held.allSatisfy(\.isAudiobook)
+        if book, let first = held.first {
+            let finished = bookmarks[audiobookKey(for: first).storageKey]?.finished == true
+            entries.append((LCDRow(title: finished ? "Mark as Not Finished" : "Mark as Finished"), .markFinished(!finished)))
+        }
         if held.allSatisfy(deletable) {
-            entries.append((LCDRow(title: held.count == 1 ? "Delete from iPhone" : "Delete Album from iPhone"), .askDelete))
+            let title = held.count == 1 ? "Delete from iPhone" : (book ? "Delete Book from iPhone" : "Delete Album from iPhone")
+            entries.append((LCDRow(title: title), .askDelete))
         }
         return entries
     }
@@ -1431,13 +1482,30 @@ final class AppModel {
         case .cancel:
             pendingDeletion = nil
             if case .confirmDelete = navigation.page { leaveMenu() }
+        case .markPlayed(let played):
+            for track in heldTracks { resumePoints.mark(track.id, played: played, atMillis: Int64(Date.now.timeIntervalSince1970 * 1000)) }
+            saveResumePoints()
+            leaveMenu()
+        case .markFinished(let finished):
+            if let first = heldTracks.first {
+                if finished {
+                    finishBook(first)
+                } else {
+                    bookmarks[audiobookKey(for: first).storageKey] = nil
+                    if let data = try? JSONEncoder().encode(bookmarks) { try? data.write(to: bookmarksFile, options: .atomic) }
+                }
+            }
+            leaveMenu()
         }
     }
 
     /// What the LCD's title bar says. Pages about one song or playlist name it.
     func title(for page: Page) -> String {
         switch page {
-        case .songMenu(let id, _): return resolve(id)?.title ?? page.title
+        case .songMenu(let id, _):
+            // Held on a book or an album, the menu is about all of it.
+            if heldTracks.count > 1, let first = heldTracks.first { return first.isAudiobook ? audiobookKey(for: first).title : first.album }
+            return resolve(id)?.title ?? page.title
         case .userPlaylist(let id, _): return playlists.list(id)?.name ?? page.title
         default: return page.title
         }
@@ -1477,6 +1545,13 @@ final class AppModel {
         case .podcastShow(let show, _):
             let list = podcasts.episodes[show.feed] ?? []
             held = index > 0 && list.indices.contains(index - 1) ? ownedTrack(for: list[index - 1]) : nil
+        case .audiobooks:
+            let books = audiobooks
+            guard books.indices.contains(index), let first = books[index].tracks.first else { return true }
+            heldTracks = books[index].tracks
+            pressFeedback()
+            open(.songMenu(first.id, index: 0))
+            return true
         default:
             return false
         }
@@ -1524,6 +1599,8 @@ final class AppModel {
         let gone = (try? store.delete(doomed.map(\.id))) ?? []
         playlists.forget(ids)
         savePlaylists()
+        resumePoints.forget(ids)
+        saveResumePoints()
         for id in ids {
             history[id.rawValue] = nil
             podcasts.forget(track: id)
@@ -1740,6 +1817,7 @@ final class AppModel {
     }
 
     private func recordBookProgress(force: Bool = false) {
+        noteEpisode(force: force)
         guard let track = playback.track, track.isAudiobook else { return }
         let now = Date.now
         if !force, now.timeIntervalSince(lastBookmarkSave) < 4 { return }
@@ -1756,6 +1834,39 @@ final class AppModel {
         if let data = try? JSONEncoder().encode(bookmarks) {
             try? data.write(to: bookmarksFile, options: .atomic)
         }
+    }
+
+    /// Where the episode playing is, kept every few seconds and at every change.
+    private func noteEpisode(force: Bool = false) {
+        guard let track = playback.track, podcasts.holds(track.id) else { return }
+        let now = Date.now
+        if !force, now.timeIntervalSince(lastEpisodeSave) < 5 { return }
+        lastEpisodeSave = now
+        let length = playback.engine.duration > 0 ? playback.engine.duration : expectedDuration()
+        resumePoints.note(track.id, position: playback.engine.position, duration: length, atMillis: Int64(now.timeIntervalSince1970 * 1000))
+        saveResumePoints()
+    }
+
+    private func saveResumePoints() {
+        if let data = try? JSONEncoder().encode(resumePoints) { try? data.write(to: resumeFile, options: .atomic) }
+    }
+
+    /// A song that just started: an episode goes on where it was left.
+    private func resumeIfEpisode(from previous: TrackID?) {
+        guard let track = playback.track, track.id != previous, podcasts.holds(track.id),
+              let place = resumePoints.resume(track.id) else { return }
+        playback.seek(to: place)
+    }
+
+    /// The last part of a book played to its end.
+    private func finishBook(_ track: Track) {
+        let key = audiobookKey(for: track)
+        let first = audiobooks.first { $0.key == key }?.tracks.first ?? track
+        bookmarks[key.storageKey] = AudiobookBookmark(
+            trackID: first.id, position: 0, duration: 0,
+            updatedAtMillis: Int64(Date.now.timeIntervalSince1970 * 1000), finished: true
+        )
+        if let data = try? JSONEncoder().encode(bookmarks) { try? data.write(to: bookmarksFile, options: .atomic) }
     }
 
     // MARK: iTunes library
@@ -2550,8 +2661,13 @@ final class AppModel {
         }
         if abs(position - elapsed) > 0.05 { elapsed = position }
         if abs(length - duration) > 0.01 { duration = length }
-        if playing, playback.track?.isAudiobook == true {
+        if playing, playback.track?.isAudiobook == true || playback.track.map({ podcasts.holds($0.id) }) == true {
             recordBookProgress()
+        }
+        if playing, Date.now.timeIntervalSince(lastCheckpointSave) > 15 {
+            lastCheckpointSave = .now
+            playback.remember()
+            try? store.saveCheckpoint(playback.checkpoint)
         }
         // The lock screen moves its playhead by itself. Where that is no longer where the sound
         // is, or a length has become known, it is told again.
@@ -2797,7 +2913,9 @@ final class AppModel {
                 streamFailure = nil
                 try? engine.load(url)
             }
+            let previous = playback.track?.id
             try? playback.play(track, url: url, collection: track.collection, at: place ?? playingList.firstIndex { $0.id == id })
+            resumeIfEpisode(from: previous)
             navigation.selectedTrackID = id
             navigation.surface = .player
             if let fetched = cloudTracks[id.rawValue] { fetchNextCloudFile(after: fetched.item) }
@@ -2830,7 +2948,9 @@ final class AppModel {
             stayAwake()
             recordBookProgress(force: true)
             if delta > 0 { countIfHeard() }
+            let previous = playback.track?.id
             try? playback.skip(delta: delta, tracks: playingList, url: { self.fileURL($0) })
+            resumeIfEpisode(from: previous)
             countedPlay = nil
             if let next = playback.track {
                 engine.setRate(next.isAudiobook ? navigation.settings.audiobookSpeed.rate : 1.0)
@@ -2934,10 +3054,20 @@ final class AppModel {
         }
         recordBookProgress(force: true)
         countPlay(of: playback.track)
+        let endedTrack = playback.track
+        if let endedTrack, podcasts.holds(endedTrack.id) {
+            resumePoints.finished(endedTrack.id, atMillis: Int64(Date.now.timeIntervalSince1970 * 1000))
+            saveResumePoints()
+        }
         let ended = (playback.track?.id, playback.listIndex)
-        try? playback.advanceAfterEnd(tracks: playingList, url: { self.fileURL($0) }, repeatMode: navigation.settings.repeatMode)
+        // Books and episodes are not repeated: one heard to its end is finished.
+        let spoken = endedTrack.map { $0.isAudiobook || podcasts.holds($0.id) } ?? false
+        try? playback.advanceAfterEnd(tracks: playingList, url: { self.fileURL($0) }, repeatMode: spoken ? .off : navigation.settings.repeatMode)
         // The next song, or the same one again, starts to count afresh. A list that stopped at its end does not.
         if playback.engine.isPlaying || (playback.track?.id, playback.listIndex) != ended { countedPlay = nil }
+        resumeIfEpisode(from: endedTrack?.id)
+        // A book whose last part ended is finished. Marked after its place is noted below, which would undo it.
+        let bookEnded = endedTrack.map { $0.isAudiobook && !playback.engine.isPlaying && playback.track?.id == $0.id } ?? false
         if let next = playback.track {
             engine.setRate(next.isAudiobook ? navigation.settings.audiobookSpeed.rate : 1.0)
             if next.isAudiobook {
@@ -2946,6 +3076,7 @@ final class AppModel {
             }
         }
         navigation.selectedTrackID = playback.track?.id ?? navigation.selectedTrackID
+        if bookEnded, let endedTrack { finishBook(endedTrack) }
         persistPlayback()
         syncSession()
         publishNowPlaying()
