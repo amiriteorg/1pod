@@ -120,6 +120,7 @@ public struct ServerSong: Equatable, Sendable, Identifiable {
     public var suffix: String
     public var byteLength: Int64
     public var cover: String?
+    public var genre: String? = nil
 
     public var format: AudioFormat { AudioFormat.from(extension: suffix) ?? .mp3 }
 }
@@ -272,6 +273,7 @@ private struct SongBody: Decodable {
     var title: String?
     var artist: String?
     var album: String?
+    var genre: String?
     var displayAlbumArtist: String?
     var track: Loose?
     var discNumber: Loose?
@@ -294,7 +296,8 @@ private struct SongBody: Decodable {
             seconds: max(0, duration?.int ?? 0),
             suffix: (suffix ?? "").lowercased(),
             byteLength: Int64(size?.text ?? "") ?? 0,
-            cover: coverArt.flatMap { $0.text.isEmpty ? nil : $0.text }
+            cover: coverArt.flatMap { $0.text.isEmpty ? nil : $0.text },
+            genre: genre.flatMap(cleanGenre)
         )
     }
 }
@@ -561,7 +564,9 @@ public func serverTrack(_ song: ServerSong) -> Track? {
         trackNumber: song.track,
         format: song.format,
         folder: (path as NSString).deletingLastPathComponent,
-        available: true
+        available: true,
+        genre: song.genre ?? "",
+        compilation: ["various artists", "various"].contains(song.albumArtist.lowercased())
     )
 }
 
@@ -573,6 +578,7 @@ public func serverTags(_ song: ServerSong) -> AudioTags {
         album: song.album,
         albumArtist: song.albumArtist.isEmpty ? nil : song.albumArtist,
         disc: song.disc,
-        trackNumber: song.track > 0 ? song.track : nil
+        trackNumber: song.track > 0 ? song.track : nil,
+        genre: song.genre
     )
 }

@@ -91,6 +91,7 @@ final class AppModel {
     @ObservationIgnored private var sharpCover: (id: TrackID, image: UIImage?)?
     @ObservationIgnored private var sharpJob: Task<Void, Never>?
     private var coverJob: Task<Void, Never>?
+    @ObservationIgnored private var detailsJob: Task<Void, Never>?
     /// Set while a selection is being copied in. The LCD shows it until the last file is done.
     private(set) var importing: ImportProgress?
     /// Set when the search line is tapped. The device view answers by raising the system keyboard.
@@ -170,9 +171,17 @@ final class AppModel {
     /// but they belong under Podcasts and Audiobooks and stay out of Music menus, search, and playlists.
     var tracks: [Track] {
         guard navigation.collection == .owned else { return demo }
+        let apple = navigation.settings.mediaLibrary ? appleLibrary.tracks : []
+        let held = podcasts.heldCount
+        // The same list is handed out until what it is made from changes, so pages that sort the
+        // library sort it once. Comparing lists that have not changed costs nothing.
+        if let memo = tracksMemo, memo.owned == owned, memo.apple == apple, memo.held == held { return memo.value }
         let files = owned.filter { !podcasts.holds($0.id) && !$0.isAudiobook }
-        return navigation.settings.mediaLibrary ? files + appleLibrary.tracks : files
+        let value = files + apple
+        tracksMemo = (owned, apple, held, value)
+        return value
     }
+    @ObservationIgnored private var tracksMemo: (owned: [Track], apple: [Track], held: Int, value: [Track])?
 
     /// All owned audiobook tracks (imported `.m4b` files, `Audiobooks/` folders, and iTunes audiobooks).
     var audiobookTracks: [Track] {
@@ -388,6 +397,7 @@ final class AppModel {
         guard coverJob == nil else { return }
         guard let backlog = try? store.artworkBacklog(), !backlog.isEmpty else {
             prefetchCovers()
+            fillDetails()
             return
         }
         coverJob = Task { [weak self] in
@@ -408,6 +418,30 @@ final class AppModel {
             }
             self?.coverJob = nil
             self?.prefetchCovers()
+            self?.fillDetails()
+        }
+    }
+
+    /// Songs added before the library kept genres are read once more for their genre and whether
+    /// they belong to a compilation, in the background and one at a time. Covers are left alone.
+    private func fillDetails() {
+        guard detailsJob == nil, let backlog = try? store.detailsBacklog(), !backlog.isEmpty else { return }
+        detailsJob = Task { [weak self] in
+            var found = 0
+            for (count, item) in backlog.enumerated() {
+                let tags = await Self.offMain { () -> AudioTags in
+                    var tags = readTags(file: item.file)
+                    tags.artwork = nil
+                    return tags
+                }
+                guard let self, !Task.isCancelled else { return }
+                if (try? self.store.settleDetails(tags, for: item.id)) == true { found += 1 }
+                if found > 0, count % 100 == 99 || count == backlog.count - 1 {
+                    found = 0
+                    self.owned = Self.labelled((try? self.store.ownedTracks()) ?? self.owned, by: self.podcasts)
+                }
+            }
+            self?.detailsJob = nil
         }
     }
 
@@ -1960,7 +1994,9 @@ final class AppModel {
             trackNumber: described.trackNumber,
             format: item.format ?? .mp3,
             folder: described.folder,
-            available: true
+            available: true,
+            genre: described.genre,
+            compilation: described.compilation
         )
         cloudTracks[id.rawValue] = (track, item)
         return track

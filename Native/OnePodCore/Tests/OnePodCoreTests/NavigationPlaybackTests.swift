@@ -120,7 +120,7 @@ final class NavigationPlaybackTests: XCTestCase {
         XCTAssertEqual(home.map(\.title), ["Now Playing", "Music", "Audiobooks", "Podcasts", "Import", "Extras", "Settings"])
 
         let music = menuRows(page: .music(index: 0), tracks: [track], collection: .demo, settings: PlayerSettings())
-        XCTAssertEqual(music.map(\.title), ["Album Shelf", "Playlists", "Artists", "Songs", "Folders", "Search", "Shuffle Songs"])
+        XCTAssertEqual(music.map(\.title), ["Album Shelf", "Playlists", "Artists", "Albums", "Songs", "Folders", "Search", "Shuffle Songs"])
 
         var state = NavigationState(surface: .player, page: .home(index: row), collection: .demo, selectedTrackID: track.id)
         state = reduce(state, .select, tracks: [track]).state

@@ -34,6 +34,13 @@ public enum Page: Equatable, Codable, Sendable {
     case artistSongs(String, index: Int)
     case folders(index: Int)
     case folder(String, index: Int)
+    /// Every album, A to Z, and the albums marked as compilations.
+    case albums(index: Int)
+    case compilations(index: Int)
+    /// Every genre, A to Z; a genre's albums; and all its songs.
+    case genres(index: Int)
+    case genre(String, index: Int)
+    case genreSongs(String, index: Int)
     /// Audiobooks hub and individual book screen (chapters / parts / resume). The app supplies the rows.
     case audiobooks(index: Int)
     case audiobook(BookKey, index: Int)
@@ -65,6 +72,10 @@ public enum Page: Equatable, Codable, Sendable {
 
     public var index: Int {
         switch self {
+        case .albums(let index), .compilations(let index), .genres(let index):
+            return index
+        case .genre(_, let index), .genreSongs(_, let index):
+            return index
         case .home(let index), .music(let index), .shelf(let index), .songs(let index), .artists(let index), .folders(let index), .audiobooks(let index), .settings(let index), .importMusic(let index), .extras(let index), .podcasts(let index), .podcastSearch(let index), .search(let index), .playlists(let index), .icons(let index), .mediaLibrary(let index):
             return index
         case .album(_, let index), .artist(_, let index), .artistSongs(_, let index), .folder(_, let index), .audiobook(_, let index), .podcastShow(_, let index), .playlist(_, let index), .cloud(_, let index), .server(_, let index), .mediaPlaylist(_, let index):
@@ -86,6 +97,11 @@ public enum Page: Equatable, Codable, Sendable {
         case .artistSongs(let name, _): return .artistSongs(name, index: index)
         case .folders: return .folders(index: index)
         case .folder(let name, _): return .folder(name, index: index)
+        case .albums: return .albums(index: index)
+        case .compilations: return .compilations(index: index)
+        case .genres: return .genres(index: index)
+        case .genre(let name, _): return .genre(name, index: index)
+        case .genreSongs(let name, _): return .genreSongs(name, index: index)
         case .audiobooks: return .audiobooks(index: index)
         case .audiobook(let key, _): return .audiobook(key, index: index)
         case .settings: return .settings(index: index)
@@ -121,6 +137,11 @@ public enum Page: Equatable, Codable, Sendable {
         case .artistSongs(let name, _): return name
         case .folders: return "Folders"
         case .folder(let name, _): return name
+        case .albums: return "Albums"
+        case .compilations: return "Compilations"
+        case .genres: return "Genres"
+        case .genre(let name, _): return name
+        case .genreSongs(let name, _): return name
         case .audiobooks: return "Audiobooks"
         case .audiobook(let key, _): return key.title
         case .settings: return "Settings"
@@ -249,6 +270,11 @@ public enum MenuAction: Equatable, Sendable {
     case openArtistSongs(String)
     case openSongs
     case openFolders
+    case openAlbums
+    case openCompilations
+    case openGenres
+    case openGenre(String)
+    case openGenreSongs(String)
     case openImport
     case openPodcasts
     case openSearch
@@ -311,22 +337,39 @@ public func menuRows(page: Page, tracks: [Track], collection: CollectionKind, se
             MenuRow(title: "Settings", hint: "›", action: .openSettings),
         ]
     case .music:
+        let browse = LibraryIndex.of(tracks)
         return [
             MenuRow(title: "Album Shelf", hint: "›", action: .openShelf),
             MenuRow(title: "Playlists", hint: "›", action: .openPlaylists),
             MenuRow(title: "Artists", hint: "›", action: .openArtists),
+            MenuRow(title: "Albums", hint: "›", action: .openAlbums),
+        ] + (browse.compilations.isEmpty ? [] : [MenuRow(title: "Compilations", hint: "›", action: .openCompilations)]) + [
             MenuRow(title: "Songs", hint: "›", action: .openSongs),
+        ] + (browse.genres.isEmpty ? [] : [MenuRow(title: "Genres", hint: "›", action: .openGenres)]) + [
             MenuRow(title: "Folders", hint: "›", action: .openFolders),
             MenuRow(title: "Search", hint: "›", action: .openSearch),
             MenuRow(title: "Shuffle Songs", hint: "", action: .shuffleSongs),
         ]
     case .songs:
-        return tracks.map { MenuRow(title: $0.title, hint: $0.format.label, action: .play($0.id)) }
+        return LibraryIndex.of(tracks).songs.map { MenuRow(title: $0.title, hint: $0.format.label, action: .play($0.id)) }
+    case .albums:
+        return LibraryIndex.of(tracks).albums.map { MenuRow(title: $0.title, hint: $0.artist, action: .openAlbum($0.key)) }
+    case .compilations:
+        return LibraryIndex.of(tracks).compilations.map { MenuRow(title: $0.title, hint: "›", action: .openAlbum($0.key)) }
+    case .genres:
+        return LibraryIndex.of(tracks).genres.map { MenuRow(title: $0, hint: "›", action: .openGenre($0)) }
+    case .genre(let name, _):
+        let index = LibraryIndex.of(tracks)
+        let albums = index.albums(inGenre: name)
+        return [MenuRow(title: "All songs", hint: "\(index.songs(inGenre: name).count)", action: .openGenreSongs(name))]
+            + albums.map { MenuRow(title: $0.title, hint: $0.artist, action: .openAlbum($0.key)) }
+    case .genreSongs(let name, _):
+        return LibraryIndex.of(tracks).songs(inGenre: name).map { MenuRow(title: $0.title, hint: $0.format.label, action: .play($0.id)) }
     case .album(let key, _):
         let songs = groupAlbums(tracks).first { $0.key == key }?.tracks ?? []
         return songs.map { MenuRow(title: $0.title, hint: $0.format.label, action: .play($0.id)) }
     case .artists:
-        return unique(tracks.map(\.artist)).map { MenuRow(title: $0, hint: "›", action: .openArtist($0)) }
+        return LibraryIndex.of(tracks).artists.map { MenuRow(title: $0, hint: "›", action: .openArtist($0)) }
     case .artist(let name, _):
         let songs = tracks.filter { $0.artist == name }
         let albums = groupAlbums(songs)
@@ -342,9 +385,9 @@ public func menuRows(page: Page, tracks: [Track], collection: CollectionKind, se
     case .artistSongs(let name, _):
         return tracks.filter { $0.artist == name }.map { MenuRow(title: $0.title, hint: $0.format.label, action: .play($0.id)) }
     case .folders:
-        return unique(tracks.map(\.folder)).map { MenuRow(title: $0, hint: "›", action: .openFolder($0)) }
+        return LibraryIndex.of(tracks).folders.map { MenuRow(title: $0, hint: "›", action: .openFolder($0)) }
     case .folder(let name, _):
-        return tracks.filter { $0.folder == name }.map { MenuRow(title: $0.title, hint: $0.format.label, action: .play($0.id)) }
+        return LibraryIndex.of(tracks).songs(inFolder: name).map { MenuRow(title: $0.title, hint: $0.format.label, action: .play($0.id)) }
     case .settings:
         return [
             MenuRow(title: "Shuffle", hint: settings.shuffle.title, action: .cycleShuffle),
@@ -448,19 +491,14 @@ public func reduce(_ state: NavigationState, _ command: NavCommand, tracks: [Tra
     case .importFinished(let added):
         if added > 0 {
             state.collection = .owned
-            state.backStack = [.home(index: 1), .music(index: 3)]
+            let music = menuRows(page: .music(index: 0), tracks: tracks, collection: .owned, settings: state.settings)
+            state.backStack = [.home(index: 1), .music(index: music.firstIndex { $0.action == .openSongs } ?? 0)]
             state.page = .songs(index: 0)
             state.surface = .player
             state.selectedTrackID = tracks.first?.id
         }
         return NavStep(state: state, effect: .none)
     }
-}
-
-private func unique(_ values: [String]) -> [String] {
-    var seen: [String] = []
-    for value in values where !seen.contains(value) { seen.append(value) }
-    return seen.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
 }
 
 private func cue(_ kind: HapticCue, _ settings: PlayerSettings) -> FeedbackEvent {
@@ -553,6 +591,21 @@ private func perform(_ state: inout NavigationState, _ action: MenuAction, track
         return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
     case .openFolders:
         push(&state, .folders(index: 0))
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
+    case .openAlbums:
+        push(&state, .albums(index: 0))
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
+    case .openCompilations:
+        push(&state, .compilations(index: 0))
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
+    case .openGenres:
+        push(&state, .genres(index: 0))
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
+    case .openGenre(let name):
+        push(&state, .genre(name, index: 0))
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
+    case .openGenreSongs(let name):
+        push(&state, .genreSongs(name, index: 0))
         return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
     case .openImport:
         push(&state, .importMusic(index: 0))
@@ -686,7 +739,9 @@ private func perform(_ state: inout NavigationState, _ action: MenuAction, track
 public func listedTracks(on page: Page, tracks: [Track]) -> [Track] {
     switch page {
     case .songs:
-        return tracks
+        return LibraryIndex.of(tracks).songs
+    case .genreSongs(let name, _):
+        return LibraryIndex.of(tracks).songs(inGenre: name)
     case .album(let key, _):
         return groupAlbums(tracks).first { $0.key == key }?.tracks ?? []
     case .artist(let name, _):
@@ -695,7 +750,7 @@ public func listedTracks(on page: Page, tracks: [Track]) -> [Track] {
     case .artistSongs(let name, _):
         return tracks.filter { $0.artist == name }
     case .folder(let name, _):
-        return tracks.filter { $0.folder == name }
+        return LibraryIndex.of(tracks).songs(inFolder: name)
     default:
         return []
     }

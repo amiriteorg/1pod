@@ -1,0 +1,197 @@
+import XCTest
+@testable import OnePodCore
+
+final class BrowseTests: XCTestCase {
+    // MARK: Genre and compilation in tags
+
+    func testGenresAreReadTheWayTaggersWriteThem() {
+        XCTAssertEqual(cleanGenre("Rock"), "Rock")
+        XCTAssertEqual(cleanGenre("(17)"), "Rock")
+        XCTAssertEqual(cleanGenre("17"), "Rock")
+        XCTAssertEqual(cleanGenre("(17)Classic"), "Classic", "the name after the number is the one meant")
+        XCTAssertEqual(cleanGenre("(13)(17)"), "Pop")
+        XCTAssertEqual(cleanGenre("Indie\0Folk"), "Indie", "several genres: the first")
+        XCTAssertEqual(cleanGenre(" Jazz ; Soul"), "Jazz")
+        XCTAssertEqual(cleanGenre("RX"), "Remix")
+        XCTAssertEqual(cleanGenre("(CR)"), "Cover")
+        XCTAssertEqual(cleanGenre("R&B/Soul"), "R&B/Soul", "a slash is part of a genre's name")
+        XCTAssertNil(cleanGenre("  "))
+        XCTAssertNil(cleanGenre("(255)"), "a number past the list is no genre")
+    }
+
+    private func frame(_ id: String, _ text: String) -> Data {
+        var body = Data([3]) + Data(text.utf8)
+        body.append(0)
+        var out = Data(id.utf8)
+        let size = UInt32(body.count)
+        out += Data([UInt8(size >> 24), UInt8((size >> 16) & 0xFF), UInt8((size >> 8) & 0xFF), UInt8(size & 0xFF), 0, 0])
+        return out + body
+    }
+
+    private func id3(_ frames: Data, version: UInt8 = 3) -> Data {
+        let size = frames.count
+        let synchsafe = [UInt8((size >> 21) & 0x7F), UInt8((size >> 14) & 0x7F), UInt8((size >> 7) & 0x7F), UInt8(size & 0x7F)]
+        return Data("ID3".utf8) + Data([version, 0, 0]) + Data(synchsafe) + frames
+    }
+
+    func testGenreAndCompilationComeFromID3VorbisAndTheOldTag() {
+        let tagged = readTags(prefix: id3(frame("TIT2", "Song") + frame("TCON", "(17)") + frame("TCMP", "1")))
+        XCTAssertEqual(tagged.genre, "Rock")
+        XCTAssertEqual(tagged.compilation, true)
+
+        let plain = readTags(prefix: id3(frame("TIT2", "Song") + frame("TCON", "Trip-Hop")))
+        XCTAssertEqual(plain.genre, "Trip-Hop")
+        XCTAssertNil(plain.compilation)
+
+        // ID3v1 at the end of a file: the genre is its last byte.
+        var old = Data(count: 4096)
+        var tail = Data("TAG".utf8) + Data("Old Song".utf8) + Data(count: 22)
+        tail += Data(count: 30) + Data(count: 30) + Data(count: 4) + Data(count: 30)
+        tail.append(13)
+        XCTAssertEqual(tail.count, 128)
+        old += tail
+        XCTAssertEqual(readTags(prefix: old).genre, "Pop")
+
+        // FLAC with a Vorbis comment.
+        func le32(_ value: Int) -> Data { Data([UInt8(value & 0xFF), UInt8((value >> 8) & 0xFF), UInt8((value >> 16) & 0xFF), UInt8((value >> 24) & 0xFF)]) }
+        let comments = ["TITLE=Flac Song", "GENRE=Jazz", "COMPILATION=1"]
+        var vorbis = le32(6) + Data("vendor".utf8) + le32(comments.count)
+        for comment in comments { vorbis += le32(comment.utf8.count) + Data(comment.utf8) }
+        var flac = Data("fLaC".utf8)
+        flac += Data([0, 0, 0, 34]) + Data(count: 34)
+        flac += Data([0x84, UInt8((vorbis.count >> 16) & 0xFF), UInt8((vorbis.count >> 8) & 0xFF), UInt8(vorbis.count & 0xFF)]) + vorbis
+        let read = readTags(prefix: flac)
+        XCTAssertEqual(read.title, "Flac Song")
+        XCTAssertEqual(read.genre, "Jazz")
+        XCTAssertEqual(read.compilation, true)
+
+        let described = describeTrack(relativePath: "A/b.flac", tags: read)
+        XCTAssertEqual(described.genre, "Jazz")
+        XCTAssertTrue(described.compilation)
+    }
+
+    // MARK: A library from before genres were kept
+
+    func testALibraryFromBeforeGenresOpensAndReadsThemOnce() throws {
+        let root = try Fixture.makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("owned"), withIntermediateDirectories: true)
+        try Data("audio".utf8).write(to: root.appendingPathComponent("owned/old.mp3"))
+        // The tables as version 1.2.1 left them.
+        let old = try SQL(path: root.appendingPathComponent("index.sqlite").path)
+        try old.execute("""
+            CREATE TABLE tracks (
+              id TEXT PRIMARY KEY NOT NULL, relative_path TEXT NOT NULL, byte_length INTEGER NOT NULL,
+              modified_millis INTEGER NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL,
+              album_artist TEXT NOT NULL, disc INTEGER NOT NULL, track_number INTEGER NOT NULL, format TEXT NOT NULL,
+              stored_name TEXT NOT NULL, pending_partial TEXT, added_at INTEGER NOT NULL
+            );
+            CREATE TABLE meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+            INSERT INTO meta(key, value) VALUES('schema', '1'), ('art_reader', '3');
+            INSERT INTO tracks VALUES('old-1', 'Rips/old.mp3', 5, 1, 'Old Song', 'Old Band', 'Old Album', '', 1, 1, 'mp3', 'owned/old.mp3', NULL, 1);
+            """)
+        old.close()
+
+        let store = try LibraryStore(root: root)
+        let before = try store.ownedTracks()
+        XCTAssertEqual(before.map(\.title), ["Old Song"], "the library opens with its songs")
+        XCTAssertEqual(before.first?.genre, "")
+        XCTAssertEqual(try store.detailsBacklog().map(\.id.rawValue), ["old-1"], "its songs are read once for genre")
+
+        XCTAssertTrue(try store.settle(AudioTags(genre: "(17)", compilation: true), for: TrackID(rawValue: "old-1")!))
+        let after = try store.ownedTracks()
+        XCTAssertEqual(after.first?.genre, "Rock")
+        XCTAssertEqual(after.first?.compilation, true)
+        XCTAssertEqual(after.first?.title, "Old Song", "a name the tags gave is kept")
+        XCTAssertTrue(try store.detailsBacklog().isEmpty)
+        // Read again later, a genre already found is not changed.
+        XCTAssertFalse(try store.settle(AudioTags(genre: "Pop"), for: TrackID(rawValue: "old-1")!))
+        store.close()
+
+        let reopened = try LibraryStore(root: root)
+        XCTAssertEqual(try reopened.ownedTracks().first?.genre, "Rock")
+        XCTAssertTrue(try reopened.detailsBacklog().isEmpty)
+        reopened.close()
+    }
+
+    // MARK: Browsing
+
+    private func song(_ id: String, _ title: String, album: String = "Album", artist: String = "Artist", albumArtist: String? = nil, genre: String = "", compilation: Bool = false, path: String? = nil, folder: String = "Album") -> Track {
+        var track = sampleTrack(id: id, title: title, album: album, artist: artist, folder: folder)
+        track.albumArtist = albumArtist ?? artist
+        track.genre = genre
+        track.compilation = compilation
+        if let path { track.relativePath = path }
+        return track
+    }
+
+    func testSongsArtistsAndAlbumsReadAToZ() {
+        let tracks = [
+            song("1", "Track 10", album: "Zebra", artist: "The Zombies"),
+            song("2", "Track 2", album: "apple", artist: "Abba"),
+            song("3", "The Ocean", album: "The Beach", artist: "Étienne"),
+            song("4", "an Angel", album: "Middle", artist: "Abba"),
+        ]
+        let index = LibraryIndex(tracks)
+        XCTAssertEqual(index.songs.map(\.title), ["an Angel", "The Ocean", "Track 2", "Track 10"], "without The or An, numbers by value")
+        XCTAssertEqual(index.artists, ["Abba", "Étienne", "The Zombies"], "each once; The is passed over, accents too")
+        XCTAssertEqual(index.albums.map(\.title), ["apple", "The Beach", "Middle", "Zebra"])
+
+        let rows = menuRows(page: .songs(index: 0), tracks: tracks, collection: .owned, settings: PlayerSettings())
+        XCTAssertEqual(rows.map(\.title), index.songs.map(\.title))
+        XCTAssertEqual(listedTracks(on: .songs(index: 0), tracks: tracks).map(\.title), index.songs.map(\.title), "a song chosen there plays on A to Z")
+        XCTAssertEqual(menuRows(page: .albums(index: 0), tracks: tracks, collection: .owned, settings: PlayerSettings()).first?.hint, "Abba")
+    }
+
+    func testGenresCompilationsAndFoldersHaveTheirOwnPages() {
+        let tracks = [
+            song("1", "Shout", album: "Big Chair", artist: "Tears for Fears", genre: "Rock"),
+            song("2", "Mad World", album: "The Hurting", artist: "Tears for Fears", genre: "rock"),
+            song("3", "So What", album: "Kind of Blue", artist: "Miles Davis", genre: "Jazz"),
+            song("4", "Hits One", album: "Now 50", artist: "Someone", albumArtist: "Various Artists"),
+            song("5", "Marked", album: "Mixed", artist: "Another", compilation: true),
+            song("6", "Ten", path: "Rips/10 Ten.mp3", folder: "Rips"),
+            song("7", "Two", path: "Rips/2 Two.mp3", folder: "Rips"),
+        ]
+        let index = LibraryIndex(tracks)
+        XCTAssertEqual(index.genres, ["Jazz", "Rock"], "Rock and rock are one genre")
+        XCTAssertEqual(index.songs(inGenre: "ROCK").map(\.title), ["Mad World", "Shout"])
+        XCTAssertEqual(index.albums(inGenre: "Rock").map(\.title), ["Big Chair", "The Hurting"])
+        XCTAssertEqual(index.compilations.map(\.title), ["Mixed", "Now 50"])
+        XCTAssertEqual(index.songs(inFolder: "Rips").map(\.title), ["Two", "Ten"], "2 before 10")
+
+        let music = menuRows(page: .music(index: 0), tracks: tracks, collection: .owned, settings: PlayerSettings())
+        XCTAssertEqual(music.map(\.title), ["Album Shelf", "Playlists", "Artists", "Albums", "Compilations", "Songs", "Genres", "Folders", "Search", "Shuffle Songs"])
+        let bare = menuRows(page: .music(index: 0), tracks: [song("8", "Plain")], collection: .owned, settings: PlayerSettings())
+        XCTAssertFalse(bare.contains { $0.title == "Genres" || $0.title == "Compilations" }, "no empty pages")
+
+        var state = NavigationState(surface: .player, page: .music(index: 6), collection: .owned, selectedTrackID: tracks[0].id)
+        state = reduce(state, .select, tracks: tracks).state
+        XCTAssertEqual(state.page, .genres(index: 0))
+        state = reduce(state, .wheel(1), tracks: tracks).state
+        state = reduce(state, .select, tracks: tracks).state
+        XCTAssertEqual(state.page, .genre("Rock", index: 0))
+        XCTAssertEqual(menuRows(page: state.page, tracks: tracks, collection: .owned, settings: PlayerSettings()).map(\.title), ["All songs", "Big Chair", "The Hurting"])
+        state = reduce(state, .select, tracks: tracks).state
+        XCTAssertEqual(state.page, .genreSongs("Rock", index: 0))
+        let played = reduce(state, .select, tracks: tracks)
+        XCTAssertEqual(played.effect.transport, .play(TrackID(rawValue: "2")!))
+        XCTAssertEqual(listedTracks(on: state.page, tracks: tracks).map(\.title), ["Mad World", "Shout"])
+
+        // After an import, MENU goes back to Music with Songs highlighted, wherever Songs now is.
+        let imported = reduce(NavigationState(surface: .player, page: .importMusic(index: 0), collection: .demo, selectedTrackID: nil), .importFinished(added: 3), tracks: tracks)
+        XCTAssertEqual(imported.state.backStack.last, .music(index: 5))
+    }
+
+    func testTheIndexIsKeptWhileTheSameListIsAskedAbout() {
+        let tracks = (0..<2000).map { song("s\($0)", "Song \($0)") }
+        let first = LibraryIndex.of(tracks)
+        let started = Date()
+        for _ in 0..<200 { _ = LibraryIndex.of(tracks) }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 0.05, "asked again about the same list, nothing is sorted again")
+        XCTAssertEqual(LibraryIndex.of(tracks).songs.count, first.songs.count)
+        var changed = tracks
+        changed[0].title = "Aardvark"
+        XCTAssertEqual(LibraryIndex.of(changed).songs.first?.title, "Aardvark", "a changed list is sorted afresh")
+    }
+}

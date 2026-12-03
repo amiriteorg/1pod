@@ -80,6 +80,9 @@ public struct AudioTags: Equatable, Sendable {
     public var disc: Int?
     public var trackNumber: Int?
     public var artwork: EmbeddedArtwork?
+    public var genre: String?
+    /// The tagger marked the song as part of a compilation of several artists.
+    public var compilation: Bool?
 
     public init(
         title: String? = nil,
@@ -88,7 +91,9 @@ public struct AudioTags: Equatable, Sendable {
         albumArtist: String? = nil,
         disc: Int? = nil,
         trackNumber: Int? = nil,
-        artwork: EmbeddedArtwork? = nil
+        artwork: EmbeddedArtwork? = nil,
+        genre: String? = nil,
+        compilation: Bool? = nil
     ) {
         self.title = title
         self.artist = artist
@@ -97,6 +102,8 @@ public struct AudioTags: Equatable, Sendable {
         self.disc = disc
         self.trackNumber = trackNumber
         self.artwork = artwork
+        self.genre = genre
+        self.compilation = compilation
     }
 }
 
@@ -201,6 +208,8 @@ private struct Found {
         tags.albumArtist = nonEmpty(have.albumArtist) ?? other.tags.albumArtist
         tags.trackNumber = have.trackNumber ?? other.tags.trackNumber
         tags.disc = have.disc ?? other.tags.disc
+        tags.genre = nonEmpty(have.genre) ?? other.tags.genre
+        tags.compilation = have.compilation ?? other.tags.compilation
         if let art = other.tags.artwork { take((other.pictureKind ?? 0, art)) }
     }
 }
@@ -385,6 +394,8 @@ public struct DescribedTrack: Equatable, Sendable {
     public var disc: Int
     public var trackNumber: Int
     public var folder: String
+    public var genre: String = ""
+    public var compilation: Bool = false
 }
 
 public func describeTrack(relativePath: String, tags: AudioTags) -> DescribedTrack {
@@ -411,7 +422,9 @@ public func describeTrack(relativePath: String, tags: AudioTags) -> DescribedTra
         albumArtist: nonEmpty(tags.albumArtist) ?? "",
         disc: tags.disc ?? 1,
         trackNumber: tags.trackNumber ?? 0,
-        folder: folder
+        folder: folder,
+        genre: nonEmpty(tags.genre) ?? "",
+        compilation: tags.compilation ?? false
     )
 }
 
@@ -440,6 +453,52 @@ public func groupAlbums(_ tracks: [Track]) -> [Album] {
         }
         return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
     }
+}
+
+/// A genre as taggers write it, made readable: the old numbered list ("(17)", "17", "(17)Rock"),
+/// "RX" and "CR", and several genres in one field, of which the first is kept.
+public func cleanGenre(_ raw: String) -> String? {
+    let first = raw.split(whereSeparator: { $0 == "\0" || $0 == ";" }).lazy
+        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
+    guard var text = first else { return nil }
+    // "(17)Rock": the name after the number is the one meant.
+    if text.hasPrefix("("), let close = text.firstIndex(of: ")") {
+        let inside = String(text[text.index(after: text.startIndex)..<close])
+        let rest = String(text[text.index(after: close)...]).trimmingCharacters(in: .whitespaces)
+        if !rest.isEmpty, !rest.hasPrefix("(") { return rest }
+        text = inside
+    }
+    switch text.uppercased() {
+    case "RX": return "Remix"
+    case "CR": return "Cover"
+    default: break
+    }
+    if let number = Int(text) { return id3v1Genre(number) }
+    return text
+}
+
+/// The genres of the old ID3v1 list, by their number. Spelled as people would write them now.
+func id3v1Genre(_ number: Int) -> String? {
+    let names = [
+        "Blues", "Classic Rock", "Country", "Dance", "Disco", "Funk", "Grunge", "Hip-Hop", "Jazz", "Metal",
+        "New Age", "Oldies", "Other", "Pop", "R&B", "Rap", "Reggae", "Rock", "Techno", "Industrial",
+        "Alternative", "Ska", "Death Metal", "Pranks", "Soundtrack", "Euro-Techno", "Ambient", "Trip-Hop", "Vocal", "Jazz-Funk",
+        "Fusion", "Trance", "Classical", "Instrumental", "Acid", "House", "Game", "Sound Clip", "Gospel", "Noise",
+        "Alternative Rock", "Bass", "Soul", "Punk", "Space", "Meditative", "Instrumental Pop", "Instrumental Rock", "Ethnic", "Gothic",
+        "Darkwave", "Techno-Industrial", "Electronic", "Pop-Folk", "Eurodance", "Dream", "Southern Rock", "Comedy", "Cult", "Gangsta",
+        "Top 40", "Christian Rap", "Pop/Funk", "Jungle", "Native American", "Cabaret", "New Wave", "Psychedelic", "Rave", "Showtunes",
+        "Trailer", "Lo-Fi", "Tribal", "Acid Punk", "Acid Jazz", "Polka", "Retro", "Musical", "Rock & Roll", "Hard Rock",
+        "Folk", "Folk-Rock", "National Folk", "Swing", "Fast Fusion", "Bebop", "Latin", "Revival", "Celtic", "Bluegrass",
+        "Avant-garde", "Gothic Rock", "Progressive Rock", "Psychedelic Rock", "Symphonic Rock", "Slow Rock", "Big Band", "Chorus", "Easy Listening", "Acoustic",
+        "Humour", "Speech", "Chanson", "Opera", "Chamber Music", "Sonata", "Symphony", "Booty Bass", "Primus", "Porn Groove",
+        "Satire", "Slow Jam", "Club", "Tango", "Samba", "Folklore", "Ballad", "Power Ballad", "Rhythmic Soul", "Freestyle",
+        "Duet", "Punk Rock", "Drum Solo", "A Cappella", "Euro-House", "Dance Hall",
+    ]
+    return names.indices.contains(number) ? names[number] : nil
+}
+
+private func isTrue(_ text: String) -> Bool {
+    ["1", "true", "yes"].contains(text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
 }
 
 private func nonEmpty(_ value: String?) -> String? {
@@ -549,6 +608,10 @@ private func readID3(_ raw: [UInt8]) -> Found {
             found.tags.trackNumber = found.tags.trackNumber ?? leadingInt(decodeID3Text(data, 0, data.count))
         } else if id == "TPOS" || id == "TPA" {
             found.tags.disc = found.tags.disc ?? leadingInt(decodeID3Text(data, 0, data.count))
+        } else if id == "TCON" || id == "TCO" {
+            found.tags.genre = found.tags.genre ?? cleanGenre(decodeID3Text(data, 0, data.count))
+        } else if id == "TCMP" || id == "TCP" {
+            found.tags.compilation = found.tags.compilation ?? isTrue(decodeID3Text(data, 0, data.count))
         } else if id == "APIC" {
             found.take(decodeAPIC(data, 0, data.count))
         } else if id == "PIC" {
@@ -582,6 +645,7 @@ private func readTail(_ source: ByteSource) -> Found {
         old.tags.artist = field(33, 63)
         old.tags.album = field(63, 93)
         if last[125] == 0, last[126] != 0 { old.tags.trackNumber = Int(last[126]) }
+        old.tags.genre = id3v1Genre(Int(last[127]))
         found.fill(from: old)
     }
     return found
@@ -610,6 +674,8 @@ private func readAPE(_ bytes: [UInt8], count: Int) -> Found {
         case "album artist", "albumartist": found.tags.albumArtist = text()
         case "track": found.tags.trackNumber = text().flatMap(leadingInt)
         case "disc": found.tags.disc = text().flatMap(leadingInt)
+        case "genre": found.tags.genre = text().flatMap(cleanGenre)
+        case "compilation": found.tags.compilation = text().map(isTrue)
         case "cover art (front)", "cover art (back)", "cover art (other)":
             // A file name, a zero, then the picture.
             let picture = value.drop { $0 != 0 }.dropFirst()
@@ -708,6 +774,8 @@ private func readVorbisComment(_ bytes: [UInt8], _ start: Int, _ found: inout Fo
         case "albumartist", "album artist", "album_artist": found.tags.albumArtist = found.tags.albumArtist ?? text
         case "discnumber", "disc": found.tags.disc = found.tags.disc ?? leadingInt(text)
         case "tracknumber", "track": found.tags.trackNumber = found.tags.trackNumber ?? leadingInt(text)
+        case "genre": found.tags.genre = found.tags.genre ?? cleanGenre(text)
+        case "compilation": found.tags.compilation = found.tags.compilation ?? isTrue(text)
         default: break
         }
     }
@@ -761,6 +829,13 @@ private func readMP4(_ source: ByteSource) -> Found {
                 case "\u{A9}ART": found.tags.artist = found.tags.artist ?? text()
                 case "\u{A9}alb": found.tags.album = found.tags.album ?? text()
                 case "aART": found.tags.albumArtist = found.tags.albumArtist ?? text()
+                case "\u{A9}gen": found.tags.genre = found.tags.genre ?? text().flatMap(cleanGenre)
+                case "gnre":
+                    // The old genre list, counted from one.
+                    let number = bytes(value)
+                    if number.count >= 2 { found.tags.genre = found.tags.genre ?? id3v1Genre(((Int(number[0]) << 8) | Int(number[1])) - 1) }
+                case "cpil":
+                    if let flag = bytes(value).first { found.tags.compilation = found.tags.compilation ?? (flag != 0) }
                 case "trkn":
                     let pair = bytes(value)
                     if pair.count >= 4 { found.tags.trackNumber = (Int(pair[2]) << 8) | Int(pair[3]) }

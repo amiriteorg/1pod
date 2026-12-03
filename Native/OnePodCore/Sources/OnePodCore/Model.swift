@@ -320,6 +320,10 @@ public struct Track: Equatable, Codable, Sendable, Identifiable {
     public var format: AudioFormat
     public var folder: String
     public var available: Bool
+    /// Empty when the file names none.
+    public var genre: String
+    /// Marked as part of a compilation of several artists.
+    public var compilation: Bool
 
     public init(
         id: TrackID,
@@ -335,7 +339,9 @@ public struct Track: Equatable, Codable, Sendable, Identifiable {
         trackNumber: Int,
         format: AudioFormat,
         folder: String,
-        available: Bool
+        available: Bool,
+        genre: String = "",
+        compilation: Bool = false
     ) {
         self.id = id
         self.collection = collection
@@ -351,6 +357,8 @@ public struct Track: Equatable, Codable, Sendable, Identifiable {
         self.format = format
         self.folder = folder
         self.available = available
+        self.genre = genre
+        self.compilation = compilation
     }
 
     public var groupingArtist: String {

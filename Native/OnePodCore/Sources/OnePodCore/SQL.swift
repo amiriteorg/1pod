@@ -140,6 +140,11 @@ enum Column {
         return nil
     }
 
+    var optionalInt: Int64? {
+        if case .integer(let value) = self { return value }
+        return nil
+    }
+
     var blob: Data {
         if case .blob(let value) = self { return value }
         return Data()
