@@ -120,7 +120,7 @@ final class NavigationPlaybackTests: XCTestCase {
         XCTAssertEqual(home.map(\.title), ["Now Playing", "Music", "Audiobooks", "Podcasts", "Import", "Extras", "Settings"])
 
         let music = menuRows(page: .music(index: 0), tracks: [track], collection: .demo, settings: PlayerSettings())
-        XCTAssertEqual(music.map(\.title), ["Album Shelf", "Playlists", "Artists", "Songs", "Folders", "Search"])
+        XCTAssertEqual(music.map(\.title), ["Album Shelf", "Playlists", "Artists", "Songs", "Folders", "Search", "Shuffle Songs"])
 
         var state = NavigationState(surface: .player, page: .home(index: row), collection: .demo, selectedTrackID: track.id)
         state = reduce(state, .select, tracks: [track]).state
@@ -465,27 +465,27 @@ final class NavigationPlaybackTests: XCTestCase {
             collection: .owned,
             settings: opened.state.settings
         )
-        XCTAssertEqual(rows.map(\.title), ["Shell", "Shell material", "LCD accent", "Wheel tint", "Night dim", "Position", "Click sound", "Haptics", "Haptic strength", "Online lookup", "App icon", "About"])
-        XCTAssertEqual(rows.map(\.hint), ["Atomic violet", "Transparent", "Blue", "Original black", "Off", "Centered", "Off", "On", "Medium", "Off", "›", "›"])
+        XCTAssertEqual(rows.map(\.title), ["Shuffle", "Repeat", "Shell", "Shell material", "LCD accent", "Wheel tint", "Night dim", "Position", "Click sound", "Haptics", "Haptic strength", "Online lookup", "App icon", "About"])
+        XCTAssertEqual(rows.map(\.hint), ["Off", "Off", "Atomic violet", "Transparent", "Blue", "Original black", "Off", "Centered", "Off", "On", "Medium", "Off", "›", "›"])
 
         var wheelRow = opened.state
-        wheelRow.page = .settings(index: 3)
+        wheelRow.page = .settings(index: 5)
         let carbon = reduce(wheelRow, .select, tracks: [first, second])
         XCTAssertEqual(carbon.state.settings.wheel, .carbon)
-        XCTAssertEqual(carbon.state.page, .settings(index: 3))
+        XCTAssertEqual(carbon.state.page, .settings(index: 5))
 
         var materialRow = carbon.state
-        materialRow.page = .settings(index: 1)
+        materialRow.page = .settings(index: 3)
         let metal = reduce(materialRow, .select, tracks: [first, second])
         XCTAssertEqual(metal.state.settings.material, .metal)
         let metalRows = menuRows(page: metal.state.page, tracks: [first, second], collection: .owned, settings: metal.state.settings)
-        XCTAssertEqual(Array(metalRows.map(\.hint).prefix(2)), ["Violet", "Metal"])
+        XCTAssertEqual(Array(metalRows.map(\.hint)[2..<4]), ["Violet", "Metal"])
         XCTAssertEqual(ShellFinish.allCases.map { $0.title(in: .metal) }, ["Violet", "Black", "Green", "Blue", "Orange", "Pink", "Silver"])
         XCTAssertEqual(ShellFinish.allCases.map { $0.title(in: .clear) }, ["Atomic violet", "Clear smoke", "Glacier", "Cobalt", "Ember", "Rose", "Bone"])
         XCTAssertEqual(reduce(metal.state, .select, tracks: [first, second]).state.settings.material, .clear)
 
         var shellRow = carbon.state
-        shellRow.page = .settings(index: 0)
+        shellRow.page = .settings(index: 2)
         var finishes: [ShellFinish] = []
         for _ in ShellFinish.allCases {
             shellRow = reduce(shellRow, .select, tracks: [first, second]).state
@@ -494,7 +494,7 @@ final class NavigationPlaybackTests: XCTestCase {
         XCTAssertEqual(finishes, [.smoke, .glacier, .cobalt, .ember, .rose, .bone, .violet])
 
         var accentRow = carbon.state
-        accentRow.page = .settings(index: 2)
+        accentRow.page = .settings(index: 4)
         var accents: [LCDAccent] = []
         for _ in LCDAccent.allCases {
             accentRow = reduce(accentRow, .select, tracks: [first, second]).state
@@ -504,12 +504,12 @@ final class NavigationPlaybackTests: XCTestCase {
         XCTAssertEqual(LCDAccent.allCases.map(\.title), ["Blue", "Violet", "Green", "Pink"])
 
         var lookupRow = carbon.state
-        lookupRow.page = .settings(index: 9)
+        lookupRow.page = .settings(index: 11)
         XCTAssertFalse(lookupRow.settings.lookup)
         XCTAssertTrue(reduce(lookupRow, .select, tracks: [first, second]).state.settings.lookup)
 
         var dimRow = carbon.state
-        dimRow.page = .settings(index: 4)
+        dimRow.page = .settings(index: 6)
         var modes: [DimMode] = []
         for _ in DimMode.allCases {
             dimRow = reduce(dimRow, .select, tracks: [first, second]).state
@@ -518,25 +518,25 @@ final class NavigationPlaybackTests: XCTestCase {
         XCTAssertEqual(modes, [.on, .auto, .off])
 
         var positionRow = carbon.state
-        positionRow.page = .settings(index: 5)
+        positionRow.page = .settings(index: 7)
         XCTAssertTrue(reduce(positionRow, .select, tracks: [first, second]).state.settings.lowered)
 
         var aboutRow = carbon.state
-        aboutRow.page = .settings(index: 11)
+        aboutRow.page = .settings(index: 13)
         let about = reduce(aboutRow, .select, tracks: [first, second]).state
         XCTAssertEqual(about.page, .about)
-        XCTAssertEqual(reduce(about, .menu, tracks: [first, second]).state.page, .settings(index: 11))
+        XCTAssertEqual(reduce(about, .menu, tracks: [first, second]).state.page, .settings(index: 13))
 
         var iconRow = carbon.state
-        iconRow.page = .settings(index: 10)
+        iconRow.page = .settings(index: 12)
         let icons = reduce(iconRow, .select, tracks: [first, second]).state
         XCTAssertEqual(icons.page, .icons(index: 0))
         XCTAssertEqual(icons.page.title, "App icon")
         XCTAssertEqual(Page.icons(index: 0).replacingIndex(4), .icons(index: 4))
-        XCTAssertEqual(reduce(icons, .menu, tracks: [first, second]).state.page, .settings(index: 10))
+        XCTAssertEqual(reduce(icons, .menu, tracks: [first, second]).state.page, .settings(index: 12))
 
         var strengthRow = carbon.state
-        strengthRow.page = .settings(index: 8)
+        strengthRow.page = .settings(index: 10)
         strengthRow.settings.haptics = false
         var strengths: [HapticStrength] = []
         for _ in HapticStrength.allCases {
@@ -557,7 +557,7 @@ final class NavigationPlaybackTests: XCTestCase {
         XCTAssertEqual(decoded?.material, .clear)
 
         var lcdRow = carbon.state
-        lcdRow.page = .settings(index: 2)
+        lcdRow.page = .settings(index: 4)
         let violet = reduce(lcdRow, .select, tracks: [first, second])
         XCTAssertEqual(violet.state.settings.lcd, .violet)
         XCTAssertEqual(violet.state.settings.wheel, .carbon)

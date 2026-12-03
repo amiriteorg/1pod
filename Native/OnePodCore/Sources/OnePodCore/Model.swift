@@ -167,6 +167,36 @@ public enum LCDAccent: String, Codable, Sendable, CaseIterable {
     }
 }
 
+/// How a list plays. Songs: in any order. Albums: the albums in any order, each album's songs in order.
+public enum ShuffleMode: String, Codable, Sendable, CaseIterable {
+    case off
+    case songs
+    case albums
+
+    public var title: String {
+        switch self {
+        case .off: return "Off"
+        case .songs: return "Songs"
+        case .albums: return "Albums"
+        }
+    }
+}
+
+/// What happens when a song ends: the next one, until the list ends; the same one again; or the list from its start.
+public enum RepeatMode: String, Codable, Sendable, CaseIterable {
+    case off
+    case one
+    case all
+
+    public var title: String {
+        switch self {
+        case .off: return "Off"
+        case .one: return "One"
+        case .all: return "All"
+        }
+    }
+}
+
 public struct PlayerSettings: Equatable, Codable, Sendable {
     public var shell: ShellFinish
     public var wheel: WheelTint
@@ -190,6 +220,8 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
     public var appleMusicCloud: Bool
     /// Playback speed for audiobooks. Music always plays at 1.0×.
     public var audiobookSpeed: AudiobookSpeed
+    public var shuffle: ShuffleMode
+    public var repeatMode: RepeatMode
 
     public init(
         shell: ShellFinish = .violet,
@@ -205,7 +237,9 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         server: Bool = false,
         mediaLibrary: Bool = false,
         appleMusicCloud: Bool = false,
-        audiobookSpeed: AudiobookSpeed = .x1_0
+        audiobookSpeed: AudiobookSpeed = .x1_0,
+        shuffle: ShuffleMode = .off,
+        repeatMode: RepeatMode = .off
     ) {
         self.shell = shell
         self.wheel = wheel
@@ -221,10 +255,13 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         self.mediaLibrary = mediaLibrary
         self.appleMusicCloud = appleMusicCloud
         self.audiobookSpeed = audiobookSpeed
+        self.shuffle = shuffle
+        self.repeatMode = repeatMode
     }
 
     private enum CodingKeys: String, CodingKey {
-        case shell, wheel, lcd, haptics, clicks, material, lookup, dim, lowered, hapticStrength, server, mediaLibrary, appleMusicCloud, audiobookSpeed
+        case shell, wheel, lcd, haptics, clicks, material, lookup, dim, lowered, hapticStrength, server, mediaLibrary, appleMusicCloud, audiobookSpeed, shuffle
+        case repeatMode = "repeat"
     }
 
     public init(from decoder: Decoder) throws {
@@ -243,6 +280,8 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         mediaLibrary = try box.decodeIfPresent(Bool.self, forKey: .mediaLibrary) ?? false
         appleMusicCloud = try box.decodeIfPresent(Bool.self, forKey: .appleMusicCloud) ?? false
         audiobookSpeed = try box.decodeIfPresent(AudiobookSpeed.self, forKey: .audiobookSpeed) ?? .x1_0
+        shuffle = try box.decodeIfPresent(ShuffleMode.self, forKey: .shuffle) ?? .off
+        repeatMode = try box.decodeIfPresent(RepeatMode.self, forKey: .repeatMode) ?? .off
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -261,6 +300,8 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         try box.encode(mediaLibrary, forKey: .mediaLibrary)
         try box.encode(appleMusicCloud, forKey: .appleMusicCloud)
         try box.encode(audiobookSpeed, forKey: .audiobookSpeed)
+        try box.encode(shuffle, forKey: .shuffle)
+        try box.encode(repeatMode, forKey: .repeatMode)
     }
 }
 

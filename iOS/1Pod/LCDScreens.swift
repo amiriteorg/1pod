@@ -331,8 +331,19 @@ struct LCDScreens: View {
         return Group {
             if let track {
                 VStack(alignment: .leading, spacing: 0) {
-                    HStack {
+                    HStack(spacing: 5 * m.unit) {
                         Text("\(position(of: track)) of \(model.playingList.count)")
+                        // What Settings says about the list, as the hardware showed it beside the count.
+                        if model.navigation.settings.shuffle != .off {
+                            Image(systemName: "shuffle")
+                                .font(.system(size: 9.5 * m.unit, weight: .bold))
+                                .accessibilityLabel(model.navigation.settings.shuffle == .albums ? "Shuffle albums" : "Shuffle songs")
+                        }
+                        if model.navigation.settings.repeatMode != .off {
+                            Image(systemName: model.navigation.settings.repeatMode == .one ? "repeat.1" : "repeat")
+                                .font(.system(size: 9.5 * m.unit, weight: .bold))
+                                .accessibilityLabel(model.navigation.settings.repeatMode == .one ? "Repeat one" : "Repeat all")
+                        }
                         Spacer()
                         if model.stars(for: track) > 0, !model.rating {
                             StarRow(stars: model.stars(for: track), accent: model.navigation.settings.lcd)
@@ -408,7 +419,9 @@ struct LCDScreens: View {
     }
 
     private func position(of track: Track) -> Int {
-        (model.playingList.firstIndex { $0.id == track.id } ?? 0) + 1
+        let list = model.playingList
+        if model.playback.track?.id == track.id, let place = model.playback.place(in: list) { return place + 1 }
+        return (list.firstIndex { $0.id == track.id } ?? 0) + 1
     }
 
     /// A tap on a search result: move the highlight there, then press the center.
