@@ -119,6 +119,16 @@ final class AppModel {
     private var ratingIdle: Task<Void, Never>?
     private var screenBrightness = 1.0
     private let historyFile: URL
+    /// The listener's own playlists and On-The-Go.
+    private(set) var playlists = UserPlaylists()
+    private let playlistsFile: URL
+    /// The songs a song or album menu is about, from the hold that opened it.
+    @ObservationIgnored private var heldTracks: [Track] = []
+    /// What the Delete page asks about.
+    @ObservationIgnored private var pendingDeletion: Deletion?
+    /// The playlist whose name is being typed, while the system's text field is up.
+    var renamingPlaylist: String?
+    var renameText = ""
     private let bookmarksFile: URL
     private var bookmarks: AudiobookBookmarks = [:]
     private var chaptersCache: [TrackID: [AudioChapter]] = [:]
@@ -227,6 +237,10 @@ final class AppModel {
         self.podcasts = PodcastLibrary(root: root)
         self.lookup = Lookup(root: root)
         self.historyFile = root.appendingPathComponent("history.json")
+        self.playlistsFile = root.appendingPathComponent("playlists.json")
+        if let data = try? Data(contentsOf: playlistsFile), let saved = try? JSONDecoder().decode(UserPlaylists.self, from: data) {
+            self.playlists = saved
+        }
         self.bookmarksFile = root.appendingPathComponent("audiobooks.json")
         if let data = try? Data(contentsOf: historyFile), let saved = try? JSONDecoder().decode(PlayHistory.self, from: data) {
             self.history = saved
@@ -472,6 +486,7 @@ final class AppModel {
             return
         }
         if handleRating(command) { return }
+        if case .hold = command, holdOnAppPage() { return }
         if handleAppPages(command) { return }
         let before = navigation
         var listed = tracks
@@ -492,6 +507,13 @@ final class AppModel {
             }
         }
         navigation = step.state
+        if case .hold = command {
+            switch navigation.page {
+            case .songMenu(let id, _): heldTracks = resolve(id).map { [$0] } ?? []
+            case .albumMenu(let key, _): heldTracks = groupAlbums(listed).first { $0.key == key }?.tracks ?? []
+            default: break
+            }
+        }
         if navigation.settings.lookup != before.settings.lookup {
             if navigation.settings.lookup { prefetchCovers() } else { lookup.stopFetching() }
         }
@@ -577,9 +599,21 @@ final class AppModel {
             }
             return rows
         case .playlists:
+            let own = [LCDRow(title: "On-The-Go", hint: "\(onTheGoSongs.count)")]
+                + playlists.sorted.map { LCDRow(title: $0.name, hint: "\(listedSongs($0.items).count)") }
             let smart = shownPlaylists.map { LCDRow(title: $0.kind.title, hint: "\($0.tracks.count)") }
             let media = shownMediaPlaylists.map { LCDRow(title: $0.ref.title, hint: "\($0.trackIDs.count)") }
-            return smart + media
+            return own + smart + media
+        case .onTheGo:
+            return onTheGoEntries().map(\.row)
+        case .userPlaylist(let id, _):
+            return userPlaylistEntries(id).map(\.row)
+        case .songMenu, .albumMenu:
+            return songMenuEntries().map(\.row)
+        case .addToPlaylist:
+            return [LCDRow(title: "New Playlist", hint: "+")] + playlists.sorted.map { LCDRow(title: $0.name, hint: "\(listedSongs($0.items).count)") }
+        case .confirmDelete:
+            return deleteEntries().map(\.row)
         case .playlist(let kind, _):
             return playlistTracks(kind).map { LCDRow(title: $0.title, hint: shownArtist($0.artist)) }
         case .mediaPlaylist(let ref, _):
@@ -888,17 +922,87 @@ final class AppModel {
             return true
 
         case .playlists(let index):
+            let own = playlists.sorted
             let smart = shownPlaylists
             let media = shownMediaPlaylists
+            let first = 1 + own.count
             if isSelect {
                 pressFeedback()
-                if smart.indices.contains(index) {
-                    open(.playlist(smart[index].kind, index: 0))
-                } else if media.indices.contains(index - smart.count) {
-                    open(.mediaPlaylist(media[index - smart.count].ref, index: 0))
+                if index == 0 {
+                    open(.onTheGo(index: 0))
+                } else if own.indices.contains(index - 1) {
+                    open(.userPlaylist(own[index - 1].id, index: 0))
+                } else if smart.indices.contains(index - first) {
+                    open(.playlist(smart[index - first].kind, index: 0))
+                } else if media.indices.contains(index - first - smart.count) {
+                    open(.mediaPlaylist(media[index - first - smart.count].ref, index: 0))
                 }
             } else {
-                moveRow(by: steps, count: smart.count + media.count)
+                moveRow(by: steps, count: first + smart.count + media.count)
+            }
+            return true
+
+        case .onTheGo(let index):
+            let entries = onTheGoEntries()
+            if isSelect {
+                pressFeedback()
+                if entries.indices.contains(index) { perform(entries[index].action) }
+            } else {
+                moveRow(by: steps, count: entries.count)
+            }
+            return true
+
+        case .userPlaylist(let id, let index):
+            let entries = userPlaylistEntries(id)
+            if isSelect {
+                pressFeedback()
+                if entries.indices.contains(index) { perform(entries[index].action) }
+            } else {
+                moveRow(by: steps, count: entries.count)
+            }
+            return true
+
+        case .songMenu, .albumMenu:
+            let entries = songMenuEntries()
+            if isSelect {
+                pressFeedback()
+                if entries.indices.contains(navigation.page.index) { perform(entries[navigation.page.index].action) }
+            } else {
+                moveRow(by: steps, count: entries.count)
+            }
+            return true
+
+        case .addToPlaylist(let index):
+            let own = playlists.sorted
+            if isSelect {
+                pressFeedback()
+                let ids = heldTracks.map(\.id)
+                let name: String
+                if index == 0 {
+                    let made = playlists.create()
+                    playlists.add(ids, to: made.id)
+                    name = made.name
+                } else if own.indices.contains(index - 1) {
+                    playlists.add(ids, to: own[index - 1].id)
+                    name = own[index - 1].name
+                } else {
+                    return true
+                }
+                savePlaylists()
+                notice = "Added to \(name)"
+                leaveMenu()
+            } else {
+                moveRow(by: steps, count: 1 + own.count)
+            }
+            return true
+
+        case .confirmDelete(let index):
+            let entries = deleteEntries()
+            if isSelect {
+                pressFeedback()
+                if entries.indices.contains(index) { perform(entries[index].action) }
+            } else {
+                moveRow(by: steps, count: entries.count)
             }
             return true
 
@@ -1166,6 +1270,292 @@ final class AppModel {
     /// The downloaded episodes of a show, newest first. Next and previous move through these.
     private func episodeTracks(of feed: String) -> [Track] {
         (podcasts.episodes[feed] ?? []).compactMap { ownedTrack(for: $0) }
+    }
+
+    // MARK: Song menu, playlists and deleting
+
+    private enum SongAction {
+        case play(Track, in: [Track])
+        case playNext
+        case addToOnTheGo
+        case addToPlaylist
+        case remove(from: String?, at: Int)
+        case askDelete
+        case saveOnTheGo
+        case clearOnTheGo
+        case rename(String)
+        case askDeletePlaylist(String)
+        case confirm
+        case cancel
+    }
+
+    /// What the Delete page is about: songs to take off the phone, or a playlist.
+    private enum Deletion {
+        case songs([Track])
+        case playlist(String)
+    }
+
+    /// A song that can be kept in a playlist: in the library, as a file or from the iTunes
+    /// library. Songs streamed from a server or fetched from Nextcloud are not kept.
+    private func listable(_ track: Track) -> Bool {
+        track.collection == .owned && !track.id.isFromServer && !track.id.isRadio && cloudTracks[track.id.rawValue] == nil
+    }
+
+    /// A song that is the app's own file, which can be taken off the phone. The iTunes library's are not.
+    private func deletable(_ track: Track) -> Bool {
+        listable(track) && !track.id.isFromMediaLibrary
+    }
+
+    /// The songs a playlist lists that can still be found, with their place in it. A song from the
+    /// iTunes library is found again after it was downloaded or offloaded, which changes its id.
+    private func listedSongs(_ items: [String]) -> [(place: Int, track: Track)] {
+        items.enumerated().compactMap { place, raw in
+            guard let id = TrackID(rawValue: raw) else { return nil }
+            if let found = resolve(id), listable(found) { return (place, found) }
+            if let pid = mediaLibraryPersistentID(for: id), let found = appleLibrary.track(forPersistentID: pid) { return (place, found) }
+            return nil
+        }
+    }
+
+    private var onTheGoSongs: [(place: Int, track: Track)] { listedSongs(playlists.onTheGo) }
+
+    private func onTheGoEntries() -> [(row: LCDRow, action: SongAction)] {
+        let songs = onTheGoSongs
+        let list = songs.map(\.track)
+        var entries: [(row: LCDRow, action: SongAction)] = songs.map { (LCDRow(title: $0.track.title, hint: shownArtist($0.track.artist)), .play($0.track, in: list)) }
+        if songs.isEmpty {
+            entries.append((LCDRow(title: "Hold the center on a song to add it."), .cancel))
+        } else {
+            entries.append((LCDRow(title: "Save as Playlist", hint: "+"), .saveOnTheGo))
+            entries.append((LCDRow(title: "Clear On-The-Go"), .clearOnTheGo))
+        }
+        return entries
+    }
+
+    private func userPlaylistEntries(_ id: String) -> [(row: LCDRow, action: SongAction)] {
+        guard let playlist = playlists.list(id) else { return [] }
+        let songs = listedSongs(playlist.items)
+        let list = songs.map(\.track)
+        return songs.map { (LCDRow(title: $0.track.title, hint: shownArtist($0.track.artist)), SongAction.play($0.track, in: list)) }
+            + [(LCDRow(title: "Rename", hint: "›"), .rename(id)), (LCDRow(title: "Delete Playlist"), .askDeletePlaylist(id))]
+    }
+
+    private func songMenuEntries() -> [(row: LCDRow, action: SongAction)] {
+        let held = heldTracks
+        guard !held.isEmpty else { return [] }
+        var entries: [(row: LCDRow, action: SongAction)] = [(LCDRow(title: "Play Next"), .playNext)]
+        if held.allSatisfy(listable) {
+            entries.append((LCDRow(title: "Add to On-The-Go"), .addToOnTheGo))
+            entries.append((LCDRow(title: "Add to Playlist", hint: "›"), .addToPlaylist))
+        }
+        // Opened on a playlist's song, the song can be taken out of that playlist.
+        if held.count == 1, case .songMenu = navigation.page, let from = navigation.backStack.last {
+            switch from {
+            case .userPlaylist(let id, let row):
+                if let playlist = playlists.list(id) {
+                    let songs = listedSongs(playlist.items)
+                    if songs.indices.contains(row) { entries.append((LCDRow(title: "Remove from Playlist"), .remove(from: id, at: songs[row].place))) }
+                }
+            case .onTheGo(let row):
+                let songs = onTheGoSongs
+                if songs.indices.contains(row) { entries.append((LCDRow(title: "Remove from On-The-Go"), .remove(from: nil, at: songs[row].place))) }
+            default: break
+            }
+        }
+        if held.allSatisfy(deletable) {
+            entries.append((LCDRow(title: held.count == 1 ? "Delete from iPhone" : "Delete Album from iPhone"), .askDelete))
+        }
+        return entries
+    }
+
+    private func deleteEntries() -> [(row: LCDRow, action: SongAction)] {
+        let what: String
+        switch pendingDeletion {
+        case .songs(let list): what = list.count == 1 ? "Delete “\(list[0].title)”" : "Delete \(list.count) songs"
+        case .playlist(let id): what = "Delete “\(playlists.list(id)?.name ?? "Playlist")”"
+        case nil: return [(LCDRow(title: "Cancel"), .cancel)]
+        }
+        // Cancel comes first, so a press made without looking keeps everything.
+        return [(LCDRow(title: "Cancel"), .cancel), (LCDRow(title: what), .confirm)]
+    }
+
+    private func perform(_ action: SongAction) {
+        switch action {
+        case .play(let track, let list):
+            play(track, in: list)
+        case .playNext:
+            playNext(heldTracks)
+            leaveMenu()
+        case .addToOnTheGo:
+            playlists.addToOnTheGo(heldTracks.map(\.id))
+            savePlaylists()
+            notice = "Added to On-The-Go"
+            leaveMenu()
+        case .addToPlaylist:
+            open(.addToPlaylist(index: 0))
+        case .remove(let list, let place):
+            playlists.remove(at: place, from: list)
+            savePlaylists()
+            leaveMenu()
+        case .askDelete:
+            pendingDeletion = .songs(heldTracks)
+            open(.confirmDelete(index: 0))
+        case .saveOnTheGo:
+            if let saved = playlists.saveOnTheGo() {
+                savePlaylists()
+                notice = "Saved as \(saved.name)"
+                navigation.page = navigation.page.replacingIndex(0)
+            }
+        case .clearOnTheGo:
+            playlists.onTheGo = []
+            savePlaylists()
+            navigation.page = navigation.page.replacingIndex(0)
+        case .rename(let id):
+            renameText = playlists.list(id)?.name ?? ""
+            renamingPlaylist = id
+        case .askDeletePlaylist(let id):
+            pendingDeletion = .playlist(id)
+            open(.confirmDelete(index: 0))
+        case .confirm:
+            switch pendingDeletion {
+            case .songs(let list): deleteFromPhone(list)
+            case .playlist(let id):
+                let name = playlists.list(id)?.name ?? "Playlist"
+                playlists.delete(id)
+                savePlaylists()
+                notice = "Deleted \(name)"
+            case nil: break
+            }
+            pendingDeletion = nil
+            leaveMenu()
+        case .cancel:
+            pendingDeletion = nil
+            if case .confirmDelete = navigation.page { leaveMenu() }
+        }
+    }
+
+    /// What the LCD's title bar says. Pages about one song or playlist name it.
+    func title(for page: Page) -> String {
+        switch page {
+        case .songMenu(let id, _): return resolve(id)?.title ?? page.title
+        case .userPlaylist(let id, _): return playlists.list(id)?.name ?? page.title
+        default: return page.title
+        }
+    }
+
+    /// The name typed for a playlist.
+    func finishRename() {
+        if let id = renamingPlaylist { playlists.rename(id, to: renameText) }
+        renamingPlaylist = nil
+        savePlaylists()
+    }
+
+    private func savePlaylists() {
+        if let data = try? JSONEncoder().encode(playlists) { try? data.write(to: playlistsFile, options: .atomic) }
+    }
+
+    /// The center held on a song in a list the app fills: a playlist, a search, On-The-Go.
+    private func holdOnAppPage() -> Bool {
+        guard navigation.collection == .owned else { return false }
+        let index = navigation.page.index
+        var held: Track?
+        switch navigation.page {
+        case .playlist(let kind, _):
+            let list = playlistTracks(kind)
+            held = list.indices.contains(index) ? list[index] : nil
+        case .mediaPlaylist(let ref, _):
+            let list = appleLibrary.playlistTracks(id: ref.id)
+            held = list.indices.contains(index) ? list[index] : nil
+        case .search:
+            held = index > 0 && songResults.indices.contains(index - 1) ? songResults[index - 1] : nil
+        case .onTheGo:
+            let songs = onTheGoSongs
+            held = songs.indices.contains(index) ? songs[index].track : nil
+        case .userPlaylist(let id, _):
+            let songs = listedSongs(playlists.list(id)?.items ?? [])
+            held = songs.indices.contains(index) ? songs[index].track : nil
+        case .podcastShow(let show, _):
+            let list = podcasts.episodes[show.feed] ?? []
+            held = index > 0 && list.indices.contains(index - 1) ? ownedTrack(for: list[index - 1]) : nil
+        default:
+            return false
+        }
+        guard let held else { return true }
+        heldTracks = [held]
+        pressFeedback()
+        open(.songMenu(held.id, index: 0))
+        return true
+    }
+
+    /// A touch held on a row: the highlight moves there, then the center is held.
+    func holdRow(_ index: Int) {
+        let steps = index - navigation.page.index
+        if steps != 0 { send(.wheel(steps)) }
+        send(.hold)
+    }
+
+    /// Songs go in after the one playing, in the list it plays from. With nothing playing they start.
+    private func playNext(_ list: [Track]) {
+        guard !list.isEmpty else { return }
+        guard let current = playback.track else {
+            play(list[0], in: list)
+            return
+        }
+        var order = queue ?? playingList
+        let at = (playback.place(in: order) ?? order.firstIndex { $0.id == current.id } ?? -1) + 1
+        order.insert(contentsOf: list, at: min(max(at, 0), order.count))
+        queue = order
+        // What was added keeps its place if Shuffle is switched afterwards.
+        queueSource = nil
+        playback.moved(to: at - 1 >= 0 ? at - 1 : nil)
+        notice = list.count == 1 ? "\(list[0].title) plays next" : "\(list.count) songs play next"
+        publishNowPlaying()
+    }
+
+    /// Takes songs off the phone, with everything kept about them.
+    private func deleteFromPhone(_ list: [Track]) {
+        let doomed = list.filter(deletable)
+        guard !doomed.isEmpty else { return }
+        let ids = Set(doomed.map(\.id))
+        if let current = playback.track, ids.contains(current.id) {
+            playback.clear()
+            navigation.selectedTrackID = nil
+        }
+        let gone = (try? store.delete(doomed.map(\.id))) ?? []
+        playlists.forget(ids)
+        savePlaylists()
+        for id in ids {
+            history[id.rawValue] = nil
+            podcasts.forget(track: id)
+        }
+        saveHistory()
+        queue?.removeAll { ids.contains($0.id) }
+        queueSource?.removeAll { ids.contains($0.id) }
+        if let current = playback.track, let queue { playback.moved(to: queue.firstIndex { $0.id == current.id }) }
+        owned = Self.labelled((try? store.ownedTracks()) ?? owned, by: podcasts)
+        notice = gone.count == 1 ? "Deleted \(doomed[0].title)" : "Deleted \(gone.count) songs"
+        persistPlayback()
+        publishNowPlaying()
+    }
+
+    /// Back out of a song menu and what it opened, to the list it was opened on.
+    private func leaveMenu() {
+        forward = false
+        var page = navigation.page
+        var stack = navigation.backStack
+        while isMenuFlow(page), let previous = stack.popLast() { page = previous }
+        // The list may be shorter now, after a delete or a song taken out.
+        let count = rows(for: page).count
+        if count > 0, page.index >= count { page = page.replacingIndex(count - 1) }
+        navigation.backStack = stack
+        navigation.page = page
+    }
+
+    private func isMenuFlow(_ page: Page) -> Bool {
+        switch page {
+        case .songMenu, .albumMenu, .addToPlaylist, .confirmDelete: return true
+        default: return false
+        }
     }
 
     // MARK: Audiobooks

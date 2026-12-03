@@ -69,6 +69,15 @@ public enum Page: Equatable, Codable, Sendable {
     /// A playlist synced or built in the iPhone's iTunes / Music library. The app supplies the rows.
     case mediaPlaylist(MediaLibraryPlaylistRef, index: Int)
     case nowPlaying(seekMode: Bool)
+    /// What can be done with a song or an album: held center on it. The app supplies the rows.
+    case songMenu(TrackID, index: Int)
+    case albumMenu(AlbumKey, index: Int)
+    /// On-The-Go, a playlist the listener made, the list of playlists to add songs to, and the
+    /// question before songs are taken off the phone. The app supplies the rows.
+    case onTheGo(index: Int)
+    case userPlaylist(String, index: Int)
+    case addToPlaylist(index: Int)
+    case confirmDelete(index: Int)
 
     public var index: Int {
         switch self {
@@ -79,6 +88,10 @@ public enum Page: Equatable, Codable, Sendable {
         case .home(let index), .music(let index), .shelf(let index), .songs(let index), .artists(let index), .folders(let index), .audiobooks(let index), .settings(let index), .importMusic(let index), .extras(let index), .podcasts(let index), .podcastSearch(let index), .search(let index), .playlists(let index), .icons(let index), .mediaLibrary(let index):
             return index
         case .album(_, let index), .artist(_, let index), .artistSongs(_, let index), .folder(_, let index), .audiobook(_, let index), .podcastShow(_, let index), .playlist(_, let index), .cloud(_, let index), .server(_, let index), .mediaPlaylist(_, let index):
+            return index
+        case .songMenu(_, let index), .albumMenu(_, let index), .userPlaylist(_, let index):
+            return index
+        case .onTheGo(let index), .addToPlaylist(let index), .confirmDelete(let index):
             return index
         case .nowPlaying, .extra, .artistInfo, .about:
             return 0
@@ -122,6 +135,12 @@ public enum Page: Equatable, Codable, Sendable {
         case .mediaLibrary: return .mediaLibrary(index: index)
         case .mediaPlaylist(let ref, _): return .mediaPlaylist(ref, index: index)
         case .nowPlaying(let seek): return .nowPlaying(seekMode: seek)
+        case .songMenu(let id, _): return .songMenu(id, index: index)
+        case .albumMenu(let key, _): return .albumMenu(key, index: index)
+        case .onTheGo: return .onTheGo(index: index)
+        case .userPlaylist(let id, _): return .userPlaylist(id, index: index)
+        case .addToPlaylist: return .addToPlaylist(index: index)
+        case .confirmDelete: return .confirmDelete(index: index)
         }
     }
 
@@ -162,6 +181,12 @@ public enum Page: Equatable, Codable, Sendable {
         case .mediaLibrary: return "iTunes library"
         case .mediaPlaylist(let ref, _): return ref.title
         case .nowPlaying(let seek): return seek ? "Seek" : "Now Playing"
+        case .songMenu: return "Song"
+        case .albumMenu(let key, _): return key.title
+        case .onTheGo: return "On-The-Go"
+        case .userPlaylist: return "Playlist"
+        case .addToPlaylist: return "Add to Playlist"
+        case .confirmDelete: return "Delete"
         }
     }
 }
@@ -259,6 +284,8 @@ public enum NavCommand: Equatable, Sendable {
     case play(TrackID)
     case importFinished(added: Int)
     case toggleCollection
+    /// The center held down: what can be done with the song or album under the highlight.
+    case hold
 }
 
 public enum MenuAction: Equatable, Sendable {
@@ -420,6 +447,8 @@ public func menuRows(page: Page, tracks: [Track], collection: CollectionKind, se
         ]
     case .extras:
         return ExtraApp.allCases.map { MenuRow(title: $0.title, hint: "›", action: .openExtra($0)) }
+    case .songMenu, .albumMenu, .onTheGo, .userPlaylist, .addToPlaylist, .confirmDelete:
+        return []
     case .shelf, .nowPlaying, .extra, .audiobooks, .audiobook, .podcasts, .podcastSearch, .podcastShow, .search, .playlists, .playlist, .artistInfo, .about, .cloud, .server, .icons, .mediaLibrary, .mediaPlaylist:
         return []
     }
@@ -480,6 +509,8 @@ public func reduce(_ state: NavigationState, _ command: NavCommand, tracks: [Tra
             )
         }
         return perform(&state, .play(id), tracks: tracks, feedback: cue(.centerPress, state.settings))
+    case .hold:
+        return hold(&state, tracks: tracks)
     case .toggleCollection:
         state.collection = state.collection == .owned ? .demo : .owned
         state.selectedTrackID = nil
@@ -499,6 +530,31 @@ public func reduce(_ state: NavigationState, _ command: NavCommand, tracks: [Tra
         }
         return NavStep(state: state, effect: .none)
     }
+}
+
+/// The center held on a song, an album, or Now Playing opens what can be done with it. Held
+/// anywhere else it does nothing.
+private func hold(_ state: inout NavigationState, tracks: [Track]) -> NavStep {
+    let feedback = cue(.centerPress, state.settings)
+    let opened: Page?
+    switch state.page {
+    case .nowPlaying:
+        opened = state.selectedTrackID.map { .songMenu($0, index: 0) }
+    case .shelf(let index):
+        let albums = groupAlbums(tracks)
+        opened = albums.indices.contains(index) ? .albumMenu(albums[index].key, index: 0) : nil
+    default:
+        let rows = menuRows(page: state.page, tracks: tracks, collection: state.collection, settings: state.settings)
+        guard rows.indices.contains(state.page.index) else { opened = nil; break }
+        switch rows[state.page.index].action {
+        case .play(let id): opened = .songMenu(id, index: 0)
+        case .openAlbum(let key): opened = .albumMenu(key, index: 0)
+        default: opened = nil
+        }
+    }
+    guard let opened, state.collection == .owned else { return NavStep(state: state, effect: .none) }
+    push(&state, opened)
+    return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
 }
 
 private func cue(_ kind: HapticCue, _ settings: PlayerSettings) -> FeedbackEvent {

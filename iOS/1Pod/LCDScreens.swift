@@ -88,6 +88,12 @@ extension Page {
         case .genres: return "genres"
         case .genre(let name, _): return "genre/\(name)"
         case .genreSongs(let name, _): return "genre-songs/\(name)"
+        case .songMenu(let id, _): return "song-menu/\(id.rawValue)"
+        case .albumMenu(let key, _): return "album-menu/\(key.artist)/\(key.title)"
+        case .onTheGo: return "on-the-go"
+        case .userPlaylist(let id, _): return "user-playlist/\(id)"
+        case .addToPlaylist: return "add-to-playlist"
+        case .confirmDelete: return "confirm-delete"
         case .audiobooks: return "audiobooks"
         case .audiobook(let key, _): return "audiobook/\(key.author)/\(key.title)"
         case .settings: return "settings"
@@ -119,6 +125,8 @@ struct LCDScreens: View {
 
     @State private var windows: [String: Int] = [:]
     @State private var banner = ""
+    /// A row a touch was held on. Its release must not also press it.
+    @State private var heldRow: Int?
     @State private var bannerTask: Task<Void, Never>?
 
     var body: some View {
@@ -166,7 +174,7 @@ struct LCDScreens: View {
             // The title moves with its page, as far and as fast, and is seen between the play mark
             // and the battery only. Two titles are a screen apart, so they never meet.
             ZStack {
-                SlidingText(text: shownTitle(model.rating ? "Rating" : page.title), font: .lcd(15 * m.unit), active: true, unit: m.unit, alignment: .center)
+                SlidingText(text: shownTitle(model.rating ? "Rating" : model.title(for: page)), font: .lcd(15 * m.unit), active: true, unit: m.unit, alignment: .center)
                     .foregroundStyle(Theme.lcdInk)
                     .id(page.screen)
                     .transition(PageSlide(model: model, width: size.width))
@@ -283,16 +291,29 @@ struct LCDScreens: View {
                         ForEach(Array(rows.enumerated()).dropFirst(top).prefix(m.rows), id: \.offset) { index, row in
                             Button {
                                 guard live else { return }
+                                // The touch that was held already opened the song's menu.
+                                if heldRow == index {
+                                    heldRow = nil
+                                    return
+                                }
                                 model.tapRow(index)
                             } label: {
                                 LCDRowView(row: row, selected: index == page.index, accent: model.navigation.settings.lcd, metrics: m)
                             }
                             .buttonStyle(LCDButton())
+                            .simultaneousGesture(LongPressGesture(minimumDuration: 0.5).onEnded { _ in
+                                guard live else { return }
+                                heldRow = index
+                                model.holdRow(index)
+                            })
+                            .accessibilityAction(named: "Options") { model.holdRow(index) }
                             .frame(height: m.row)
                         }
                         Spacer(minLength: 0)
                     }
                     .accessibilityElement(children: .contain)
+                    // A hold belongs to the page it was made on.
+                    .onChange(of: model.navigation.page.screen) { _, _ in heldRow = nil }
                     if rows.count > m.rows {
                         ScrollGauge(top: top, visible: m.rows, count: rows.count, accent: model.navigation.settings.lcd)
                             .frame(width: 9 * m.unit)
