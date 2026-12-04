@@ -80,7 +80,7 @@ The library keeps one cover a track in `art/`, scaled by `shrunkCover` to fit 60
 
 ## Search, playlists, and lookup
 
-`Smart.swift` is pure. `SongIndex` folds every track's words once and ranks a query by where it lands, allowing one wrong letter. `smartPlaylist` builds each list from the tracks and a `PlayHistory`. Today's Mix is seeded by the day, so it holds until midnight. The history is `history.json` next to the library. It counts a track once it ends, or once the listener moves on from it after hearing half, whichever way they move on, and it holds the star rating. Unplayed, Lossless and Top Rated list every track that fits. The lists that are a "latest" or a "most" stop at 50. On Now Playing the center steps from progress to seek to stars, and `AppModel.handleRating` reads the wheel while the stars are up.
+`Smart.swift` is pure. `SongIndex` folds every track's words once and ranks a query by where it lands, allowing one wrong letter. `smartPlaylist` builds each list from the tracks and a `PlayHistory`. Today's Mix is seeded by the day, so it holds until midnight. The history is `history.json` next to the library. It counts a track once it ends, or once the listener moves on from it after hearing half, whichever way they move on, and it holds the star rating. Unplayed, Lossless and Top Rated list every track that fits. The lists that are a "latest" or a "most" stop at 50. On Now Playing the center steps from progress to seek to stars, and `AppModel.handleRating` reads the wheel while the stars are up. With Labs › Lyrics on, it steps on to the song's lyrics, and `AppModel.handleLyrics` reads the wheel there.
 
 `Podcasts.swift` in the package parses the directory reply and RSS. `iOS/1Pod/Podcasts.swift` fetches and downloads. A finished episode goes through `LibraryStore.import` under `Podcasts/<show>/`, so playback, the checkpoint and recovery are the same code as for any owned file.
 
@@ -105,6 +105,14 @@ A radio station from the server's list plays from the station's own address. Its
 The Music server page is `Page.server(ServerPlace, index:)`. `AppModel.handleAppPages` reads the wheel on it. The home menu has its row while `PlayerSettings.server` is true, which the app keeps in step with the keychain.
 
 `Server/` holds a Navidrome compose file and a guide for hosting one for a family.
+
+## Lyrics
+
+Settings › Labs › Lyrics, off until it is turned on. `Lyrics.swift` in the package builds the addresses of a Lyrica server's `/lyrics/` and `/health`, reads its replies, picks the line being sung, and says when a kept answer still stands. `LyricsServer`, at the end of `MusicServer.swift` on both platforms, sends every request, to the listener's own server only. `PlayerSettings.lyricsServer` holds its address; nil is off. Answers are kept in `Caches/1Pod-lyrics`, one file per track named by `stableName` of its id, and a "none" stands for a day.
+
+Lyrica's documentation says a song with no lyrics is a 404, and its code sends that error with a 200. The parser reads the error's message, "No lyrics found", and not the status. Timed lines (`timed_lyrics`) win over plain ones (`lyrics`), which, when timed lines were asked for, can hold the same lines as LRC text.
+
+On Now Playing, the lyrics are one more step for the center after the stars (`AppModel.lyricsShown`), not a page, so MENU and the back stack are unchanged. Timed lines keep the line being sung a third of the way down, highlighted as a menu row is. The wheel scrolls them, and four seconds after it stops they follow the song again. Plain lines scroll with the wheel from the top.
 
 ## iTunes library & opt-in Cloud / Apple Music
 

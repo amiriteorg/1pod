@@ -131,6 +131,7 @@ Nobody has run or reported on these.
 - whether the page changes look right on a phone, where the fault was seen
 - how long the second reading of a large older library takes
 - the music server on a phone, over the internet or Tailscale, and against any server other than Navidrome 0.64.2
+- Labs › Lyrics on either phone and against a real Lyrica server: the sheet, the center stepping from stars to lyrics and back, timed lines following the song, the wheel scrolling, and a change of song while the lyrics are up. Addresses and parsing are unit-tested on both platforms, and the Android `LyricsServer` against a local stand-in; the iPhone's `LyricsServer` has only been built
 - `Server/compose.yaml` running: it was only validated with `docker compose config`
 - playback after the originals are moved
 - downloading a podcast episode, playing it offline, and its name on Now Playing on the phone

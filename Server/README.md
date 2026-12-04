@@ -52,6 +52,14 @@ Do not put a music server behind Cloudflare's proxy or a Cloudflare Tunnel. Clou
 - Radio plays the stations added in Navidrome (Radios, in its menu; only an admin can add them). 1Pod plays a station over HTTPS only. One listed with an http address is tried over HTTPS, which works for most.
 - Disconnect is at the bottom of the Music server page.
 
+## Lyrics
+
+1Pod can show a song's lyrics on Now Playing, as a Labs feature: Settings › Labs › Lyrics. It needs a [Lyrica](https://github.com/Wilooper/Lyrica) server you run yourself. 1Pod comes with no lyrics and no lyrics server of its own.
+
+Set Lyrica up as its own README says. With Docker, that is `docker compose up -d` in its folder, after `cp .env.example .env`, and it answers on port 7860. Give it an https address of its own, as in step 3, and type that address when you turn Lyrics on. 1Pod checks that a Lyrica server answers there, and refuses a plain http address.
+
+When you open a song's lyrics, 1Pod sends that server the song's artist and title, and nothing else. Lyrica looks the words up on lyrics sites such as LRCLIB and Genius. Lyrics are copyrighted, and what those sites allow is up to them.
+
 ## What 1Pod keeps
 
 The address, the name, and the key the Subsonic API asks for in place of the password, in the iPhone's keychain. 1Pod does not store the password itself. That key opens the account the way the password does, so if a phone is lost, change that person's password in Navidrome.
