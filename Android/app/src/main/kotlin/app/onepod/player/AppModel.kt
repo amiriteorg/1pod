@@ -3498,7 +3498,9 @@ class AppModel(context: Context) {
             SessionAction.Play -> remotePlay()
             SessionAction.Pause -> remotePause()
             SessionAction.Toggle -> {
-                send(NavCommand.PlayPause)
+                // Straight to the player, as play and pause are: a press on the headphones is not a
+                // press on the wheel, so it neither buzzes nor clicks.
+                apply(TransportRequest.Toggle)
                 syncSession()
             }
             SessionAction.Next -> apply(TransportRequest.Skip(1))

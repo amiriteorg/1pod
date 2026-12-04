@@ -3337,7 +3337,9 @@ final class AppModel {
         case .pause:
             remotePause()
         case .toggle:
-            send(.playPause)
+            // Straight to the player, as play and pause are: a press on the headphones is not a
+            // press on the wheel, so it neither taps nor clicks.
+            apply(.toggle)
             syncSession()
         case .next:
             apply(.skip(1))
