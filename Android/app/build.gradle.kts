@@ -62,6 +62,8 @@ val shared = listOf(
     "../iOS/1Pod/Assets.xcassets/Faceplate.imageset/Faceplate.png" to "art/Faceplate.png",
     "../iOS/1Pod/Assets.xcassets/Classic.imageset/Classic.jpg" to "art/Classic.jpg",
     "../iOS/1Pod/Assets.xcassets/Sleeve-Soft-Relay.imageset/Soft-Relay.png" to "art/Soft-Relay.png",
+    "../iOS/1Pod/Assets.xcassets/Sleeve-Crosslight.imageset/Crosslight.svg" to "art/Crosslight.svg",
+    "../iOS/1Pod/Assets.xcassets/Sleeve-Tidal-Forms.imageset/Tidal-Forms.svg" to "art/Tidal-Forms.svg",
     "../iOS/1Pod/Fonts/SourceSans3-Bold.ttf" to "fonts/SourceSans3-Bold.ttf",
     "../iOS/1Pod/Fonts/SourceSans3-Semibold.ttf" to "fonts/SourceSans3-Semibold.ttf",
     "../iOS/1Pod/Fonts/SourceSans3-OFL.txt" to "fonts/SourceSans3-OFL.txt",
@@ -87,6 +89,9 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.media3:media3-exoplayer:1.11.1")
     implementation("androidx.media3:media3-session:1.11.1")
+    // Camera under Extras. Frames stay on the device.
+    implementation("androidx.camera:camera-camera2:1.7.0")
+    implementation("androidx.camera:camera-lifecycle:1.7.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
