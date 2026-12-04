@@ -2367,6 +2367,7 @@ final class AppModel {
         if navigation.collection == .owned, navigation.selectedTrackID == nil {
             navigation.selectedTrackID = tracks.first?.id
         }
+        followMovedMediaLibraryTracks()
         if let playing = playback.track, playing.id.isFromMediaLibrary, appleLibrary.track(for: playing.id) == nil {
             stopMediaLibraryPlayback()
         }
@@ -2379,6 +2380,27 @@ final class AppModel {
         prefetchCovers()
         publishNowPlaying()
         refreshPlayback()
+    }
+
+    /// A song of the iTunes library changes its id when it is downloaded or offloaded: `apple-`
+    /// while it is in the cloud, `itunes-` once it is on the phone. The song playing goes on, and
+    /// the display, the list it plays from and the place kept follow it by its persistent id.
+    private func followMovedMediaLibraryTracks() {
+        func moved(_ id: TrackID) -> Track? {
+            guard id.isFromMediaLibrary, appleLibrary.track(for: id) == nil,
+                  let pid = mediaLibraryPersistentID(for: id), let now = appleLibrary.track(forPersistentID: pid), now.id != id
+            else { return nil }
+            return now
+        }
+        let follow = { (list: [Track]?) in list.map { $0.map { moved($0.id) ?? $0 } } }
+        if let followed = follow(queue), followed != queue { queue = followed }
+        if let followed = follow(queueSource), followed != queueSource { queueSource = followed }
+        if let selected = navigation.selectedTrackID, let now = moved(selected) { navigation.selectedTrackID = now.id }
+        guard let playing = playback.track, let now = moved(playing.id) else { return }
+        let place = playback.listIndex
+        playback.syncExternalTrack(now, collection: now.collection)
+        playback.moved(to: place)
+        persistPlayback()
     }
 
     private func handleMediaLibraryForeground() {

@@ -2439,6 +2439,7 @@ class AppModel(context: Context) {
         if (navigation.collection == CollectionKind.owned && navigation.selectedTrackID == null) {
             navigation = navigation.copy(selectedTrackID = tracks.firstOrNull()?.id)
         }
+        followMovedMediaLibraryTracks()
         val playing = playback.track
         if (playing != null && playing.id.isFromPhoneLibrary && phoneLibrary.track(playing.id) == null) stopMediaLibraryPlayback()
         val page = navigation.page
@@ -2449,6 +2450,29 @@ class AppModel(context: Context) {
         prefetchCovers()
         publishNowPlaying()
         refreshPlayback()
+    }
+
+    /**
+     * A song of the phone's library keeps its media store id, but its track id changes between
+     * `phone-` and `phone-book-` when the phone starts or stops calling it a book. The song playing
+     * goes on, and the display, the list it plays from and the place kept follow it by that id.
+     */
+    private fun followMovedMediaLibraryTracks() {
+        fun moved(id: TrackID): Track? {
+            if (!id.isFromPhoneLibrary || phoneLibrary.track(id) != null) return null
+            val pid = mediaLibraryPersistentID(id) ?: return null
+            return phoneLibrary.track(forPersistentID = pid)?.takeIf { it.id != id }
+        }
+        fun follow(list: List<Track>?): List<Track>? = list?.map { moved(it.id) ?: it }
+        queue = follow(queue)
+        queueSource = follow(queueSource)
+        navigation.selectedTrackID?.let { selected -> moved(selected)?.let { navigation = navigation.copy(selectedTrackID = it.id) } }
+        val playing = playback.track ?: return
+        val now = moved(playing.id) ?: return
+        val place = playback.listIndex
+        playback.syncExternalTrack(now, now.collection)
+        playback.moved(place)
+        persistPlayback()
     }
 
     private fun handleMediaLibraryForeground() {
