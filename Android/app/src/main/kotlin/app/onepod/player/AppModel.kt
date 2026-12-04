@@ -3233,7 +3233,7 @@ class AppModel(context: Context) {
         // They lead with the song a station says it is playing.
         val shown = if (track.id.isRadio && radioTitle.isNotEmpty()) track.copy(title = radioTitle, artist = track.title) else track
         val known = playback.engine.duration
-        return nowPlayingInfo(shown, playback.engine.position, if (known > 0) known else expectedDuration(), playback.engine.isPlaying)
+        return nowPlayingInfo(shown, playback.engine.position, if (known > 0) known else expectedDuration(), playback.engine.isPlaying, engine.playbackRate.toDouble())
     }
 
     private fun publishNowPlaying() {

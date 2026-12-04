@@ -420,15 +420,19 @@ public struct NowPlayingInfo: Equatable, Sendable {
     public var album: String
     public var duration: TimeInterval
     public var elapsed: TimeInterval
+    /// How fast the playhead moves now: 0 while paused.
     public var rate: Double
+    /// How fast it moves while the track plays: an audiobook's chosen speed, 1 otherwise.
+    public var defaultRate: Double
 
-    public init(title: String, artist: String, album: String, duration: TimeInterval, elapsed: TimeInterval, rate: Double) {
+    public init(title: String, artist: String, album: String, duration: TimeInterval, elapsed: TimeInterval, rate: Double, defaultRate: Double = 1) {
         self.title = title
         self.artist = artist
         self.album = album
         self.duration = duration
         self.elapsed = elapsed
         self.rate = rate
+        self.defaultRate = defaultRate
     }
 }
 
@@ -451,7 +455,8 @@ public struct NowPlayingGate: Equatable, Sendable {
     public func isStale(_ info: NowPlayingInfo, now: TimeInterval) -> Bool {
         guard let last, let shown = shown(at: now) else { return true }
         return info.title != last.title || info.artist != last.artist || info.album != last.album
-            || info.rate != last.rate || abs(info.duration - last.duration) > 0.5 || abs(info.elapsed - shown) > 1
+            || info.rate != last.rate || info.defaultRate != last.defaultRate
+            || abs(info.duration - last.duration) > 0.5 || abs(info.elapsed - shown) > 1
     }
 
     /// Records a telling and says whether it has to be made. `extra` is whatever else is shown:
@@ -468,14 +473,16 @@ public struct NowPlayingGate: Equatable, Sendable {
     public mutating func reset() { last = nil }
 }
 
-public func nowPlayingInfo(track: Track, position: TimeInterval, duration: TimeInterval, playing: Bool) -> NowPlayingInfo {
+/// `speed` is the rate the track plays at: an audiobook's chosen speed, 1 otherwise.
+public func nowPlayingInfo(track: Track, position: TimeInterval, duration: TimeInterval, playing: Bool, speed: Double = 1) -> NowPlayingInfo {
     NowPlayingInfo(
         title: track.title,
         artist: track.artist,
         album: track.album,
         duration: duration,
         elapsed: position,
-        rate: playing ? 1 : 0
+        rate: playing ? speed : 0,
+        defaultRate: speed
     )
 }
 

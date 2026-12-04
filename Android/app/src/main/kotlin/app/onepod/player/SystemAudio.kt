@@ -39,7 +39,8 @@ import kotlinx.coroutines.withContext
 // Adapted: the iPhone activates its audio session as the app starts, which stops other apps'
 // sound at once. Android asks for the audio focus only when sound is to play, as apps there do.
 // The playhead and rate that `update` is handed are not passed on: the session reads them from the
-// player itself, which is where they come from.
+// player itself, which is where they come from. RemotePlayer forwards ExoPlayer's playback
+// parameters, so an audiobook at 1.5× shows as 1.5× there too.
 
 /** What the system outside the app shows of playback, and what it asks of it. One per app. */
 class SystemAudio(context: Context) {

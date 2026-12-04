@@ -3126,7 +3126,8 @@ final class AppModel {
             track: shown,
             position: playback.engine.position,
             duration: known > 0 ? known : expectedDuration(),
-            playing: playback.engine.isPlaying
+            playing: playback.engine.isPlaying,
+            speed: Double(engine.playbackRate)
         )
     }
 

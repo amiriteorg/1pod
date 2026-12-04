@@ -62,7 +62,7 @@ final class SystemAudio {
             MPMediaItemPropertyAlbumTitle: info.album,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: info.elapsed,
             MPNowPlayingInfoPropertyPlaybackRate: info.rate,
-            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: info.defaultRate,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
         ]
         if live {
