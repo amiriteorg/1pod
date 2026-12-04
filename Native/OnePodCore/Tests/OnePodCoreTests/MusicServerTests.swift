@@ -216,10 +216,13 @@ final class MusicServerTests: XCTestCase {
         XCTAssertEqual(tried("http://radio.example.org:80/live"), ["https://radio.example.org/live"])
         XCTAssertEqual(tried("http://radio.example.org:8000/;stream.mp3"), ["https://radio.example.org:8000/;stream.mp3", "https://radio.example.org/;stream.mp3"])
         XCTAssertEqual(tried("icy://radio.example.org:8000/live").first, "https://radio.example.org:8000/live")
+        // Typed in capitals, as a scheme may be. The app reads a station's list only at an https address.
+        XCTAssertEqual(tried("HTTPS://radio.example.org/live.pls"), ["https://radio.example.org/live.pls"])
+        XCTAssertEqual(tried("HTTP://radio.example.org/live"), ["https://radio.example.org/live"])
         for odd in ["", "radio.example.org/live", "file:///etc/passwd", "ftp://a.example/x", "rtmp://a.example/x", "https://", "javascript:alert(1)"] {
             XCTAssertEqual(tried(odd), [], odd)
         }
-        for address in ["http://a.example:8000/x", "https://b.example/y"] {
+        for address in ["http://a.example:8000/x", "https://b.example/y", "HTTPS://c.example/z", "Http://d.example:8000/w"] {
             XCTAssertTrue(stationAddresses(address).allSatisfy { $0.scheme == "https" })
         }
         XCTAssertTrue(ServerStation(id: "a", name: "A", address: "http://a.example/x").isPlain)
