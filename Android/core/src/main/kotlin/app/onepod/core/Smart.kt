@@ -348,8 +348,14 @@ private val editionMarks = listOf(
     "web", "hdtracks", "sacd", "hires", "bit", "khz", "kbps", "rip", "import", "japan", "2cd", "3cd",
 )
 
-// ICU's \s, which Foundation's regular expressions use, is Unicode's White_Space; so is Java's under (?U).
-private val yearInFront = Regex("""(?U)^([(\[](19|20)[0-9]{2}[)\]]\s*[-.]?\s*|(19|20)[0-9]{2}\s*[-.]\s+)""")
+/**
+ * ICU's \s, which Foundation's regular expressions use, is Unicode's White_Space. Java's is that
+ * only under (?U), a flag Android's regular expressions refuse when the pattern is made, so the
+ * set is written out: it reads the same on the JVM and on Android.
+ */
+private const val space = "[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]"
+
+private val yearInFront = Regex("^([(\\[](19|20)[0-9]{2}[)\\]]$space*[-.]?$space*|(19|20)[0-9]{2}$space*[-.]$space+)")
 
 /** A year, a catalogue of bit depths, and the like: "(1985)", "[24-96]", "[320]"; or a word an edition adds. */
 private fun isEditionNote(note: String): Boolean {
@@ -539,7 +545,7 @@ fun coverLookupURLs(artist: String, album: String): List<String> {
     return urls
 }
 
-private val yearSpan = Regex("""(?U)[0-9]+\s*[-\u2013\u2014]\s*[0-9]+""")
+private val yearSpan = Regex("[0-9]+$space*[-\\u2013\\u2014]$space*[0-9]+")
 
 /**
  * Every word of the title, in any order and with any punctuation between them. A span of
