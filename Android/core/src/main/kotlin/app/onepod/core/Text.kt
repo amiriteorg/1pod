@@ -5,15 +5,28 @@ import java.util.Locale
 
 // Helpers for what Foundation's strings do and Kotlin's do not.
 
-private val collator: Collator = Collator.getInstance(Locale.ROOT).apply { strength = Collator.SECONDARY }
-private val caseCollator: Collator = Collator.getInstance(Locale.ROOT).apply { strength = Collator.TERTIARY }
+/** The phone's language's collation, without and with case. Made again when the language changes. */
+private class Collators(val locale: Locale) {
+    val accents: Collator = Collator.getInstance(locale).apply { strength = Collator.SECONDARY }
+    val cases: Collator = Collator.getInstance(locale).apply { strength = Collator.TERTIARY }
+}
+
+@Volatile private var collators = Collators(Locale.getDefault())
+
+private fun collators(): Collators {
+    val now = Locale.getDefault()
+    return collators.takeIf { it.locale == now } ?: Collators(now).also { collators = it }
+}
 
 /**
- * Foundation's `localizedStandardCompare`: the order Finder sorts names in. Case is ignored,
- * accents are not, and runs of digits compare as numbers, so "Track 2" comes before "Track 10".
- * Returns a negative number, zero or a positive number, as `compareTo` does.
+ * Foundation's `localizedStandardCompare`: the order Finder sorts names in, in the phone's
+ * language, as the iPhone's current locale. Case is ignored, accents are not, and runs of digits
+ * compare as numbers, so "Track 2" comes before "Track 10". Returns a negative number, zero or a
+ * positive number, as `compareTo` does. On Android the collation is ICU's, as Foundation's is; the
+ * JVM's own, which the tests run on, places some scripts and symbols differently.
  */
 fun standardCompare(a: String, b: String): Int {
+    val (collator, caseCollator) = collators().let { it.accents to it.cases }
     val left = runs(a)
     val right = runs(b)
     var zeros = 0
@@ -49,6 +62,21 @@ private fun runs(text: String): List<String> {
         }
     }
     return out
+}
+
+/**
+ * Swift's `<` on two Strings in one normal form: by Unicode scalar. Kotlin's compares UTF-16 units,
+ * which puts a character past U+FFFF, such as an emoji, before U+E000 to U+FFFF.
+ */
+internal fun scalarCompare(lhs: String, rhs: String): Int {
+    for (index in 0 until minOf(lhs.length, rhs.length)) {
+        val a = lhs[index]
+        val b = rhs[index]
+        if (a == b) continue
+        // Where only one is half of a pair, that one stands for a scalar past U+FFFF, the larger.
+        return if (a.isSurrogate() == b.isSurrogate()) a.compareTo(b) else if (a.isSurrogate()) 1 else -1
+    }
+    return lhs.length.compareTo(rhs.length)
 }
 
 /**

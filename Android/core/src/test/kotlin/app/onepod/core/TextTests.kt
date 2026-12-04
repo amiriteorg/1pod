@@ -28,4 +28,17 @@ class TextTests {
         }
         assertEquals(0, standardCompare("Same", "Same"))
     }
+
+    @Test fun testStandardCompareFollowsThePhonesLanguage() {
+        // localizedStandardCompare orders by the current locale: Swedish puts "Ö" after "Z".
+        val before = java.util.Locale.getDefault()
+        try {
+            java.util.Locale.setDefault(java.util.Locale.GERMANY)
+            assertEquals(-1, Integer.signum(standardCompare("\u00D6l", "Zebra")))
+            java.util.Locale.setDefault(java.util.Locale("sv", "SE"))
+            assertEquals(1, Integer.signum(standardCompare("\u00D6l", "Zebra")))
+        } finally {
+            java.util.Locale.setDefault(before)
+        }
+    }
 }

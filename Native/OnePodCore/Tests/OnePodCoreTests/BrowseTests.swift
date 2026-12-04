@@ -215,6 +215,23 @@ final class BrowseTests: XCTestCase {
         XCTAssertEqual(abs((order.firstIndex(of: "Halo") ?? 0) - (order.firstIndex(of: "Irreplaceable") ?? 9)), 1)
     }
 
+    func testNamesInOtherScriptsSortAsFoundationFoldsThem() {
+        // Accents come off Latin letters, but a voiced kana keeps its mark and a Hangul syllable
+        // stays whole. Case folds fully.
+        XCTAssertEqual(sortName("The \u{D6}lfarben"), "olfarben")
+        XCTAssertEqual(sortName("\u{D6}"), "o")
+        XCTAssertEqual(sortName("Stra\u{DF}e"), "strasse")
+        XCTAssertEqual(sortName("\u{304C}\u{3063}\u{3053}\u{3046}"), "\u{304C}\u{3063}\u{3053}\u{3046}", "がっこう")
+        XCTAssertEqual(sortName("\u{30D1}\u{30F3}"), "\u{30D1}\u{30F3}", "パン")
+        XCTAssertEqual(sortName("\u{D55C}\u{AD6D}"), "\u{D55C}\u{AD6D}", "한국")
+        XCTAssertEqual(sortName("\u{1F600} Smile"), "\u{1F600} smile")
+        // Keys compare by Unicode scalar: past U+FFFF, an emoji comes after a fullwidth letter.
+        let names = ["\u{1F600} Smile", "\u{FF3A}", "\u{304C}\u{3063}\u{3053}\u{3046}", "\u{304B}\u{3063}\u{3053}\u{3046}", "\u{3071}\u{3093}",
+                     "\u{306F}\u{306A}", "\u{3070}\u{3089}", "\u{D55C}\u{AE00}", "\u{AC00}\u{BC29}", "\u{D55C}\u{AD6D}", "Oslo", "\u{D6}lfarben", "Zebra", "\u{D6}"]
+        XCTAssertEqual(sortedByName(names) { $0 }, ["\u{D6}", "\u{D6}lfarben", "Oslo", "Zebra", "\u{304B}\u{3063}\u{3053}\u{3046}", "\u{304C}\u{3063}\u{3053}\u{3046}",
+                                                     "\u{306F}\u{306A}", "\u{3070}\u{3089}", "\u{3071}\u{3093}", "\u{AC00}\u{BC29}", "\u{D55C}\u{AD6D}", "\u{D55C}\u{AE00}", "\u{FF3A}", "\u{1F600} Smile"])
+    }
+
     func testTheIndexIsKeptWhileTheSameListIsAskedAbout() {
         let tracks = (0..<2000).map { song("s\($0)", "Song \($0)") }
         let first = LibraryIndex.of(tracks)

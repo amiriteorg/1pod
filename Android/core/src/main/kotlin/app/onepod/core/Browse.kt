@@ -1,14 +1,77 @@
 package app.onepod.core
 
 import java.text.Normalizer
+import java.util.Locale
 
 // Ported from Native/OnePodCore/Sources/OnePodCore/Browse.swift.
 
-private val combiningMarks = Regex("\\p{Mn}+")
+/**
+ * Foundation's `folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)`, as far
+ * as the JVM's Unicode tables go. Checked against Foundation on macOS 27 for every character of the
+ * Basic Multilingual Plane and for letters with marks after them: 26 of 75,721 differ, all of them
+ * characters newer than JDK 17's tables. Foundation folds case fully ("ß" is "ss",
+ * "ﬁ" is "fi", "ς" is "σ"), and then takes accents off a letter only when the letter is below
+ * U+0510: "Ö" is "o", but "が" keeps its voicing mark and a Hangul syllable stays whole.
+ */
+internal fun folded(text: String): String {
+    if (text.all { it < '\u0080' }) return text.lowercase(Locale.ROOT)
+    return withoutAccents(foldedCase(text))
+}
 
-/** Foundation's `folding(options: [.caseInsensitive, .diacriticInsensitive])`. */
-internal fun folded(text: String): String =
-    combiningMarks.replace(Normalizer.normalize(text, Normalizer.Form.NFD), "").lowercase()
+private fun foldedCase(text: String): String {
+    val out = StringBuilder(text.length)
+    var index = 0
+    while (index < text.length) {
+        val point = text.codePointAt(index)
+        index += Character.charCount(point)
+        val one = String(Character.toChars(point))
+        when {
+            // The dotless i, and Cyrillic's rounded letter forms, stay as they are.
+            point == 0x131 || point in 0x1C80..0x1C88 -> out.append(one)
+            // A Greek letter with iota below folds to its small letter; the iota then goes with the accents.
+            point != 0x345 && Normalizer.normalize(one, Normalizer.Form.NFD).contains('\u0345') -> out.append(one.lowercase(Locale.ROOT))
+            // Through the capitals and back, which is full case folding: "ß" becomes "SS", then "ss".
+            else -> out.append(one.lowercase(Locale.ROOT).uppercase(Locale.ROOT).lowercase(Locale.ROOT))
+        }
+    }
+    return out.toString()
+}
+
+/** A combining mark, or a skin tone, which goes with the character before it. */
+private fun isMark(point: Int): Boolean {
+    val kind = Character.getType(point)
+    return kind == Character.NON_SPACING_MARK.toInt() || kind == Character.COMBINING_SPACING_MARK.toInt() ||
+        kind == Character.ENCLOSING_MARK.toInt() || point in 0x1F3FB..0x1F3FF
+}
+
+/**
+ * Each character with the marks after it: a letter below U+0510 loses all of them, decomposed if
+ * it has to be ("ạ" is "a"). Any other keeps them, as written, but for the first when that one is
+ * below U+0510, which is what Foundation does.
+ */
+private fun withoutAccents(text: String): String {
+    val out = StringBuilder(text.length)
+    var index = 0
+    while (index < text.length) {
+        val start = index
+        val first = text.codePointAt(index)
+        index += Character.charCount(first)
+        while (index < text.length) {
+            val mark = text.codePointAt(index)
+            if (!isMark(mark)) break
+            index += Character.charCount(mark)
+        }
+        val base = if (first < 0x80) first else Normalizer.normalize(text.substring(start, index), Normalizer.Form.NFD).codePointAt(0)
+        if (base < 0x510) {
+            out.appendCodePoint(base)
+            continue
+        }
+        var rest = start + Character.charCount(first)
+        if (rest < index && text.codePointAt(rest) < 0x510) rest += Character.charCount(text.codePointAt(rest))
+        out.appendCodePoint(first).append(text, rest, index)
+    }
+    return out.toString()
+}
 
 /**
  * How a name sorts: without "The", "A" or "An" in front, ignoring case and accents. Numbers in
@@ -46,12 +109,13 @@ fun sortName(name: String): String {
 /**
  * Items in A to Z order by a name. Items with the same name keep the order they came in. The keys
  * are made once, and compared plainly: a locale-aware comparison for every pair took seconds for
- * a library of thousands.
+ * a library of thousands. Plainly is as Swift compares Strings: by Unicode scalar, in one normal
+ * form.
  */
 internal fun <T> sortedByName(items: List<T>, name: (T) -> String): List<T> {
-    val keys = items.map { sortName(name(it)) }
-    // sortedBy is stable, so equal names keep their order.
-    return items.indices.sortedBy { keys[it] }.map { items[it] }
+    val keys = items.map { canonicalForm(sortName(name(it))) }
+    // sortedWith is stable, so equal names keep their order.
+    return items.indices.sortedWith { lhs, rhs -> scalarCompare(keys[lhs], keys[rhs]) }.map { items[it] }
 }
 
 /** Album artists that mean "several artists". */

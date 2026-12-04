@@ -243,6 +243,26 @@ class BrowseTests {
         assertEquals(1, kotlin.math.abs(order.indexOf("Halo") - order.indexOf("Irreplaceable")))
     }
 
+    @Test fun testNamesInOtherScriptsSortAsFoundationFoldsThem() {
+        // Accents come off Latin letters, but a voiced kana keeps its mark and a Hangul syllable
+        // stays whole. Case folds fully.
+        assertEquals("olfarben", sortName("The \u00D6lfarben"))
+        assertEquals("o", sortName("\u00D6"))
+        assertEquals("strasse", sortName("Stra\u00DFe"))
+        assertEquals("\u304C\u3063\u3053\u3046", sortName("\u304C\u3063\u3053\u3046"), "がっこう")
+        assertEquals("\u30D1\u30F3", sortName("\u30D1\u30F3"), "パン")
+        assertEquals("\uD55C\uAD6D", sortName("\uD55C\uAD6D"), "한국")
+        assertEquals("\uD83D\uDE00 smile", sortName("\uD83D\uDE00 Smile"))
+        // Keys compare by Unicode scalar: past U+FFFF, an emoji comes after a fullwidth letter.
+        val names = listOf("\uD83D\uDE00 Smile", "\uFF3A", "\u304C\u3063\u3053\u3046", "\u304B\u3063\u3053\u3046", "\u3071\u3093",
+            "\u306F\u306A", "\u3070\u3089", "\uD55C\uAE00", "\uAC00\uBC29", "\uD55C\uAD6D", "Oslo", "\u00D6lfarben", "Zebra", "\u00D6")
+        assertEquals(
+            listOf("\u00D6", "\u00D6lfarben", "Oslo", "Zebra", "\u304B\u3063\u3053\u3046", "\u304C\u3063\u3053\u3046",
+                "\u306F\u306A", "\u3070\u3089", "\u3071\u3093", "\uAC00\uBC29", "\uD55C\uAD6D", "\uD55C\uAE00", "\uFF3A", "\uD83D\uDE00 Smile"),
+            sortedByName(names) { it },
+        )
+    }
+
     @Test fun testTheIndexIsKeptWhileTheSameListIsAskedAbout() {
         val tracks = (0 until 2000).map { song("s$it", "Song $it") }
         val first = LibraryIndex.of(tracks)
