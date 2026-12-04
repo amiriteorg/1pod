@@ -95,9 +95,6 @@ class MusicServer internal constructor(
     var note by mutableStateOf("")
         private set
 
-    /** How far keeping an album or playlist on the phone has got, by the place's key. */
-    var work by mutableStateOf<Map<String, String>>(emptyMap())
-
     /** Goes up when a cover arrives, so whatever asked for it draws again. */
     var arrivals by mutableIntStateOf(0)
         private set
@@ -187,7 +184,6 @@ class MusicServer internal constructor(
         account = null
         listings = emptyMap()
         failed = emptyMap()
-        work = emptyMap()
         covers.removeAll()
         coverAsked.clear()
         coverQueue.clear()

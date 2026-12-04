@@ -59,6 +59,9 @@ final class AppModel {
     private var cloudTracks: [String: (track: Track, item: CloudItem)] = [:]
     /// Songs from the music server that have been put on a list to play, by track id.
     private var serverTracks: [String: (track: Track, song: ServerSong)] = [:]
+    /// Albums and playlists being kept on the phone, one at a time, in the order they were picked.
+    /// In memory only: the line ends with the app.
+    private var keepLine = DownloadLine<[ServerSong]>()
     @ObservationIgnored private var serverJob: Task<Void, Never>?
     /// What was worked out for the loaded track's length.
     @ObservationIgnored private var expected: (id: TrackID, seconds: TimeInterval)?
@@ -79,6 +82,9 @@ final class AppModel {
     /// The server song whose stream failed, so the notice is given once.
     @ObservationIgnored private var streamFailure: TrackID?
     private var cloudSiblings: [CloudItem] = []
+    /// Nextcloud folders being added, one at a time, in the order they were picked, each with the
+    /// page it was picked on. In memory only: the line ends with the app.
+    private var folderLine = DownloadLine<Page>()
     private var cloudJob: Task<Void, Never>?
     private var importJob: Task<Void, Never>?
     /// What the lock screen was told last.
@@ -2177,7 +2183,7 @@ final class AppModel {
         guard server.account != nil else { return [(LCDRow(title: "Connect to a music server", hint: "›"), .connect)] }
         var entries: [(LCDRow, ServerAction)] = []
         if place.kind == .album || place.kind == .playlist, !server.songs(place).isEmpty {
-            entries.append((LCDRow(title: "Keep on this iPhone", hint: server.work[place.key] ?? "↓"), .keep))
+            entries.append((LCDRow(title: "Keep on this iPhone", hint: keepLine.hint(place.key) ?? "↓"), .keep))
         }
         if let found = server.entries(place) {
             let playing = playback.track?.id
@@ -2220,6 +2226,10 @@ final class AppModel {
             server.list(place, force: true)
         case .disconnect:
             server.disconnect()
+            // The line goes with the account. The album being kept stops, and what was kept stays.
+            keepLine.clear()
+            serverJob?.cancel()
+            serverJob = nil
             serverTracks = [:]
             radioTracks = [:]
             radioChoices = [:]
@@ -2366,26 +2376,34 @@ final class AppModel {
         tune(to: list[next], in: list, show: false)
     }
 
-    /// Copies an album or playlist from the server into the library, so it plays with the radios off.
+    /// Copies an album or playlist from the server into the library, so it plays with the radios
+    /// off. One picked while another is being kept waits its turn.
     private func keepOnPhone(_ place: ServerPlace) {
-        guard serverJob == nil else {
-            notice = "Still keeping the last one. Pick again when it is done."
-            return
-        }
         let songs = server.songs(place)
         guard !songs.isEmpty else { return }
+        switch keepLine.add(place.key, songs) {
+        case .started(let entry):
+            keep(entry)
+        case .waiting:
+            notice = "\(place.title) is in line to be kept."
+        case .already(let running):
+            notice = running ? "Already keeping \(place.title)." : "\(place.title) is already in line."
+        }
+    }
+
+    /// Keeps one album or playlist, then starts the next in line. Signing out stops it after the
+    /// song it is on, and what was kept by then stays.
+    private func keep(_ entry: DownloadLine<[ServerSong]>.Entry) {
+        let songs = entry.job
         serverJob = Task { [weak self] in
             guard let self else { return }
             let scratch = newScratchFolder(within: Self.importScratch)
-            defer {
-                try? FileManager.default.removeItem(at: scratch)
-                self.server.work[place.key] = nil
-                self.serverJob = nil
-            }
+            defer { try? FileManager.default.removeItem(at: scratch) }
             var results: [ImportItemResult] = []
             var coverFor: [String: EmbeddedArtwork] = [:]
             for (index, song) in songs.enumerated() {
-                self.server.work[place.key] = "\(index + 1) of \(songs.count)"
+                if Task.isCancelled { break }
+                self.keepLine.count(entry.ticket, done: index + 1, of: songs.count)
                 let path = serverLibraryPath(song)
                 if let id = try? self.store.imported(relativePath: path, byteLength: song.byteLength, modifiedAtMillis: 0) {
                     results.append(.duplicate(id))
@@ -2425,7 +2443,10 @@ final class AppModel {
                 }
             }
             self.owned = Self.labelled((try? self.store.ownedTracks()) ?? self.owned, by: self.podcasts)
+            guard !Task.isCancelled else { return }
             self.notice = importNotice(ImportReport(results: results))
+            self.serverJob = nil
+            for next in self.keepLine.finish(entry.ticket) { self.keep(next) }
         }
     }
 
@@ -2446,7 +2467,7 @@ final class AppModel {
         guard cloud.account != nil else { return [(LCDRow(title: "Connect to Nextcloud", hint: "›"), .connect)] }
         var entries: [(LCDRow, CloudAction)] = []
         if !path.isEmpty {
-            entries.append((LCDRow(title: "Add this folder", hint: cloud.work.isEmpty ? "↓" : cloud.work), .addFolder(path)))
+            entries.append((LCDRow(title: "Add this folder", hint: folderLine.hint(path) ?? "↓"), .addFolder(path)))
         }
         if let items = cloud.listings[path] {
             for item in items {
@@ -2481,6 +2502,10 @@ final class AppModel {
             cloud.list(folder, force: true)
         case .disconnect:
             cloud.disconnect()
+            // The line goes with the account. The folder being added stops, and what was added stays.
+            folderLine.clear()
+            cloudJob?.cancel()
+            cloudJob = nil
             cloudTracks = [:]
             navigation.page = .cloud("", index: 0)
         case .nothing:
@@ -2560,31 +2585,46 @@ final class AppModel {
     }
 
     /// Copies every audio file in a server folder, and the folders inside it, into the library.
+    /// One picked while another is being added waits its turn.
     private func addCloudFolder(_ path: String) {
-        guard cloudJob == nil else { return }
+        let name = (path as NSString).lastPathComponent
+        switch folderLine.add(path, navigation.page) {
+        case .started(let entry):
+            addFolder(entry)
+        case .waiting:
+            notice = "\(name) is in line to be added."
+        case .already(let running):
+            notice = running ? "Already adding \(name)." : "\(name) is already in line."
+        }
+    }
+
+    /// Adds one folder, then starts the next in line. Signing out stops it after the file it is
+    /// on, and what was added by then stays.
+    private func addFolder(_ entry: DownloadLine<Page>.Entry) {
+        let path = entry.key
         cloudJob = Task {
             let scratch = newScratchFolder(within: Self.importScratch)
-            defer {
-                try? FileManager.default.removeItem(at: scratch)
-                cloudJob = nil
-                cloud.work = ""
-            }
-            cloud.work = "…"
+            defer { try? FileManager.default.removeItem(at: scratch) }
             let files = await cloud.everything(under: path)
+            guard !Task.isCancelled else { return }
             guard !files.isEmpty else {
                 notice = "No audio files in that folder."
+                cloudJob = nil
+                for next in folderLine.finish(entry.ticket) { addFolder(next) }
                 return
             }
             // Paths are kept from the chosen folder down, so albums stay in their folders.
             let parent = (path as NSString).deletingLastPathComponent
             var results: [ImportItemResult] = []
             for (index, item) in files.enumerated() {
-                cloud.work = "\(index + 1) of \(files.count)"
+                if Task.isCancelled { break }
+                folderLine.count(entry.ticket, done: index + 1, of: files.count)
                 let wasLocal = cloud.isLocal(item)
                 guard let file = try? await cloud.file(for: item) else {
                     results.append(.failed(filename: item.name, reason: .unreadable))
                     continue
                 }
+                if Task.isCancelled { break }
                 let relative = parent.isEmpty ? item.path : String(item.path.dropFirst(parent.count + 1))
                 // A file fetched for this is moved into the library. One that was already here
                 // for playing is copied, off the main thread, so it can go on playing.
@@ -2603,9 +2643,14 @@ final class AppModel {
                 if !wasLocal { cloud.forget(item) }
             }
             owned = Self.labelled((try? store.ownedTracks()) ?? owned, by: podcasts)
+            guard !Task.isCancelled else { return }
             let report = ImportReport(results: results)
             notice = importNotice(report)
-            showImported(report)
+            // Songs opens when the listener is still where the folder was picked, as after a Files
+            // import. Anywhere else they are left to what they are doing.
+            if navigation.page.screen == entry.job.screen { showImported(report) }
+            cloudJob = nil
+            for next in folderLine.finish(entry.ticket) { addFolder(next) }
         }
     }
 

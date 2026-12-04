@@ -118,9 +118,6 @@ class CloudLibrary internal constructor(
     var note by mutableStateOf("")
         private set
 
-    /** Progress of a folder being added, for the row that started it. */
-    var work by mutableStateOf("")
-
     private var signIn: Job? = null
 
     /** The pictures each listed folder holds, which only serve as covers. */

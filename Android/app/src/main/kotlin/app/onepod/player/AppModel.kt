@@ -39,6 +39,7 @@ import app.onepod.core.CloudItem
 import app.onepod.core.CollectionKind
 import app.onepod.core.DemoCatalog
 import app.onepod.core.DimMode
+import app.onepod.core.DownloadLine
 import app.onepod.core.EmbeddedArtwork
 import app.onepod.core.ExtraApp
 import app.onepod.core.FeedbackEvent
@@ -215,6 +216,12 @@ class AppModel(context: Context) {
 
     /** Songs from the music server that have been put on a list to play, by track id. */
     private var serverTracks by mutableStateOf<Map<String, Pair<Track, ServerSong>>>(emptyMap())
+
+    /**
+     * Albums and playlists being kept on the phone, one at a time, in the order they were picked.
+     * In memory only: the line ends with the app.
+     */
+    private var keepLine by mutableStateOf(DownloadLine<List<ServerSong>>())
     private var serverJob: Job? = null
 
     /** What was worked out for the loaded track's length. */
@@ -244,6 +251,12 @@ class AppModel(context: Context) {
     /** The server song whose stream failed, so the notice is given once. */
     private var streamFailure: TrackID? = null
     private var cloudSiblings: List<CloudItem> = emptyList()
+
+    /**
+     * Nextcloud folders being added, one at a time, in the order they were picked, each with the
+     * page it was picked on. In memory only: the line ends with the app.
+     */
+    private var folderLine by mutableStateOf(DownloadLine<Page>())
     private var cloudJob: Job? = null
     private var importJob: Job? = null
 
@@ -2225,7 +2238,7 @@ class AppModel(context: Context) {
         if (server.account == null) return listOf(Entry(LCDRow(title = "Connect to a music server", hint = "›"), ServerAction.Connect))
         val entries = mutableListOf<Entry<ServerAction>>()
         if ((place.kind == ServerPlace.Kind.album || place.kind == ServerPlace.Kind.playlist) && server.songs(place).isNotEmpty()) {
-            entries.add(Entry(LCDRow(title = "Keep on this phone", hint = server.work[place.key] ?: "↓"), ServerAction.Keep))
+            entries.add(Entry(LCDRow(title = "Keep on this phone", hint = keepLine.hint(place.key) ?: "↓"), ServerAction.Keep))
         }
         val found = server.entries(place)
         if (found != null) {
@@ -2271,6 +2284,10 @@ class AppModel(context: Context) {
             ServerAction.Reload -> server.list(place, force = true)
             ServerAction.Disconnect -> {
                 server.disconnect()
+                // The line goes with the account. The album being kept stops, and what was kept stays.
+                keepLine = keepLine.clear().first
+                serverJob?.cancel()
+                serverJob = null
                 serverTracks = emptyMap()
                 radioTracks = emptyMap()
                 radioChoices.clear()
@@ -2434,21 +2451,36 @@ class AppModel(context: Context) {
         tune(list[next], list, show = false)
     }
 
-    /** Copies an album or playlist from the server into the library, so it plays with the radios off. */
+    /**
+     * Copies an album or playlist from the server into the library, so it plays with the radios
+     * off. One picked while another is being kept waits its turn.
+     */
     private fun keepOnPhone(place: ServerPlace) {
-        if (serverJob != null) {
-            notice = "Still keeping the last one. Pick again when it is done."
-            return
-        }
         val songs = server.songs(place)
         if (songs.isEmpty()) return
+        val (line, joined) = keepLine.add(place.key, songs)
+        keepLine = line
+        when (joined) {
+            is DownloadLine.Joined.Started -> keep(joined.entry)
+            DownloadLine.Joined.Waiting -> notice = "${place.title} is in line to be kept."
+            is DownloadLine.Joined.Already -> notice = if (joined.running) "Already keeping ${place.title}." else "${place.title} is already in line."
+        }
+    }
+
+    /**
+     * Keeps one album or playlist, then starts the next in line. Signing out stops it after the
+     * song it is on, and what was kept by then stays.
+     */
+    private fun keep(entry: DownloadLine.Entry<List<ServerSong>>) {
+        val songs = entry.job
         serverJob = task {
             val scratch = newScratchFolder(within = importScratch)
             try {
                 val results = mutableListOf<ImportItemResult>()
                 val coverFor = HashMap<String, EmbeddedArtwork?>()
                 for ((index, song) in songs.withIndex()) {
-                    server.work = server.work + (place.key to "${index + 1} of ${songs.size}")
+                    if (!isActive) break
+                    keepLine = keepLine.count(entry.ticket, done = index + 1, of = songs.size)
                     val path = serverLibraryPath(song)
                     val known = attempt { store.imported(path, song.byteLength, 0) }
                     if (known != null) {
@@ -2498,11 +2530,19 @@ class AppModel(context: Context) {
                     )
                 }
                 owned = labelled(attempt { store.ownedTracks() } ?: owned, podcasts)
+                if (!isActive) return@task
                 notice = importNotice(ImportReport(results))
             } finally {
                 scratch.deleteRecursively()
-                server.work = server.work - place.key
-                serverJob = null
+                if (isActive) {
+                    serverJob = null
+                    val (line, next) = keepLine.finish(entry.ticket)
+                    keepLine = line
+                    next.forEach { keep(it) }
+                } else {
+                    // Signing out stopped it and emptied the line. What was kept by then stays.
+                    owned = labelled(attempt { store.ownedTracks() } ?: owned, podcasts)
+                }
             }
         }
     }
@@ -2523,7 +2563,7 @@ class AppModel(context: Context) {
     private fun cloudEntries(path: String): List<Entry<CloudAction>> {
         if (cloud.account == null) return listOf(Entry(LCDRow(title = "Connect to Nextcloud", hint = "›"), CloudAction.Connect))
         val entries = mutableListOf<Entry<CloudAction>>()
-        if (path.isNotEmpty()) entries.add(Entry(LCDRow(title = "Add this folder", hint = cloud.work.ifEmpty { "↓" }), CloudAction.AddFolder(path)))
+        if (path.isNotEmpty()) entries.add(Entry(LCDRow(title = "Add this folder", hint = folderLine.hint(path) ?: "↓"), CloudAction.AddFolder(path)))
         val items = cloud.listings[path]
         if (items != null) {
             for (item in items) {
@@ -2556,6 +2596,10 @@ class AppModel(context: Context) {
             is CloudAction.Reload -> cloud.list(action.path, force = true)
             CloudAction.Disconnect -> {
                 cloud.disconnect()
+                // The line goes with the account. The folder being added stops, and what was added stays.
+                folderLine = folderLine.clear().first
+                cloudJob?.cancel()
+                cloudJob = null
                 cloudTracks = emptyMap()
                 setPage(Page.Cloud("", index = 0))
             }
@@ -2641,14 +2685,32 @@ class AppModel(context: Context) {
         }
     }
 
-    /** Copies every audio file in a server folder, and the folders inside it, into the library. */
+    /**
+     * Copies every audio file in a server folder, and the folders inside it, into the library.
+     * One picked while another is being added waits its turn.
+     */
     private fun addCloudFolder(path: String) {
-        if (cloudJob != null) return
+        val name = path.substringAfterLast('/')
+        val (line, joined) = folderLine.add(path, navigation.page)
+        folderLine = line
+        when (joined) {
+            is DownloadLine.Joined.Started -> addFolder(joined.entry)
+            DownloadLine.Joined.Waiting -> notice = "$name is in line to be added."
+            is DownloadLine.Joined.Already -> notice = if (joined.running) "Already adding $name." else "$name is already in line."
+        }
+    }
+
+    /**
+     * Adds one folder, then starts the next in line. Signing out stops it after the file it is
+     * on, and what was added by then stays.
+     */
+    private fun addFolder(entry: DownloadLine.Entry<Page>) {
+        val path = entry.key
         cloudJob = task {
             val scratch = newScratchFolder(within = importScratch)
             try {
-                cloud.work = "…"
                 val files = cloud.everything(under = path)
+                if (!isActive) return@task
                 if (files.isEmpty()) {
                     notice = "No audio files in that folder."
                     return@task
@@ -2657,13 +2719,15 @@ class AppModel(context: Context) {
                 val parent = if ('/' in path) path.substringBeforeLast('/') else ""
                 val results = mutableListOf<ImportItemResult>()
                 for ((index, item) in files.withIndex()) {
-                    cloud.work = "${index + 1} of ${files.size}"
+                    if (!isActive) break
+                    folderLine = folderLine.count(entry.ticket, done = index + 1, of = files.size)
                     val wasLocal = cloud.isLocal(item)
                     val file = tryOrNull { cloud.file(item) }
                     if (file == null) {
                         results.add(ImportItemResult.Failed(item.name, ImportFailureReason.unreadable))
                         continue
                     }
+                    if (!isActive) break
                     val relative = if (parent.isEmpty()) item.path else item.path.drop(parent.length + 1)
                     // A file fetched for this is moved into the library. One that was already here
                     // for playing is copied, off the main thread, so it can go on playing.
@@ -2682,13 +2746,23 @@ class AppModel(context: Context) {
                     if (!wasLocal) cloud.forget(item)
                 }
                 owned = labelled(attempt { store.ownedTracks() } ?: owned, podcasts)
+                if (!isActive) return@task
                 val report = ImportReport(results)
                 notice = importNotice(report)
-                showImported(report)
+                // Songs opens when the listener is still where the folder was picked, as after a
+                // picker import. Anywhere else they are left to what they are doing.
+                if (navigation.page.screen == entry.job.screen) showImported(report)
             } finally {
                 scratch.deleteRecursively()
-                cloudJob = null
-                cloud.work = ""
+                if (isActive) {
+                    cloudJob = null
+                    val (line, next) = folderLine.finish(entry.ticket)
+                    folderLine = line
+                    next.forEach { addFolder(it) }
+                } else {
+                    // Signing out stopped it and emptied the line. What was added by then stays.
+                    owned = labelled(attempt { store.ownedTracks() } ?: owned, podcasts)
+                }
             }
         }
     }

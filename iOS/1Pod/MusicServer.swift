@@ -27,8 +27,6 @@ final class MusicServer {
     private(set) var signingIn = false
     /// What the sign-in sheet says under its button.
     private(set) var note = ""
-    /// How far keeping an album or playlist on the phone has got, by the place's key.
-    var work: [String: String] = [:]
     /// Goes up when a cover arrives, so whatever asked for it draws again.
     private(set) var arrivals = 0
     /// Called when a cover has arrived, for whoever shows covers outside the views.
@@ -113,7 +111,6 @@ final class MusicServer {
         account = nil
         listings = [:]
         failed = [:]
-        work = [:]
         covers.removeAll()
         coverAsked = []
         coverQueue = []
