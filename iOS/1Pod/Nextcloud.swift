@@ -31,6 +31,10 @@ final class CloudLibrary {
     @ObservationIgnored private var keptRead: [String: EmbeddedArtwork?] = [:]
     /// Files being fetched now, by their path on the server.
     @ObservationIgnored private var fetching: [String: Task<URL, Error>] = [:]
+    /// The server being asked for the account's id, for an account kept before the id was asked for.
+    @ObservationIgnored private var identifying: Task<(id: String?, answered: Bool), Never>?
+    /// Set once the server has answered that question while the app is open, so it is asked once.
+    @ObservationIgnored private var identityAnswered = false
     @ObservationIgnored private let cache: URL
 
     init() {
@@ -75,8 +79,14 @@ final class CloudLibrary {
                 if Task.isCancelled { return }
                 guard let (reply, response) = try? await URLSession.shared.data(for: poll),
                       (response as? HTTPURLResponse)?.statusCode == 200,
-                      let found = parseCloudLoginResult(reply, server: server)
+                      var found = parseCloudLoginResult(reply, server: server)
                 else { continue }
+                // The folder of files is named by the account's id, which the name signed in with
+                // may not be. When the server does not say, it is asked again at the next listing.
+                let named = await Self.userID(of: found)
+                if Task.isCancelled { return }
+                found.userID = named.id
+                identityAnswered = named.answered
                 CloudKeychain.save(found)
                 account = found
                 note = ""
@@ -96,6 +106,9 @@ final class CloudLibrary {
 
     func disconnect() {
         signIn?.cancel()
+        identifying?.cancel()
+        identifying = nil
+        identityAnswered = false
         CloudKeychain.delete()
         account = nil
         listings = [:]
@@ -125,8 +138,47 @@ final class CloudLibrary {
         }
     }
 
-    private func fetchListing(_ path: String) async -> [CloudItem]? {
+    /// The account's id, from the server it is signed in to. Nothing else is asked or sent.
+    nonisolated private static func userID(of account: CloudAccount) async -> (id: String?, answered: Bool) {
+        var request = URLRequest(url: cloudUserURL(server: account.server), timeoutInterval: 20)
+        request.setValue(account.authorization, forHTTPHeaderField: "Authorization")
+        request.setValue("true", forHTTPHeaderField: "OCS-APIRequest")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        guard let (data, response) = try? await URLSession.shared.data(for: request) else { return (nil, false) }
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { return (nil, true) }
+        return (parseCloudUserID(data), true)
+    }
+
+    /// The account to ask with. One kept from before the id was asked for asks the server for it
+    /// once; until it is known, the name signed in with stands in.
+    private func identified() async -> CloudAccount? {
         guard let account else { return nil }
+        guard account.userID == nil, !identityAnswered else { return account }
+        let asking: Task<(id: String?, answered: Bool), Never>
+        if let identifying {
+            asking = identifying
+        } else {
+            asking = Task { await Self.userID(of: account) }
+            identifying = asking
+        }
+        let named = await asking.value
+        if identifying == asking { identifying = nil }
+        // Signed out, or in again, while the server was asked: that answer is not about this account.
+        guard let current = self.account, current.server == account.server, current.user == account.user,
+              current.appPassword == account.appPassword
+        else { return nil }
+        if named.answered { identityAnswered = true }
+        if current.userID == nil, let id = named.id {
+            var known = current
+            known.userID = id
+            CloudKeychain.save(known)
+            self.account = known
+        }
+        return self.account
+    }
+
+    private func fetchListing(_ path: String) async -> [CloudItem]? {
+        guard let account = await identified() else { return nil }
         var request = URLRequest(url: cloudFilesURL(account: account, path: path), timeoutInterval: 30)
         request.httpMethod = "PROPFIND"
         request.setValue("1", forHTTPHeaderField: "Depth")
@@ -225,7 +277,7 @@ final class CloudLibrary {
 
     /// A picture from the server. Nil for anything that is not a picture.
     private func download(_ picture: CloudItem) async -> Data? {
-        guard let account else { return nil }
+        guard let account = await identified() else { return nil }
         var request = URLRequest(url: cloudFilesURL(account: account, path: picture.path), timeoutInterval: 30)
         request.setValue(account.authorization, forHTTPHeaderField: "Authorization")
         guard let (data, response) = try? await URLSession.shared.data(for: request),
@@ -267,7 +319,10 @@ final class CloudLibrary {
         let destination = local(item)
         if FileManager.default.fileExists(atPath: destination.path) { return destination }
         if let running = fetching[item.path] { return try await running.value }
-        guard let account else { throw URLError(.userAuthenticationRequired) }
+        guard let account = await identified() else { throw URLError(.userAuthenticationRequired) }
+        // Asked for again while the account's id was being asked for.
+        if FileManager.default.fileExists(atPath: destination.path) { return destination }
+        if let running = fetching[item.path] { return try await running.value }
         let fetch = Task { () throws -> URL in
             var request = URLRequest(url: cloudFilesURL(account: account, path: item.path), timeoutInterval: 60)
             request.setValue(account.authorization, forHTTPHeaderField: "Authorization")

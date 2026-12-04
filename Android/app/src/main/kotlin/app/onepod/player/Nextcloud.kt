@@ -62,11 +62,13 @@ import app.onepod.core.cloudFilesURL
 import app.onepod.core.cloudListingBody
 import app.onepod.core.cloudLoginStartURL
 import app.onepod.core.cloudServerURL
+import app.onepod.core.cloudUserURL
 import app.onepod.core.coverFolders
 import app.onepod.core.folderCoverName
 import app.onepod.core.parseCloudFolder
 import app.onepod.core.parseCloudLoginResult
 import app.onepod.core.parseCloudLoginStart
+import app.onepod.core.parseCloudUserID
 import app.onepod.core.scanFolderNames
 import app.onepod.core.shrunkCover
 import app.onepod.core.storedJson
@@ -144,6 +146,15 @@ class CloudLibrary internal constructor(
     /** Files being fetched now, by their path on the server. */
     private val fetching = HashMap<String, Deferred<File>>()
 
+    /** The server being asked for the account's id, for an account kept before the id was asked for. */
+    private var identifying: Deferred<UserID>? = null
+
+    /** Set once the server has answered that question while the app is open, so it is asked once. */
+    private var identityAnswered = false
+
+    /** What the server said about the account's id: the id, and whether it answered at all. */
+    private class UserID(val id: String?, val answered: Boolean)
+
     init {
         cache.mkdirs()
         account = keychain.load()
@@ -183,7 +194,12 @@ class CloudLibrary internal constructor(
                     delay(2000)
                     val reply = tryOrNull { Requests.data(flow.poll, "POST", form, token, timeout = 20.0) }
                     if (reply == null || reply.status != 200) return@repeat
-                    val found = parseCloudLoginResult(reply.body, server) ?: return@repeat
+                    val signedIn = parseCloudLoginResult(reply.body, server) ?: return@repeat
+                    // The folder of files is named by the account's id, which the name signed in with
+                    // may not be. When the server does not say, it is asked again at the next listing.
+                    val named = userID(signedIn)
+                    val found = signedIn.copy(userID = named.id)
+                    identityAnswered = named.answered
                     keychain.save(found)
                     account = found
                     note = ""
@@ -206,6 +222,9 @@ class CloudLibrary internal constructor(
 
     fun disconnect() {
         signIn?.cancel()
+        identifying?.cancel()
+        identifying = null
+        identityAnswered = false
         keychain.delete()
         account = null
         listings = emptyMap()
@@ -234,8 +253,47 @@ class CloudLibrary internal constructor(
         }
     }
 
-    private suspend fun fetchListing(path: String): List<CloudItem>? {
+    /** The account's id, from the server it is signed in to. Nothing else is asked or sent. */
+    private suspend fun userID(account: CloudAccount): UserID {
+        val headers = listOf(
+            userAgent,
+            "Authorization" to account.authorization,
+            "OCS-APIRequest" to "true",
+            "Accept" to "application/json",
+        )
+        val reply = tryOrNull { Requests.data(cloudUserURL(account.server), headers = headers, timeout = 20.0) } ?: return UserID(null, answered = false)
+        if (reply.status != 200) return UserID(null, answered = true)
+        return UserID(parseCloudUserID(reply.body), answered = true)
+    }
+
+    /**
+     * The account to ask with. One kept from before the id was asked for asks the server for it
+     * once; until it is known, the name signed in with stands in.
+     */
+    private suspend fun identified(): CloudAccount? {
         val account = account ?: return null
+        if (account.userID != null || identityAnswered) return account
+        val asking = identifying ?: scope.async(start = CoroutineStart.LAZY) { userID(account) }.also { identifying = it }
+        val named = try {
+            asking.await()
+        } finally {
+            if (identifying === asking) identifying = null
+        }
+        // Signed out, or in again, while the server was asked: that answer is not about this account.
+        val current = this.account ?: return null
+        if (current.server != account.server || current.user != account.user || current.appPassword != account.appPassword) return null
+        if (named.answered) identityAnswered = true
+        val id = named.id
+        if (current.userID == null && id != null) {
+            val known = current.copy(userID = id)
+            keychain.save(known)
+            this.account = known
+        }
+        return this.account
+    }
+
+    private suspend fun fetchListing(path: String): List<CloudItem>? {
+        val account = identified() ?: return null
         val headers = listOf(
             userAgent,
             "Depth" to "1",
@@ -342,7 +400,7 @@ class CloudLibrary internal constructor(
 
     /** A picture from the server. Null for anything that is not a picture. */
     private suspend fun download(picture: CloudItem): ByteArray? {
-        val account = account ?: return null
+        val account = identified() ?: return null
         val reply = tryOrNull {
             Requests.data(
                 cloudFilesURL(account, picture.path),
@@ -385,7 +443,10 @@ class CloudLibrary internal constructor(
         val destination = local(item)
         if (destination.exists()) return destination
         fetching[item.path]?.let { return it.await() }
-        val account = account ?: throw IOException("Not signed in to Nextcloud.")
+        val account = identified() ?: throw IOException("Not signed in to Nextcloud.")
+        // Asked for again while the account's id was being asked for.
+        if (destination.exists()) return destination
+        fetching[item.path]?.let { return it.await() }
         val fetch = scope.async(start = CoroutineStart.LAZY) {
             try {
                 val status = Requests.download(
