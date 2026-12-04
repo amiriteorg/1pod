@@ -571,6 +571,7 @@ final class AppModel {
             if navigation.settings.lookup { prefetchCovers() } else { lookup.stopFetching() }
         }
         if navigation.settings.shuffle != before.settings.shuffle { reorderQueue() }
+        if navigation.settings.repeatMode != before.settings.repeatMode { systemQueueChanged() }
         haptics.strength = Float(navigation.settings.hapticStrength.scale)
         feel(step.effect.feedback, command: command, moved: step.state != before)
         switch step.effect.present {
@@ -834,6 +835,7 @@ final class AppModel {
         let order = playOrder(source, from: shown, shuffle: navigation.settings.shuffle)
         queue = order.tracks
         playback.moved(to: order.index)
+        systemQueueChanged()
         publishNowPlaying()
     }
 
@@ -1826,6 +1828,7 @@ final class AppModel {
         // What was added keeps its place if Shuffle is switched afterwards.
         queueSource = nil
         playback.moved(to: at - 1 >= 0 ? at - 1 : nil)
+        systemQueueChanged()
         notice = list.count == 1 ? "\(list[0].title) plays next" : "\(list.count) songs play next"
         publishNowPlaying()
     }
@@ -2258,6 +2261,9 @@ final class AppModel {
 
     private func cloudQueueItems(startingAt pid: UInt64) -> [MPMediaItem] {
         guard let primary = appleLibrary.mediaItem(forPersistentID: pid) else { return [] }
+        // With Repeat One the system player is given the one song, so it does not go on to the
+        // next by itself. When it ends, the song is started again as any other is.
+        if navigation.settings.repeatMode == .one { return [primary] }
         let list = queueForNextPlay ?? playingList
         guard let start = list.firstIndex(where: { mediaLibraryPersistentID(for: $0.id) == pid }) else {
             return [primary]
@@ -2273,6 +2279,12 @@ final class AppModel {
             cursor += 1
         }
         return items
+    }
+
+    /// What follows the song playing has changed. The system player, which plays Apple Music songs
+    /// and goes on to the next by itself, is handed the list again from the song it is on.
+    private func systemQueueChanged() {
+        if engine.usesSystemMusicPlayer { engine.reloadAppleQueue() }
     }
 
     private func appleMusicTrackAdvanced(to pid: UInt64) {

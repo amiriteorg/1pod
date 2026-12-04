@@ -363,6 +363,20 @@ final class AVPlayerEngine: PlaybackEngine {
         }
     }
 
+    /// The list the system player was handed has changed: a song put next, a new shuffle, Repeat
+    /// One. Its queue is made again from the item playing, which goes on from where it is. The
+    /// system player cannot be told about one change at a time, so there may be a short pause.
+    func reloadAppleQueue() {
+        guard backend == .appleMusic, applePrepared, let url = loadedURL else { return }
+        let at = position
+        let playing = isPlaying
+        loadAppleMusic(url)
+        guard !failed else { return }
+        pinnedPosition = at
+        appleWantsPlay = playing
+        if playing { startAppleTimer() }
+    }
+
     private func finishApplePrepare(error: Error?) {
         guard error == nil else {
             failed = true
