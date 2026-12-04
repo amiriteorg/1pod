@@ -2,6 +2,51 @@ package app.onepod.player
 
 import android.content.Context
 import android.graphics.ImageDecoder
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import app.onepod.core.LCDAccent
+import kotlin.math.abs
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -929,4 +974,298 @@ private fun appVersion(context: Context): String = try {
     context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0"
 } catch (_: Exception) {
     "1.0"
+}
+
+// MARK: Screens
+
+/**
+ * A query line, what it finds, and a strip of keys the wheel walks. Tapping the query line brings
+ * up the system keyboard instead. `index` 0 is the key strip; results start at 1.
+ */
+@Composable
+fun SearchScreen(
+    metrics: LCDMetrics,
+    accent: LCDAccent,
+    placeholder: String,
+    query: String,
+    keyIndex: Int,
+    index: Int,
+    results: List<LCDRow>,
+    note: String,
+    onQueryTap: () -> Unit,
+    onPick: (Int) -> Unit,
+) {
+    val m = metrics
+    val typing = index == 0
+    val visible = max(1, m.rows - 2)
+    val top = LCDMetrics.window(previous = max(0, index - visible), selection = max(0, index - 1), visible = visible, count = results.size)
+    with(m.density) {
+        Column(Modifier.size(m.body.width.toDp(), m.body.height.toDp())) {
+            LCDButton(
+                onClick = onQueryTap,
+                modifier = Modifier
+                    .height(m.row.toDp())
+                    .padding(horizontal = (4 * m.unit).toDp())
+                    .semantics {
+                        contentDescription = placeholder
+                        stateDescription = query
+                    },
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .height((m.row - m.points(4f)).toDp())
+                        .align(Alignment.Center)
+                        .background(Color.White.copy(alpha = 0.75f))
+                        .strokeBorder(if (typing) Theme.selection(accent) else Theme.lcdRule, m.points(1.5f))
+                        .padding(horizontal = (8 * m.unit).toDp()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy((6 * m.unit).toDp()),
+                ) {
+                    Canvas(Modifier.size((12 * m.unit).toDp())) { drawMagnifier(Theme.lcdSecondary, 1.8f * m.unit) }
+                    HeadTruncatedText(
+                        query.ifEmpty { placeholder },
+                        m.lcd(m.row * 0.56f).copy(color = if (query.isEmpty()) Theme.lcdSecondary else Theme.lcdInk),
+                        Modifier.weight(1f, fill = false),
+                    )
+                    if (typing) {
+                        var lit by remember { mutableStateOf(true) }
+                        LaunchedEffect(Unit) {
+                            while (true) {
+                                delay(500)
+                                lit = !lit
+                            }
+                        }
+                        Box(
+                            Modifier
+                                .size((2 * m.unit).toDp(), (m.row * 0.6f).toDp())
+                                .alpha(if (lit) 1f else 0f)
+                                .background(Theme.selection(accent)),
+                        )
+                    }
+                    Spacer(Modifier.weight(0.0001f))
+                }
+            }
+            for (slot in top until min(results.size, top + visible)) {
+                LCDButton(onClick = { onPick(slot) }, modifier = Modifier.height(m.row.toDp())) {
+                    LCDRowView(results[slot], selected = index == slot + 1, accent = accent, metrics = m)
+                }
+            }
+            if (results.isEmpty()) {
+                Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = (10 * m.unit).toDp()), contentAlignment = Alignment.Center) {
+                    BasicText(note, style = m.lcd(12.5f * m.unit, strong = false).copy(color = Theme.lcdSecondary, textAlign = TextAlign.Center))
+                }
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
+            KeyStrip(m, accent, keyIndex, typing)
+        }
+    }
+}
+
+@Composable
+private fun KeyStrip(m: LCDMetrics, accent: LCDAccent, keyIndex: Int, typing: Boolean) {
+    val keys = SearchKeys.all
+    val cursor = min(max(keyIndex, 0), keys.size - 1)
+    val shown = 13
+    val cell = m.body.width / shown
+    with(m.density) {
+        Row(
+            Modifier
+                .size(m.body.width.toDp(), m.row.toDp())
+                .alpha(if (typing) 1f else 0.55f)
+                .background(Theme.lcdTitle.copy(alpha = 0.8f))
+                .drawWithContent {
+                    drawContent()
+                    drawRect(Theme.lcdRule, size = Size(size.width, m.points(1f)))
+                }
+                .clearAndSetSemantics {},
+        ) {
+            for (offset in -(shown / 2)..(shown / 2)) {
+                val slot = ((cursor + offset) % keys.size + keys.size) % keys.size
+                val center = offset == 0
+                Box(
+                    Modifier
+                        .size(cell.toDp(), m.row.toDp())
+                        .drawBehind {
+                            if (center) {
+                                drawRect(if (typing) Theme.selection(accent) else Theme.lcdRule)
+                                drawRect(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.3f), Color.Transparent, Color.Black.copy(alpha = 0.12f))))
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val ink = if (center && typing) Color.White else Theme.lcdInk.copy(alpha = (1 - abs(offset) * 0.11f))
+                    BasicText(keys[slot], style = m.lcd(m.row * 0.56f).copy(color = ink), maxLines = 1, softWrap = false)
+                }
+            }
+        }
+    }
+}
+
+/** A line that keeps its end in sight: too long, it loses its start behind an ellipsis, as SwiftUI's `.truncationMode(.head)`. */
+@Composable
+private fun HeadTruncatedText(text: String, style: TextStyle, modifier: Modifier = Modifier) {
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(modifier) {
+        val room = constraints.maxWidth
+        val shown = remember(text, style, room) {
+            if (room == Constraints.Infinity || measurer.measure(text, style, softWrap = false, maxLines = 1).size.width <= room) {
+                text
+            } else {
+                var start = 0
+                var fitted = "…"
+                while (start < text.length) {
+                    start = text.offsetByCodePoints(start, 1)
+                    val candidate = "…" + text.substring(start)
+                    if (measurer.measure(candidate, style, softWrap = false, maxLines = 1).size.width <= room) {
+                        fitted = candidate
+                        break
+                    }
+                }
+                fitted
+            }
+        }
+        BasicText(shown, style = style, maxLines = 1, softWrap = false)
+    }
+}
+
+/** The magnifying glass before the query: SF Symbols' "magnifyingglass" on the iPhone. */
+private fun DrawScope.drawMagnifier(color: Color, line: Float) {
+    val radius = size.minDimension * 0.33f
+    val center = Offset(size.width * 0.42f, size.height * 0.42f)
+    drawCircle(color, radius, center, style = Stroke(line))
+    val reach = radius * 0.7071f
+    drawLine(color, Offset(center.x + reach, center.y + reach), Offset(size.width - line / 2, size.height - line / 2), strokeWidth = line * 1.2f, cap = StrokeCap.Round)
+}
+
+/** What is known about an artist, and how much of them is in the collection. */
+@Composable
+fun ArtistInfoScreen(model: AppModel, name: String, metrics: LCDMetrics) {
+    val m = metrics
+    val songs = model.tracks.filter { it.artist == name }
+    val albums = songs.map { it.album }.filter { it.isNotEmpty() }.toSet().size
+    with(m.density) {
+        Column(
+            Modifier
+                .size(m.body.width.toDp(), m.body.height.toDp())
+                .padding(horizontal = (12 * m.unit).toDp(), vertical = (9 * m.unit).toDp()),
+            verticalArrangement = Arrangement.spacedBy((5 * m.unit).toDp()),
+        ) {
+            BasicText(
+                shownArtist(name),
+                style = m.lcd(19 * m.unit).copy(color = Theme.lcdInk),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                autoSize = TextAutoSize.StepBased(minFontSize = pixelsToSp(19 * m.unit * 1.09f * 0.7f, m.density), maxFontSize = pixelsToSp(19 * m.unit * 1.09f, m.density)),
+            )
+            BasicText(
+                "${songs.size} ${if (songs.size == 1) "song" else "songs"} · $albums ${if (albums == 1) "album" else "albums"} here",
+                style = m.lcd(12.5f * m.unit, strong = false).copy(color = Theme.lcdSecondary),
+            )
+            Box(Modifier.fillMaxWidth().height(m.points(1f).toDp()).background(Theme.lcdRule))
+            ArtistDetails(model, name, m)
+        }
+    }
+}
+
+@Composable
+private fun ArtistDetails(model: AppModel, name: String, m: LCDMetrics) {
+    if (!model.navigation.settings.lookup) {
+        ArtistNote("Artist details come from an online music database. Turn on Online lookup in Settings to fetch them.", m)
+        return
+    }
+    when (val state = model.lookup.artists[name]) {
+        is Lookup.ArtistState.Found -> {
+            val info = state.info
+            with(m.density) {
+                Column(verticalArrangement = Arrangement.spacedBy((4 * m.unit).toDp())) {
+                    ArtistFact("Kind", listOf(info.kind, info.note).filter { it.isNotEmpty() }.joinToString(", "), m)
+                    ArtistFact("From", info.area, m)
+                    ArtistFact("Active", if (info.began.isEmpty()) "" else info.began + "–" + info.ended, m)
+                    ArtistFact("Style", info.tags.joinToString(", "), m)
+                    BasicText(
+                        "Source: MusicBrainz",
+                        style = TextStyle(
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = pixelsToSp(9.5f * m.unit, m.density),
+                            color = Theme.lcdSecondary,
+                        ),
+                        modifier = Modifier.padding(top = (2 * m.unit).toDp()),
+                    )
+                }
+            }
+        }
+        Lookup.ArtistState.Unknown -> ArtistNote("No confident match for this artist.", m)
+        Lookup.ArtistState.Unreachable -> ArtistNote("Could not reach the database. Press the center to try again.", m)
+        Lookup.ArtistState.Searching, null -> ArtistNote("Looking up…", m)
+    }
+}
+
+@Composable
+private fun ArtistFact(label: String, value: String, m: LCDMetrics) {
+    if (value.isEmpty()) return
+    with(m.density) {
+        Row(horizontalArrangement = Arrangement.spacedBy((8 * m.unit).toDp())) {
+            BasicText(label, style = m.lcd(11.5f * m.unit).copy(color = Theme.lcdSecondary), modifier = Modifier.width((44 * m.unit).toDp()).alignByBaseline())
+            BasicText(value, style = m.lcd(13.5f * m.unit, strong = false).copy(color = Theme.lcdInk), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.alignByBaseline())
+        }
+    }
+}
+
+@Composable
+private fun ArtistNote(text: String, m: LCDMetrics) {
+    BasicText(text, style = m.lcd(12.5f * m.unit, strong = false).copy(color = Theme.lcdSecondary))
+}
+
+/**
+ * What the app is, what it does with data, and whose work it shows: the metal housing is Michał
+ * Sulik's photograph under CC BY 3.0, and the type is Source Sans 3 under the SIL OFL 1.1, as
+ * CREDITS.md says. The credit has to stay here.
+ */
+@Composable
+fun AboutScreen(metrics: LCDMetrics) {
+    val m = metrics
+    val context = LocalContext.current
+    val version = remember(context) {
+        try {
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            "${info.versionName ?: ""} (${info.longVersionCode})"
+        } catch (_: Exception) {
+            ""
+        }
+    }
+    with(m.density) {
+        Column(
+            Modifier
+                .size(m.body.width.toDp(), m.body.height.toDp())
+                .padding(horizontal = (12 * m.unit).toDp(), vertical = (8 * m.unit).toDp()),
+            verticalArrangement = Arrangement.spacedBy((4 * m.unit).toDp()),
+        ) {
+            Row(Modifier.fillMaxWidth()) {
+                BasicText(
+                    "1Pod",
+                    style = TextStyle(fontFamily = Fonts.lcd, fontWeight = FontWeight.Bold, fontSize = pixelsToSp(24 * m.unit, m.density), color = Theme.lcdInk),
+                    modifier = Modifier.alignByBaseline(),
+                )
+                Spacer(Modifier.weight(1f))
+                BasicText(
+                    version,
+                    style = m.lcd(11.5f * m.unit, strong = false).monospacedDigit().copy(color = Theme.lcdSecondary),
+                    modifier = Modifier.alignByBaseline(),
+                )
+            }
+            Box(Modifier.fillMaxWidth().height(m.points(1f).toDp()).background(Theme.lcdRule))
+            AboutLine("Your music stays on this phone. No account, no ads, no analytics. Nothing about you is collected.", m, ink = true)
+            AboutLine("Podcasts, Online lookup, Nextcloud and Music server reach those services, radio stations and your own servers, and only when you turn them on.", m)
+            AboutLine("Metal housing photograph by Michał Sulik, CC BY 3.0, cropped and regraded. Type: Source Sans 3, SIL OFL 1.1.", m)
+            AboutLine("An independent project. Not made by or connected with Apple.", m)
+        }
+    }
+}
+
+@Composable
+private fun AboutLine(text: String, m: LCDMetrics, ink: Boolean = false) {
+    BasicText(text, style = m.lcd(10.5f * m.unit, strong = false).copy(color = if (ink) Theme.lcdInk else Theme.lcdSecondary))
 }
