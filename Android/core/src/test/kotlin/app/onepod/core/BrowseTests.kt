@@ -203,7 +203,7 @@ class BrowseTests {
         assertEquals(listOf("Mad World", "Shout"), listedTracks(state.page, tracks).map { it.title })
 
         // After an import, MENU goes back to Music with Songs highlighted, wherever Songs now is.
-        val imported = reduce(NavigationState(surface = Surface.player, page = Page.ImportMusic(index = 0), collection = CollectionKind.demo, selectedTrackID = null), NavCommand.ImportFinished(added = 3), tracks)
+        val imported = reduce(NavigationState(surface = Surface.player, page = Page.ImportMusic(index = 0), collection = CollectionKind.demo, selectedTrackID = null), NavCommand.ImportFinished(added = 3, loaded = null), tracks)
         assertEquals(Page.Music(index = 5), imported.state.backStack.lastOrNull())
     }
 

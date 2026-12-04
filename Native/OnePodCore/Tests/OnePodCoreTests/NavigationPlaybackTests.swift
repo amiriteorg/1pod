@@ -16,7 +16,7 @@ final class NavigationPlaybackTests: XCTestCase {
         XCTAssertEqual(present.effect.feedback.haptic, .centerPress)
 
         let owned = sampleTrack(id: "owned-1", title: "glass", album: "Rips", folder: "Rips")
-        state = reduce(present.state, .importFinished(added: 1), tracks: [owned]).state
+        state = reduce(present.state, .importFinished(added: 1, loaded: nil), tracks: [owned]).state
         XCTAssertEqual(state.collection, .owned)
         XCTAssertEqual(state.page, .songs(index: 0))
         state = reduce(state, .showLibrary, tracks: [owned]).state
@@ -30,6 +30,25 @@ final class NavigationPlaybackTests: XCTestCase {
         XCTAssertEqual(playing.state.page, .nowPlaying(seekMode: false))
         XCTAssertEqual(playing.effect.transport, .play(owned.id))
         XCTAssertEqual(playing.state.surface, .player)
+    }
+
+    func testAnImportLeavesNowPlayingOnWhatIsLoaded() {
+        let older = sampleTrack(id: "older", title: "Aardvark")
+        let playing = sampleTrack(id: "playing", title: "Shout")
+        let tracks = [older, playing]
+        let state = NavigationState(surface: .player, page: .nowPlaying(seekMode: false), collection: .owned, selectedTrackID: playing.id)
+        // A song plays while an import finishes: the display stays on it, so Play goes on with it.
+        let kept = reduce(state, .importFinished(added: 1, loaded: playing.id), tracks: tracks).state
+        XCTAssertEqual(kept.page, .songs(index: 0))
+        XCTAssertEqual(kept.selectedTrackID, playing.id)
+        // A demo song stays named too, though the collection is now the owned one.
+        let demo = NavigationState(surface: .player, page: .home(index: 0), collection: .demo, selectedTrackID: TrackID(rawValue: "orbit"))
+        let fromDemo = reduce(demo, .importFinished(added: 2, loaded: TrackID(rawValue: "orbit")), tracks: tracks).state
+        XCTAssertEqual(fromDemo.collection, .owned)
+        XCTAssertEqual(fromDemo.selectedTrackID?.rawValue, "orbit")
+        // With nothing loaded, the first song is the one Play starts.
+        let idle = NavigationState(surface: .player, page: .home(index: 0), collection: .demo, selectedTrackID: TrackID(rawValue: "orbit"))
+        XCTAssertEqual(reduce(idle, .importFinished(added: 2, loaded: nil), tracks: tracks).state.selectedTrackID, older.id)
     }
 
     func testWheelBoundaryDoesNotTickAndDisabledHapticsStayQuiet() {

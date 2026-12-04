@@ -282,7 +282,9 @@ public enum NavCommand: Equatable, Sendable {
     case openSettings
     case openAlbum(AlbumKey)
     case play(TrackID)
-    case importFinished(added: Int)
+    /// An import added `added` songs. `loaded` is the track the player has loaded, playing or
+    /// paused, if any: Now Playing stays on it.
+    case importFinished(added: Int, loaded: TrackID?)
     case toggleCollection
     /// The center held down: what can be done with the song or album under the highlight.
     case hold
@@ -519,14 +521,16 @@ public func reduce(_ state: NavigationState, _ command: NavCommand, tracks: [Tra
             state.backStack = []
         }
         return NavStep(state: state, effect: NavEffect(feedback: cue(.centerPress, state.settings), transport: nil, present: nil))
-    case .importFinished(let added):
+    case .importFinished(let added, let loaded):
         if added > 0 {
             state.collection = .owned
             let music = menuRows(page: .music(index: 0), tracks: tracks, collection: .owned, settings: state.settings)
             state.backStack = [.home(index: 1), .music(index: music.firstIndex { $0.action == .openSongs } ?? 0)]
             state.page = .songs(index: 0)
             state.surface = .player
-            state.selectedTrackID = tracks.first?.id
+            // What is loaded stays on Now Playing, so Play goes on with it. With nothing loaded,
+            // the first song is the one Play starts.
+            state.selectedTrackID = loaded ?? tracks.first?.id
         }
         return NavStep(state: state, effect: .none)
     }

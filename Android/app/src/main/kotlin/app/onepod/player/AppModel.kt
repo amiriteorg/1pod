@@ -2939,7 +2939,7 @@ class AppModel(context: Context) {
                 navigation = navigation.copy(backStack = listOf(Page.Home(index = 2)), page = Page.Audiobooks(index = 0))
             }
         } else {
-            send(NavCommand.ImportFinished(added = report.added.size))
+            send(NavCommand.ImportFinished(added = report.added.size, loaded = playback.track?.id))
         }
     }
 

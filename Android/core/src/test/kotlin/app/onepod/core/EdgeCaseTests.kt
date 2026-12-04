@@ -61,7 +61,7 @@ class EdgeCaseTests {
                     11 -> listOf(NavCommand.OpenImport, NavCommand.OpenSettings, NavCommand.ShowLibrary, NavCommand.ShowPlayer)[dice.roll(4)]
                     12 -> NavCommand.OpenAlbum(AlbumKey(artist = listOf("Relay Desk", "Nobody", "")[dice.roll(3)], title = listOf("Low Tide", "Gone", "")[dice.roll(3)]))
                     13 -> NavCommand.Play(id("t${dice.roll(size + 3)}"))
-                    14 -> NavCommand.ImportFinished(added = dice.roll(3))
+                    14 -> NavCommand.ImportFinished(added = dice.roll(3), loaded = null)
                     else -> NavCommand.ToggleCollection
                 }
                 // The collection toggles, so the tracks on screen do too. The demo collection is empty here.

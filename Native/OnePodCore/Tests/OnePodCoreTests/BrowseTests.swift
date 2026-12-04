@@ -179,7 +179,7 @@ final class BrowseTests: XCTestCase {
         XCTAssertEqual(listedTracks(on: state.page, tracks: tracks).map(\.title), ["Mad World", "Shout"])
 
         // After an import, MENU goes back to Music with Songs highlighted, wherever Songs now is.
-        let imported = reduce(NavigationState(surface: .player, page: .importMusic(index: 0), collection: .demo, selectedTrackID: nil), .importFinished(added: 3), tracks: tracks)
+        let imported = reduce(NavigationState(surface: .player, page: .importMusic(index: 0), collection: .demo, selectedTrackID: nil), .importFinished(added: 3, loaded: nil), tracks: tracks)
         XCTAssertEqual(imported.state.backStack.last, .music(index: 5))
     }
 

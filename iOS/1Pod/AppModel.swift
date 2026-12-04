@@ -2838,7 +2838,7 @@ final class AppModel {
                 navigation.page = .audiobooks(index: 0)
             }
         } else {
-            send(.importFinished(added: report.added.count))
+            send(.importFinished(added: report.added.count, loaded: playback.track?.id))
         }
     }
 
