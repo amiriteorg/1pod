@@ -702,7 +702,7 @@ class LyricsServer internal constructor(
         check = scope.launch {
             try {
                 val url = lyricaHealthURL(server)
-                val reply = url?.let { tryOrNull { Requests.data(it, headers = headers, timeout = 65.0) } }
+                val reply = url?.let { tryOrNull { Requests.data(it, headers = headers, timeout = 65.0, sameServer = true) } }
                 if (reply == null) {
                     note = "Could not reach $name."
                     return@launch
@@ -778,7 +778,7 @@ class LyricsServer internal constructor(
                     return@launch
                 }
                 val url = lyricaRequestURL(server, query.artist, query.title)
-                val reply = url?.let { tryOrNull { Requests.data(it, headers = headers, timeout = 65.0) } }
+                val reply = url?.let { tryOrNull { Requests.data(it, headers = headers, timeout = 65.0, sameServer = true) } }
                 if (reply == null) {
                     states = states + (key to Remembered(State.Failed))
                     return@launch

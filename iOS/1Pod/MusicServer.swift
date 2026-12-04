@@ -546,7 +546,8 @@ final class LyricsServer {
         // The server asks its sources one after another, and gives up on them after a minute.
         configuration.timeoutIntervalForRequest = 65
         configuration.httpAdditionalHeaders = ["User-Agent": "1Pod"]
-        session = URLSession(configuration: configuration)
+        // Lyrics go to the listener's own server and nowhere else, redirects included.
+        session = URLSession(configuration: configuration, delegate: SameServerRedirects(), delegateQueue: nil)
     }
 
     // MARK: Turning it on
