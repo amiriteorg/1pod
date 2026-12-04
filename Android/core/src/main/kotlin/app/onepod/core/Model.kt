@@ -26,7 +26,7 @@ class TrackID private constructor(val rawValue: String) {
     companion object {
         /** Null when the text is empty, longer than 200 characters, or holds a slash. */
         fun of(rawValue: String): TrackID? {
-            val trimmed = rawValue.trim()
+            val trimmed = trimmingWhitespacesAndNewlines(rawValue)
             if (trimmed.isEmpty() || trimmed.codePointCount(0, trimmed.length) > 200 || trimmed.contains('/')) return null
             return TrackID(trimmed)
         }

@@ -968,11 +968,6 @@ private fun JsonElement.integer(): Long {
 
 // MARK: Text as Swift and Foundation see it
 
-/** Swift's `min` on doubles, which keeps the first where the second is not smaller, NaN included. */
-internal fun swiftMin(x: Double, y: Double): Double = if (y < x) y else x
-
-/** Swift's `max` on doubles, which takes the second where it is not smaller, so `max(0, NaN)` is 0. */
-internal fun swiftMax(x: Double, y: Double): Double = if (y >= x) y else x
 
 /**
  * A text in NFC. Swift compares strings by canonical equivalence: "é" typed as one character and

@@ -12,11 +12,7 @@ import kotlin.math.truncate
 // helpers here (WheelGesture, WheelSession, TiltFilter) are each kept by one owner, so they are
 // classes with their own state where Swift has structs.
 
-/** Swift's `max`: the second when it is not less than the first. A NaN second loses. */
-private fun swiftMax(x: Double, y: Double): Double = if (y >= x) y else x
 
-/** Swift's `min`: the second when it is less than the first. A NaN second loses. */
-private fun swiftMin(x: Double, y: Double): Double = if (y < x) y else x
 
 /** Swift's `rounded(.toNearestOrAwayFromZero)`: halves go away from zero. */
 private fun roundedAwayFromZero(value: Double): Double {

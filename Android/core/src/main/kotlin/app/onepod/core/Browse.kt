@@ -15,7 +15,7 @@ internal fun folded(text: String): String =
  * it sort by their value, so "Track 2" comes before "Track 10".
  */
 fun sortName(name: String): String {
-    var folded = folded(name.trim())
+    var folded = folded(trimmingWhitespacesAndNewlines(name))
     for (article in listOf("the ", "a ", "an ")) {
         if (folded.startsWith(article) && folded.length > article.length) {
             folded = folded.substring(article.length)

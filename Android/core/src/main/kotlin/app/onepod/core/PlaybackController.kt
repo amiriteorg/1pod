@@ -20,11 +20,7 @@ interface PlaybackEngine {
     val loadedURL: String?
 }
 
-/** Swift's `max`: the second when it is not less than the first. A NaN second loses. */
-private fun swiftMax(x: Double, y: Double): Double = if (y >= x) y else x
 
-/** Swift's `min`: the second when it is less than the first. A NaN second loses. */
-private fun swiftMin(x: Double, y: Double): Double = if (y < x) y else x
 
 /** The scheme of an address in lower case, or null when it does not start with one. */
 private fun schemeOf(url: String): String? {

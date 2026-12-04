@@ -50,3 +50,9 @@ private fun runs(text: String): List<String> {
     }
     return out
 }
+
+/** Swift's `max`: the second when it is not less than the first. A NaN second loses. */
+internal fun swiftMax(x: Double, y: Double): Double = if (y >= x) y else x
+
+/** Swift's `min`: the second when it is less than the first. A NaN second loses. */
+internal fun swiftMin(x: Double, y: Double): Double = if (y < x) y else x
