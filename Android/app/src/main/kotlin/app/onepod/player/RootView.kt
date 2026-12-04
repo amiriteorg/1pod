@@ -52,16 +52,9 @@ import androidx.compose.ui.platform.LocalDensity
 import app.onepod.core.PlayerSettings
 import kotlin.math.max
 
-/** TEMPORARY: the debug stand-in in `app/src/debug` puts itself here until it is deleted. */
-internal var standIn: (@Composable () -> Unit)? = null
-
 /** The screen is the player. Nothing is drawn around it, and the system bars stay out of the way. */
 @Composable
 fun RootView(model: AppModel) {
-    standIn?.let {
-        it()
-        return
-    }
     val settings = model.navigation.settings
     RootView(settings = settings, wantsKeyboard = model.wantsKeyboard) { layout, place ->
         // The player is laid out in one place and at one size, and moved from there whole.
