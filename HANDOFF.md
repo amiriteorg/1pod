@@ -189,3 +189,18 @@ For a device, connect the iPhone and trust the computer. Under Signing & Capabil
 `iOS/1Pod.xcodeproj/project.pbxproj` is written by hand and lists every source file. A new file under `iOS/1Pod` has to be added there, or the project regenerated with `xcodegen generate` from `iOS/`.
 
 The first `swift test` compiles the vendored SQLite amalgamation and takes longer than later runs.
+
+## Android
+
+The Android app is on `android/core` (pull request below), in `Android/`. Everything here was run on 2026-12-04 on macOS 27.2 with JDK 17.0.20, Gradle 9.8.1, AGP 9.4.1 and Kotlin 2.4.21, on two emulators made for it: 1Pod_Pixel (Pixel 9 profile, Android 16, API 36.1, 1080×2424) and 1Pod_Audio (Pixel 8 profile, Android 16, with test music in `/sdcard/Music`). Nothing has been run on a physical Android phone.
+
+Verified:
+
+- `./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug :app:lintDebug`: core 150 tests, app 53 tests, 0 failures, lint 0 errors. The core's tests are the Swift tests, ported one for one (133 of 140; the 7 iTunes-library tests are replaced by 12 for the phone's library).
+- `python3 Scripts/check-native-design.py` still passes.
+- On the emulators: the boot screen and the home menu; the wheel through Music, Songs, Artists and Albums, pages sliding with their titles; a demo song playing with cover, progress, seek and stars; shuffle and repeat; settings and the place in a song surviving a kill; night dim; Extras, with the camera asked for only when opened; importing a file and a folder through the system picker, the folder's cover picked up; search typed on Gboard, the player lifting above it; Play Next, On-The-Go, a playlist made, renamed and deleted from; an audiobook at 1.5×; the phone's music library, with the permission asked only on Connect; Nextcloud and the music server against stand-ins over TLS (the test CA trusted only by an uncommitted debug config), Keep on this phone included; the notification's play, pause, next and seek reaching the app's own queue; playback going on with the screen off; a simulated call pausing and resuming; the launcher icon switch.
+- The release build, shrunk by R8 (18 MB), opened, played and rated a song on 1Pod_Pixel, signed for that test with the debug key.
+
+Not verified: the lock screen (the emulators have no screen lock), headphones unplugged, headset keys with the screen off, Bluetooth and cars, how the haptics feel and whether the click is heard, smoothness on a real GPU (the emulator renders in software), a phone below Android 13 (where the housing's shaders fall back to plain colour), TalkBack, podcasts and Online lookup against the real services, radio stations, QuickTime chapter tracks (only Nero chapters are read), and a linked folder losing its permission.
+
+Known risks: Nextcloud's folder listing sends PROPFIND by setting `HttpURLConnection`'s method field, and the one inside an HTTPS connection, by reflection. It works on Android 16; a later Android may stop it, and then listing fails rather than sending anything else. OkHttp would remove the trick, at the cost of a dependency.
