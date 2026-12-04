@@ -94,6 +94,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.serialization.Serializable
 
 // Ported from iOS/1Pod/Library.swift: the search keys, the cover cache, and Lookup. The screens in
@@ -297,7 +299,11 @@ class Lookup internal constructor(
 
     /** How many times in a row nothing could be reached. */
     private var closures = 0
-    private var nextSlot = 0L
+    /** One request to the database at a time until it is sent; see `turn`. */
+    private val line = Mutex()
+
+    /** When the last request to the database was sent, by `now()`. */
+    @Volatile private var lastSent = now() - 1100
 
     /** Called when a cover has arrived, for whoever shows covers outside the views. */
     var onArrival: (() -> Unit)? = null
@@ -642,9 +648,13 @@ class Lookup internal constructor(
      */
     private suspend fun ask(url: String): ByteArray? {
         for (attempt in 1..3) {
-            turn()
-            if (halted && artists.values.none { it == ArtistState.Searching }) return null
-            val reply = tryOrNull { Requests.data(url, headers = request(), timeout = 12.0) }
+            val sent = turn()
+            val reply = try {
+                if (halted && artists.values.none { it == ArtistState.Searching }) return null
+                tryOrNull { Requests.data(url, headers = request(), timeout = 12.0, onSent = sent) }
+            } finally {
+                sent()
+            }
             if (reply != null) {
                 if (reply.status == 200) return reply.body
                 // A refused question has no answer to wait for. It counts as no match.
@@ -655,14 +665,33 @@ class Lookup internal constructor(
         return null
     }
 
-    /** Waits for this request's place in line: one a second to the database, whoever is asking. */
-    private suspend fun turn() {
-        val now = System.currentTimeMillis()
-        val slot = max(now, nextSlot)
-        nextSlot = slot + 1100
-        val wait = slot - now
-        if (wait > 0) delay(wait)
+    /**
+     * Waits for this request's place in line: one a second to the database, whoever is asking.
+     * The second is counted from when the one before was actually sent, not from when it set off:
+     * a first request spends part of its turn opening the connection, and the next, which reuses
+     * it, then arrived as little as 1.01 s after it, or less on a slow network. Hands back what
+     * to call once this request is sent; calling it again does nothing.
+     */
+    private suspend fun turn(): () -> Unit {
+        line.lock()
+        try {
+            val wait = lastSent + 1100 - now()
+            if (wait > 0) delay(wait)
+        } catch (stopped: Throwable) {
+            line.unlock()
+            throw stopped
+        }
+        val released = AtomicBoolean(false)
+        return {
+            if (released.compareAndSet(false, true)) {
+                lastSent = now()
+                line.unlock()
+            }
+        }
     }
+
+    /** Milliseconds on a clock that does not jump. */
+    private fun now(): Long = System.nanoTime() / 1_000_000
 
     fun findArtist(name: String, again: Boolean = false) {
         val state = artists[name]
@@ -782,10 +811,16 @@ internal object Requests {
         timeout: Double = 60.0,
         limit: Int = Int.MAX_VALUE,
         cut: Boolean = false,
+        /** Told, on the I/O thread, once the connection is open and the request is about to go out. */
+        onSent: (() -> Unit)? = null,
     ): WebReply {
         val connection = open(address, method, headers, timeout)
         return blocking(connection) {
             try {
+                if (onSent != null) {
+                    connection.connect()
+                    onSent()
+                }
                 if (body != null) {
                     connection.doOutput = true
                     connection.setFixedLengthStreamingMode(body.size)
