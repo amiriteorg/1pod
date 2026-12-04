@@ -18,8 +18,9 @@ android {
         applicationId = "app.onepod.player"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.0.1"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     // Signed only by Scripts/release-android.sh, which reads the password from the Mac's Keychain.
     // The key is kept outside the repository; see Release/Android.md.
@@ -212,4 +213,8 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
+    // On an emulator or phone: ./gradlew :app:connectedDebugAndroidTest
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test:core:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
 }

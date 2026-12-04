@@ -22,6 +22,7 @@ Read `HANDOFF.md` before you change playback or the shell. It lists what has bee
 | `ARCHITECTURE.md` | Data shapes and why the modules are split this way. |
 | `Scripts/make-app-icon.swift` | Draws the app icons. The icons in the asset catalog are its output. |
 | `Scripts/release.sh` | Runs the checks, archives and uploads to TestFlight. The build number is the date and time. |
+| `Scripts/check-android-api-guards.py` | Reads the shrunk Android APK and fails when a call into a class newer than Android 10 is not behind a version check. The release script runs it. |
 | `Scripts/release-android.sh` | Runs the Android checks, builds and signs the APK, and puts it on the site's Android page. `Release/Android.md` has the steps and where the key is. |
 | `Release/` | App Store and TestFlight text, and the privacy policy. |
 | `Server/` | A ready Navidrome setup and a guide, for hosting a music server for the family. |

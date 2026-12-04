@@ -32,6 +32,9 @@ CERT=$("$BUILD_TOOLS/apksigner" verify --print-certs "$APK" | awk -F': ' '/certi
 "$BUILD_TOOLS/apksigner" verify --verbose "$APK" | grep -E '^Verified using v[23] scheme.*true' >/dev/null || {
   echo "The APK is not signed with the v2 or v3 scheme." >&2; exit 1; }
 
+# Nothing an Android 10 phone runs may touch a class it does not have (1.0 crashed there).
+python3 Scripts/check-android-api-guards.py "$APK" Android/app/build/outputs/mapping/release/mapping.txt
+
 VERSION=$("$BUILD_TOOLS/aapt2" dump badging "$APK" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -1)
 PACKAGE=$("$BUILD_TOOLS/aapt2" dump badging "$APK" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
 [ "$PACKAGE" = "app.onepod.player" ] || { echo "Unexpected package $PACKAGE" >&2; exit 1; }
