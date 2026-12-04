@@ -27,6 +27,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.createBitmap
+import androidx.core.net.toUri
 import app.onepod.core.AudioChapter
 import app.onepod.core.AudioTags
 import app.onepod.core.Audiobook
@@ -1972,7 +1974,7 @@ class AppModel(context: Context) {
     private fun readChapters(url: String): List<AudioChapter> {
         localFile(url)?.let { return readMP4Chapters(it) }
         return try {
-            app.contentResolver.openFileDescriptor(Uri.parse(url), "r")?.use { descriptor ->
+            app.contentResolver.openFileDescriptor(url.toUri(), "r")?.use { descriptor ->
                 readMP4Chapters(File("/proc/self/fd/${descriptor.fd}"))
             } ?: emptyList()
         } catch (_: Exception) {
@@ -2953,7 +2955,7 @@ class AppModel(context: Context) {
     private fun refreshLinks() {
         for (folder in attempt { store.linkedFolders() } ?: emptyList()) {
             val uri = try {
-                Uri.parse(String(folder.bookmark, Charsets.UTF_8)).takeIf { DocumentsContract.isTreeUri(it) }
+                String(folder.bookmark, Charsets.UTF_8).toUri().takeIf { DocumentsContract.isTreeUri(it) }
             } catch (_: Exception) {
                 null
             }
@@ -3405,7 +3407,7 @@ class AppModel(context: Context) {
          */
         private fun drawBlankSleeve(): ImageBitmap {
             val side = 600
-            val bitmap = android.graphics.Bitmap.createBitmap(side, side, android.graphics.Bitmap.Config.ARGB_8888)
+            val bitmap = createBitmap(side, side)
             val pen = android.graphics.Canvas(bitmap)
             val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
             paint.color = Theme.lcdTitle.toArgb()
@@ -3438,7 +3440,7 @@ internal fun swiftRound(value: Double): Int = (if (value >= 0) Math.floor(value 
 /** A `file://` address as the file it names. */
 internal fun localFile(url: String): File? {
     if (!url.startsWith("file:", ignoreCase = true)) return null
-    val path = Uri.parse(url).path ?: return null
+    val path = url.toUri().path ?: return null
     return File(path)
 }
 

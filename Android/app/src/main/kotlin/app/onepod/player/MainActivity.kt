@@ -1,17 +1,33 @@
 package app.onepod.player
 
+import android.app.Activity
+import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import kotlinx.coroutines.CompletableDeferred
 
-/** The screen is the player. Nothing is drawn around it, and the system bars stay out of the way. */
+/**
+ * The screen is the player. Nothing is drawn around it, and the system bars stay out of the way.
+ * It shows the process's one AppModel, and puts the system's permission questions on its behalf:
+ * the phone's music library's, asked only when the listener connects it. The camera's is asked by
+ * the camera screen itself, when Camera opens under Extras.
+ */
 class MainActivity : ComponentActivity() {
+    private val model: AppModel get() = (application as OnePodApplication).model
+    private var asked: CompletableDeferred<Boolean>? = null
+    private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        asked?.complete(granted)
+        asked = null
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
@@ -23,6 +39,35 @@ class MainActivity : ComponentActivity() {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             hide(WindowInsetsCompat.Type.systemBars())
         }
-        setContent { RootView() }
+        model.phoneLibrary.requestPermission = {
+            asked?.complete(false)
+            val answer = CompletableDeferred<Boolean>()
+            asked = answer
+            permission.launch(PhoneLibrary.permission)
+            answer.await()
+        }
+        setContent { RootView(model) }
+    }
+
+    override fun onDestroy() {
+        if (!isChangingConfigurations) {
+            model.phoneLibrary.requestPermission = null
+            asked?.complete(false)
+            asked = null
+        }
+        super.onDestroy()
+    }
+}
+
+/**
+ * What every app icon opens: the player, in its own task. The icons are activity-aliases of this,
+ * one per icon, and switching the icon disables the alias in use. A task started by that alias
+ * would close with it, so the player's task is started from here instead, and this one goes at once.
+ */
+class Launcher : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        finish()
     }
 }

@@ -1,7 +1,41 @@
 package app.onepod.player
 
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import android.content.ActivityNotFoundException
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
@@ -18,36 +52,167 @@ import androidx.compose.ui.platform.LocalDensity
 import app.onepod.core.PlayerSettings
 import kotlin.math.max
 
-/**
- * Until AppModel is ported, a debug build puts a stand-in here (`app/src/debug`), with a list on
- * the LCD the wheel can move through. A release build shows the player with an empty LCD.
- */
+/** TEMPORARY: the debug stand-in in `app/src/debug` puts itself here until it is deleted. */
 internal var standIn: (@Composable () -> Unit)? = null
 
 /** The screen is the player. Nothing is drawn around it, and the system bars stay out of the way. */
 @Composable
-fun RootView() {
+fun RootView(model: AppModel) {
     standIn?.let {
         it()
         return
     }
-    val settings = PlayerSettings()
-    RootView(settings = settings, wantsKeyboard = false) { layout, place ->
+    val settings = model.navigation.settings
+    RootView(settings = settings, wantsKeyboard = model.wantsKeyboard) { layout, place ->
+        // The player is laid out in one place and at one size, and moved from there whole.
         DeviceView(
             layout = layout,
             place = place,
             settings = settings,
-            dimmed = false,
-            wantsKeyboard = false,
-            onWantsKeyboardChange = {},
-            typedQuery = "",
-            onTypedQueryChange = {},
-            submitSearch = {},
-            wheelSteps = {},
-            send = {},
-            centerDown = {},
-            lcdContent = {},
+            dimmed = model.dimmed,
+            wantsKeyboard = model.wantsKeyboard,
+            onWantsKeyboardChange = { model.wantsKeyboard = it },
+            typedQuery = model.typedQuery,
+            onTypedQueryChange = { model.typedQuery = it },
+            submitSearch = { model.submitSearch() },
+            wheelSteps = { model.wheelSteps(it) },
+            send = { model.send(it) },
+            centerDown = { model.centerDown() },
+            lcdContent = { LCDScreens(model, layout.lcd.size) },
         )
+    }
+    if (model.showCloudSetup) {
+        val cloud = model.cloud
+        CloudSetupSheet(
+            signingIn = cloud.signingIn,
+            note = cloud.note,
+            account = cloud.account,
+            onConnect = { cloud.connect(it) },
+            onCancel = {
+                cloud.cancelSignIn()
+                model.showCloudSetup = false
+            },
+            onClose = { model.showCloudSetup = false },
+        )
+    }
+    if (model.showServerSetup) {
+        val server = model.server
+        ServerSetupSheet(
+            signingIn = server.signingIn,
+            note = server.note,
+            account = server.account,
+            onConnect = { address, user, password -> server.connect(address, user, password) },
+            onCancel = {
+                server.cancelSignIn()
+                model.showServerSetup = false
+            },
+            onClose = { model.showServerSetup = false },
+        )
+    }
+    // Naming a playlist with a click wheel would be unkind, so the keyboard does it.
+    if (model.renamingPlaylist != null) {
+        RenameDialog(
+            text = model.renameText,
+            onTextChange = { model.renameText = it },
+            onRename = { model.finishRename() },
+            onCancel = { model.renamingPlaylist = null },
+        )
+    }
+    Importers(model)
+}
+
+/**
+ * The file and folder pickers, the Storage Access Framework's: several documents, or one folder.
+ * Shown when the model asks for one; a pick goes to `importPicked`, and nothing happens when the
+ * picker is closed without one.
+ */
+@Composable
+private fun Importers(model: AppModel) {
+    val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { picked ->
+        model.showFileImporter = false
+        if (picked.isNotEmpty()) model.importPicked(Result.success(picked), asAudiobook = model.importAsAudiobook)
+    }
+    val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { picked ->
+        model.showFolderImporter = false
+        if (picked != null) model.importPicked(Result.success(listOf(picked)), asAudiobook = model.importAsAudiobook)
+    }
+    LaunchedEffect(model.showFileImporter) {
+        if (!model.showFileImporter) return@LaunchedEffect
+        try {
+            files.launch(audioTypes)
+        } catch (_: ActivityNotFoundException) {
+            model.showFileImporter = false
+            model.importPicked(Result.failure(IllegalStateException("No document picker")))
+        }
+    }
+    LaunchedEffect(model.showFolderImporter) {
+        if (!model.showFolderImporter) return@LaunchedEffect
+        try {
+            folder.launch(null)
+        } catch (_: ActivityNotFoundException) {
+            model.showFolderImporter = false
+            model.importPicked(Result.failure(IllegalStateException("No document picker")))
+        }
+    }
+}
+
+/** What the file picker offers: sound of any kind, and the files some phones do not call sound. */
+private val audioTypes = arrayOf("audio/*", "application/ogg", "application/x-flac", "video/mp4")
+
+/** The iPhone's alert for a playlist's name: a title, one field, Cancel and Rename. */
+@Composable
+private fun RenameDialog(text: String, onTextChange: (String) -> Unit, onRename: () -> Unit, onCancel: () -> Unit) {
+    val style = SheetStyle(isSystemInDarkTheme())
+    val field = remember { FocusRequester() }
+    Dialog(onDismissRequest = onCancel) {
+        Column(
+            Modifier
+                .width(270.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(style.cell),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            BasicText(
+                "Rename Playlist",
+                style = TextStyle(color = style.ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold),
+                modifier = Modifier.padding(top = 20.dp, bottom = 14.dp),
+            )
+            Box(
+                Modifier
+                    .padding(horizontal = 16.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(style.back),
+            ) {
+                SheetField(
+                    style = style,
+                    value = text,
+                    onValueChange = onTextChange,
+                    placeholder = "Name",
+                    keyboard = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Done),
+                    actions = KeyboardActions(onDone = { onRename() }),
+                    modifier = Modifier.focusRequester(field),
+                )
+            }
+            Spacer(Modifier.height(20.dp))
+            Box(Modifier.fillMaxWidth().height(0.5.dp).background(style.rule))
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                AlertButton("Cancel", style, Modifier.weight(1f), onCancel)
+                Box(Modifier.width(0.5.dp).fillMaxHeight().background(style.rule))
+                AlertButton("Rename", style, Modifier.weight(1f), onRename, strong = true)
+            }
+        }
+    }
+    LaunchedEffect(Unit) { runCatching { field.requestFocus() } }
+}
+
+@Composable
+private fun AlertButton(title: String, style: SheetStyle, modifier: Modifier, action: () -> Unit, strong: Boolean = false) {
+    Box(
+        modifier.heightIn(min = 44.dp).clickable(role = Role.Button, onClick = action),
+        contentAlignment = Alignment.Center,
+    ) {
+        BasicText(title, style = TextStyle(color = style.accent, fontSize = 17.sp, fontWeight = if (strong) FontWeight.SemiBold else FontWeight.Normal))
     }
 }
 
