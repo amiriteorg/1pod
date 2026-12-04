@@ -45,10 +45,14 @@ import androidx.compose.foundation.layout.mandatorySystemGestures
 import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
 import androidx.compose.foundation.layout.union
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.activity.compose.BackHandler
+import app.onepod.core.NavCommand
+import app.onepod.core.Page
 import app.onepod.core.PlayerSettings
 import kotlin.math.max
 
@@ -56,23 +60,32 @@ import kotlin.math.max
 @Composable
 fun RootView(model: AppModel) {
     val settings = model.navigation.settings
+    // The system's Back does what MENU does: a page back. On the home menu it is not taken, so Back
+    // leaves the app as it does anywhere, with the system's predictive animation from Android 14.
+    val navigation = model.navigation
+    BackHandler(enabled = navigation.page !is Page.Home || navigation.backStack.isNotEmpty()) {
+        model.send(NavCommand.Menu)
+    }
     RootView(settings = settings, wantsKeyboard = model.wantsKeyboard) { layout, place ->
-        // The player is laid out in one place and at one size, and moved from there whole.
-        DeviceView(
-            layout = layout,
-            place = place,
-            settings = settings,
-            dimmed = model.dimmed,
-            wantsKeyboard = model.wantsKeyboard,
-            onWantsKeyboardChange = { model.wantsKeyboard = it },
-            typedQuery = model.typedQuery,
-            onTypedQueryChange = { model.typedQuery = it },
-            submitSearch = { model.submitSearch() },
-            wheelSteps = { model.wheelSteps(it) },
-            send = { model.send(it) },
-            centerDown = { model.centerDown() },
-            lcdContent = { LCDScreens(model, layout.lcd.size) },
-        )
+        // The player is laid out in one place and at one size, and moved from there whole. Its text
+        // keeps its size whatever the system's text size is; the sheets around it follow that.
+        CompositionLocalProvider(LocalDensity provides playerDensity(LocalDensity.current)) {
+            DeviceView(
+                layout = layout,
+                place = place,
+                settings = settings,
+                dimmed = model.dimmed,
+                wantsKeyboard = model.wantsKeyboard,
+                onWantsKeyboardChange = { model.wantsKeyboard = it },
+                typedQuery = model.typedQuery,
+                onTypedQueryChange = { model.typedQuery = it },
+                submitSearch = { model.submitSearch() },
+                wheelSteps = { model.wheelSteps(it) },
+                send = { model.send(it) },
+                centerDown = { model.centerDown() },
+                lcdContent = { LCDScreens(model, layout.lcd.size) },
+            )
+        }
     }
     if (model.showCloudSetup) {
         val cloud = model.cloud

@@ -3083,7 +3083,7 @@ final class AppModel {
                 navigation.page = .audiobooks(index: 0)
             }
         } else {
-            send(.importFinished(added: report.added.count))
+            send(.importFinished(added: report.added.count, loaded: playback.track?.id))
         }
     }
 
@@ -3371,7 +3371,8 @@ final class AppModel {
             track: shown,
             position: playback.engine.position,
             duration: known > 0 ? known : expectedDuration(),
-            playing: playback.engine.isPlaying
+            playing: playback.engine.isPlaying,
+            speed: Double(engine.playbackRate)
         )
     }
 

@@ -278,8 +278,18 @@ private fun DrawScope.legends(
     drawPath(PlayPauseGlyph().path(box(glyph * 2.05f, center + Offset(0f, reach))), color)
 }
 
-/** A length in pixels as a font size, whatever the phone's text size setting: the wheel is printed, not typeset. */
+/**
+ * A length in pixels as a font size, whatever the phone's text size setting: the wheel is printed,
+ * not typeset. Exact under [playerDensity], which the whole player is drawn with.
+ */
 internal fun pixelsToSp(pixels: Float, density: Density) = (pixels / density.density / density.fontScale).sp
+
+/**
+ * The phone's density with text at one to one. The player is a rigid body: its LCD's text must not
+ * change size with the system's text size, and from Android 14 that size is not even a plain
+ * factor, so dividing by it could not undo it.
+ */
+internal fun playerDensity(phone: Density): Density = Density(phone.density, fontScale = 1f)
 
 private fun offset(location: Offset, side: Float): Size = Size(location.x - side / 2, location.y - side / 2)
 

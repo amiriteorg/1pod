@@ -104,7 +104,10 @@ public func parseCloudLoginResult(_ data: Data, server: URL) -> CloudAccount? {
     return CloudAccount(server: home, user: reply.loginName, appPassword: reply.appPassword)
 }
 
-private func sameServer(_ url: URL, _ server: URL) -> Bool {
+/// True when `url` is HTTPS on the host `server` names. A request to the listener's Nextcloud or
+/// music server follows a redirect only when this holds, so the password or token it carries
+/// goes to that server and nowhere else.
+public func sameServer(_ url: URL, _ server: URL) -> Bool {
     url.scheme?.lowercased() == "https" && url.host?.lowercased() == server.host?.lowercased()
 }
 

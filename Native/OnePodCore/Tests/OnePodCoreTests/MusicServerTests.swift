@@ -20,6 +20,19 @@ final class MusicServerTests: XCTestCase {
         XCTAssertNil(musicServerURL("https://"))
     }
 
+    func testARedirectIsFollowedOnlyToTheSameServer() throws {
+        let asked = try XCTUnwrap(URL(string: "https://music.example.org/rest/ping.view?u=me&t=token"))
+        func follows(_ text: String) -> Bool { sameServer(URL(string: text)!, asked) }
+        XCTAssertTrue(follows("https://music.example.org/rest/ping"))
+        XCTAssertTrue(follows("https://MUSIC.example.org/navidrome/rest/ping"), "the host in any case")
+        XCTAssertFalse(follows("http://music.example.org/rest/ping"), "not over plain HTTP")
+        XCTAssertFalse(follows("https://elsewhere.example.net/collect"))
+        XCTAssertFalse(follows("https://example.org/rest/ping"), "not the domain above it")
+        XCTAssertFalse(follows("https://music.example.org.elsewhere.net/rest/ping"))
+        XCTAssertFalse(follows("https://me:token@elsewhere.example.net/"))
+        XCTAssertFalse(follows("ftp://music.example.org/rest/ping"))
+    }
+
     func testThePasswordIsTurnedIntoATokenAndNotKept() throws {
         // The example from the API's own documentation: password "sesame", salt "c19b2d".
         let made = try XCTUnwrap(ServerAccount(server: account.server, user: " ana ", password: "sesame", salt: "c19b2d"))

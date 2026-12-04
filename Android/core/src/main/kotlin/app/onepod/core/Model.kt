@@ -227,7 +227,15 @@ data class Track(
 }
 
 @Serializable
-data class AlbumKey(val artist: String, val title: String)
+data class AlbumKey(val artist: String, val title: String) {
+    // Equal and hashed as Swift's struct of two Strings is: by canonical equivalence, so an album
+    // whose names are written in another Unicode form is the same album. The first spelling met is
+    // the one a map keeps, as a Swift dictionary does.
+    override fun equals(other: Any?): Boolean =
+        other is AlbumKey && sameText(artist, other.artist) && sameText(title, other.title)
+
+    override fun hashCode(): Int = 31 * canonicalForm(artist).hashCode() + canonicalForm(title).hashCode()
+}
 
 data class Album(val key: AlbumKey, val title: String, val artist: String, val tracks: List<Track>)
 
@@ -245,7 +253,10 @@ data class NowPlayingInfo(
     val album: String,
     val duration: Double,
     val elapsed: Double,
+    /** How fast the playhead moves now: 0 while paused. */
     val rate: Double,
+    /** How fast it moves while the track plays: an audiobook's chosen speed, 1 otherwise. */
+    val defaultRate: Double = 1.0,
 )
 
 /**
@@ -266,7 +277,8 @@ class NowPlayingGate {
         val last = last ?: return true
         val shown = shown(now) ?: return true
         return info.title != last.title || info.artist != last.artist || info.album != last.album ||
-            info.rate != last.rate || kotlin.math.abs(info.duration - last.duration) > 0.5 ||
+            info.rate != last.rate || info.defaultRate != last.defaultRate ||
+            kotlin.math.abs(info.duration - last.duration) > 0.5 ||
             kotlin.math.abs(info.elapsed - shown) > 1
     }
 
@@ -286,14 +298,16 @@ class NowPlayingGate {
     fun reset() { last = null }
 }
 
-fun nowPlayingInfo(track: Track, position: Double, duration: Double, playing: Boolean): NowPlayingInfo =
+/** `speed` is the rate the track plays at: an audiobook's chosen speed, 1 otherwise. */
+fun nowPlayingInfo(track: Track, position: Double, duration: Double, playing: Boolean, speed: Double = 1.0): NowPlayingInfo =
     NowPlayingInfo(
         title = track.title,
         artist = track.artist,
         album = track.album,
         duration = duration,
         elapsed = position,
-        rate = if (playing) 1.0 else 0.0,
+        rate = if (playing) speed else 0.0,
+        defaultRate = speed,
     )
 
 sealed class LibraryError(message: String) : Exception(message) {

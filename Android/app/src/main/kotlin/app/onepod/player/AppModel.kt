@@ -598,6 +598,7 @@ class AppModel(context: Context) {
         phoneLibrary.onArrival = { publishNowPlaying() }
         podcasts.onCover = { publishNowPlaying() }
         phoneLibrary.onChange = { scan, userRequested -> mediaLibraryUpdated(scan, userRequested) }
+        phoneLibrary.onFailure = { text -> notice = text }
         // The home menu has a Music server row while the listener is signed in to one.
         updateSettings { it.copy(server = server.account != null) }
         server.onAccountChange = {
@@ -634,7 +635,9 @@ class AppModel(context: Context) {
         readBattery(ContextCompat.registerReceiver(app, object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) = readBattery(intent)
         }, IntentFilter(Intent.ACTION_BATTERY_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED))
-        system.install { command -> task { handleSession(command) } }
+        // Already on a main-thread turn of its own. Acting here, not a turn later, means the
+        // session's request is complete only once the app has acted on it.
+        system.install { command -> handleSession(command) }
         publishNowPlaying()
         refreshLinks()
         refreshPlayback()
@@ -3231,7 +3234,7 @@ class AppModel(context: Context) {
                 navigation = navigation.copy(backStack = listOf(Page.Home(index = 2)), page = Page.Audiobooks(index = 0))
             }
         } else {
-            send(NavCommand.ImportFinished(added = report.added.size))
+            send(NavCommand.ImportFinished(added = report.added.size, loaded = playback.track?.id))
         }
     }
 
@@ -3525,7 +3528,7 @@ class AppModel(context: Context) {
         // They lead with the song a station says it is playing.
         val shown = if (track.id.isRadio && radioTitle.isNotEmpty()) track.copy(title = radioTitle, artist = track.title) else track
         val known = playback.engine.duration
-        return nowPlayingInfo(shown, playback.engine.position, if (known > 0) known else expectedDuration(), playback.engine.isPlaying)
+        return nowPlayingInfo(shown, playback.engine.position, if (known > 0) known else expectedDuration(), playback.engine.isPlaying, engine.playbackRate.toDouble())
     }
 
     private fun publishNowPlaying() {

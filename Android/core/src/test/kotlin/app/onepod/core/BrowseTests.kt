@@ -203,8 +203,64 @@ class BrowseTests {
         assertEquals(listOf("Mad World", "Shout"), listedTracks(state.page, tracks).map { it.title })
 
         // After an import, MENU goes back to Music with Songs highlighted, wherever Songs now is.
-        val imported = reduce(NavigationState(surface = Surface.player, page = Page.ImportMusic(index = 0), collection = CollectionKind.demo, selectedTrackID = null), NavCommand.ImportFinished(added = 3), tracks)
+        val imported = reduce(NavigationState(surface = Surface.player, page = Page.ImportMusic(index = 0), collection = CollectionKind.demo, selectedTrackID = null), NavCommand.ImportFinished(added = 3, loaded = null), tracks)
         assertEquals(Page.Music(index = 5), imported.state.backStack.lastOrNull())
+    }
+
+    @Test fun testANameInAnotherUnicodeFormIsTheSameName() {
+        // "é" as one scalar, and as "e" followed by a combining accent: the same text to Swift.
+        val artist = "Beyonc\u00E9"
+        val decomposed = "Beyonce\u0301"
+        val album = "D\u00E9j\u00E0 Vu"
+        val albumDecomposed = "De\u0301ja\u0300 Vu"
+        val genre = "\u00C9lectro"
+        val genreDecomposed = "E\u0301lectro"
+        val folder = "\u00C9t\u00E9"
+        val folderDecomposed = "E\u0301te\u0301"
+        val tracks = listOf(
+            song("1", "Halo", album = album, artist = artist, genre = genre, folder = folder),
+            song("2", "Irreplaceable", album = albumDecomposed, artist = decomposed, genre = genreDecomposed, folder = folderDecomposed),
+            song("3", "Single Ladies", album = "Other", artist = decomposed, genre = genre, folder = folder),
+        )
+        val albums = groupAlbums(tracks)
+        assertEquals(listOf(album, "Other"), albums.map { it.title }, "one album, under the first spelling")
+        assertEquals(listOf("Halo", "Irreplaceable"), albums.first().tracks.map { it.title })
+        val index = LibraryIndex(tracks)
+        assertEquals(listOf(artist), index.artists)
+        assertEquals(listOf(genre), index.genres)
+        assertEquals(3, index.songsInGenre(genreDecomposed).size)
+        assertEquals(2, index.albumsInGenre(genreDecomposed).size)
+        assertEquals(listOf(folder), index.folders)
+        assertEquals(3, index.songsInFolder(folderDecomposed).size)
+        for (name in listOf(artist, decomposed)) {
+            val rows = menuRows(page = Page.Artist(name, index = 0), tracks = tracks, collection = CollectionKind.owned, settings = PlayerSettings())
+            assertEquals(listOf(album, "Other", "All songs", "About this artist"), rows.map { it.title })
+            assertEquals(3, listedTracks(Page.ArtistSongs(name, index = 0), tracks).size)
+        }
+        assertEquals(2, listedTracks(Page.Album(AlbumKey(artist = decomposed, title = albumDecomposed), index = 0), tracks).size)
+        // Shuffled by album, the album's songs stay together.
+        val order = playOrder(tracks, from = 0, shuffle = ShuffleMode.albums).tracks.map { it.title }
+        assertEquals(1, kotlin.math.abs(order.indexOf("Halo") - order.indexOf("Irreplaceable")))
+    }
+
+    @Test fun testNamesInOtherScriptsSortAsFoundationFoldsThem() {
+        // Accents come off Latin letters, but a voiced kana keeps its mark and a Hangul syllable
+        // stays whole. Case folds fully.
+        assertEquals("olfarben", sortName("The \u00D6lfarben"))
+        assertEquals("o", sortName("\u00D6"))
+        assertEquals("strasse", sortName("Stra\u00DFe"))
+        assertEquals("\u304C\u3063\u3053\u3046", sortName("\u304C\u3063\u3053\u3046"), "がっこう")
+        assertEquals("\u30D1\u30F3", sortName("\u30D1\u30F3"), "パン")
+        assertEquals("\uD55C\uAD6D", sortName("\uD55C\uAD6D"), "한국")
+        assertEquals("\uD83D\uDE00 smile", sortName("\uD83D\uDE00 Smile"))
+        // Keys compare by Unicode scalar: past U+FFFF, an emoji comes after a fullwidth letter.
+        val names = listOf("\uD83D\uDE00 Smile", "\uFF3A", "\u304C\u3063\u3053\u3046", "\u304B\u3063\u3053\u3046", "\u3071\u3093",
+            "\u306F\u306A", "\u3070\u3089", "\uD55C\uAE00", "\uAC00\uBC29", "\uD55C\uAD6D", "Oslo", "\u00D6lfarben", "Zebra", "\u00D6")
+        assertEquals(
+            listOf("\u00D6", "\u00D6lfarben", "Oslo", "Zebra", "\u304B\u3063\u3053\u3046", "\u304C\u3063\u3053\u3046",
+                "\u306F\u306A", "\u3070\u3089", "\u3071\u3093", "\uAC00\uBC29", "\uD55C\uAD6D", "\uD55C\uAE00", "\uFF3A", "\uD83D\uDE00 Smile"),
+            sortedByName(names) { it },
+        )
     }
 
     @Test fun testTheIndexIsKeptWhileTheSameListIsAskedAbout() {

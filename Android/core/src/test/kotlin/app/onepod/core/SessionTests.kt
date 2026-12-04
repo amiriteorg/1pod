@@ -162,6 +162,28 @@ class SessionTests {
         gate.reset()
         assertTrue(gate.pass(info("The Working Hour", duration = 390.0, elapsed = 201.0, rate = 0.0), extra = "c", now = 902.0))
     }
+
+    @Test fun testTheLockScreenIsToldTheSpeedABookPlaysAt() {
+        val book = sampleTrack(id = "book", title = "Chapter One")
+        val gate = NowPlayingGate()
+        val start = nowPlayingInfo(book, position = 0.0, duration = 3600.0, playing = true, speed = 1.5)
+        assertEquals(1.5, start.rate)
+        assertEquals(1.5, start.defaultRate)
+        assertTrue(gate.pass(start, extra = "a", now = 100.0))
+        // At 1.5×, the playhead the system moves by itself keeps up with the sound: nothing to tell.
+        for (second in 1..60) {
+            val now = 100.0 + second
+            val info = nowPlayingInfo(book, position = second * 1.5, duration = 3600.0, playing = true, speed = 1.5)
+            assertFalse(gate.pass(info, extra = "a", now = now), "told again at $second s")
+        }
+        // Paused, it stands still, and still says the speed it plays at.
+        val paused = nowPlayingInfo(book, position = 90.0, duration = 3600.0, playing = false, speed = 1.5)
+        assertEquals(0.0, paused.rate)
+        assertEquals(1.5, paused.defaultRate)
+        assertTrue(gate.pass(paused, extra = "a", now = 161.0))
+        // Another speed while paused is told too.
+        assertTrue(gate.pass(nowPlayingInfo(book, position = 90.0, duration = 3600.0, playing = false, speed = 2.0), extra = "a", now = 162.0))
+    }
 }
 
 private class LoadLog : PlaybackEngine {

@@ -379,7 +379,11 @@ sealed interface NavCommand {
     data object OpenSettings : NavCommand
     data class OpenAlbum(val key: AlbumKey) : NavCommand
     data class Play(val id: TrackID) : NavCommand
-    data class ImportFinished(val added: Int) : NavCommand
+    /**
+     * An import added `added` songs. `loaded` is the track the player has loaded, playing or
+     * paused, if any: Now Playing stays on it.
+     */
+    data class ImportFinished(val added: Int, val loaded: TrackID?) : NavCommand
     data object ToggleCollection : NavCommand
     /** The center held down: what can be done with the song or album under the highlight. */
     data object Hold : NavCommand
@@ -492,7 +496,7 @@ fun menuRows(page: Page, tracks: List<Track>, collection: CollectionKind, settin
             LibraryIndex.of(tracks).artists.map { MenuRow(it, "›", MenuAction.OpenArtist(it)) }
         is Page.Artist -> {
             val name = page.name
-            val songs = tracks.filter { it.artist == name }
+            val songs = tracks.filter { sameText(it.artist, name) }
             val albums = groupAlbums(songs)
             if (albums.size > 1) {
                 albums.map { MenuRow(it.title, "›", MenuAction.OpenAlbum(it.key)) } + listOf(
@@ -505,7 +509,7 @@ fun menuRows(page: Page, tracks: List<Track>, collection: CollectionKind, settin
             }
         }
         is Page.ArtistSongs ->
-            tracks.filter { it.artist == page.name }.map { MenuRow(it.title, it.format.label, MenuAction.Play(it.id)) }
+            tracks.filter { sameText(it.artist, page.name) }.map { MenuRow(it.title, it.format.label, MenuAction.Play(it.id)) }
         is Page.Folders ->
             LibraryIndex.of(tracks).folders.map { MenuRow(it, "›", MenuAction.OpenFolder(it)) }
         is Page.Folder ->
@@ -631,7 +635,9 @@ fun reduce(state: NavigationState, command: NavCommand, tracks: List<Track>): Na
                     backStack = listOf(Page.Home(index = 1), Page.Music(index = songsRow)),
                     page = Page.Songs(index = 0),
                     surface = Surface.player,
-                    selectedTrackID = tracks.firstOrNull()?.id,
+                    // What is loaded stays on Now Playing, so Play goes on with it. With nothing
+                    // loaded, the first song is the one Play starts.
+                    selectedTrackID = command.loaded ?: tracks.firstOrNull()?.id,
                 )
             }
             NavStep(state, NavEffect.none)
@@ -869,10 +875,10 @@ fun listedTracks(page: Page, tracks: List<Track>): List<Track> = when (page) {
     is Page.GenreSongs -> LibraryIndex.of(tracks).songsInGenre(page.name)
     is Page.Album -> groupAlbums(tracks).firstOrNull { it.key == page.key }?.tracks ?: emptyList()
     is Page.Artist -> {
-        val songs = tracks.filter { it.artist == page.name }
+        val songs = tracks.filter { sameText(it.artist, page.name) }
         if (groupAlbums(songs).size > 1) emptyList() else songs
     }
-    is Page.ArtistSongs -> tracks.filter { it.artist == page.name }
+    is Page.ArtistSongs -> tracks.filter { sameText(it.artist, page.name) }
     is Page.Folder -> LibraryIndex.of(tracks).songsInFolder(page.name)
     else -> emptyList()
 }

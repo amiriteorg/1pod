@@ -179,8 +179,57 @@ final class BrowseTests: XCTestCase {
         XCTAssertEqual(listedTracks(on: state.page, tracks: tracks).map(\.title), ["Mad World", "Shout"])
 
         // After an import, MENU goes back to Music with Songs highlighted, wherever Songs now is.
-        let imported = reduce(NavigationState(surface: .player, page: .importMusic(index: 0), collection: .demo, selectedTrackID: nil), .importFinished(added: 3), tracks: tracks)
+        let imported = reduce(NavigationState(surface: .player, page: .importMusic(index: 0), collection: .demo, selectedTrackID: nil), .importFinished(added: 3, loaded: nil), tracks: tracks)
         XCTAssertEqual(imported.state.backStack.last, .music(index: 5))
+    }
+
+    func testANameInAnotherUnicodeFormIsTheSameName() {
+        // "é" as one scalar, and as "e" followed by a combining accent: the same text to Swift.
+        let artist = "Beyonc\u{E9}", decomposed = "Beyonce\u{301}"
+        let album = "D\u{E9}j\u{E0} Vu", albumDecomposed = "De\u{301}ja\u{300} Vu"
+        let genre = "\u{C9}lectro", genreDecomposed = "E\u{301}lectro"
+        let folder = "\u{C9}t\u{E9}", folderDecomposed = "E\u{301}te\u{301}"
+        let tracks = [
+            song("1", "Halo", album: album, artist: artist, genre: genre, folder: folder),
+            song("2", "Irreplaceable", album: albumDecomposed, artist: decomposed, genre: genreDecomposed, folder: folderDecomposed),
+            song("3", "Single Ladies", album: "Other", artist: decomposed, genre: genre, folder: folder),
+        ]
+        let albums = groupAlbums(tracks)
+        XCTAssertEqual(albums.map(\.title), [album, "Other"], "one album, under the first spelling")
+        XCTAssertEqual(albums.first?.tracks.map(\.title), ["Halo", "Irreplaceable"])
+        let index = LibraryIndex(tracks)
+        XCTAssertEqual(index.artists, [artist])
+        XCTAssertEqual(index.genres, [genre])
+        XCTAssertEqual(index.songs(inGenre: genreDecomposed).count, 3)
+        XCTAssertEqual(index.albums(inGenre: genreDecomposed).count, 2)
+        XCTAssertEqual(index.folders, [folder])
+        XCTAssertEqual(index.songs(inFolder: folderDecomposed).count, 3)
+        for name in [artist, decomposed] {
+            let rows = menuRows(page: .artist(name, index: 0), tracks: tracks, collection: .owned, settings: PlayerSettings())
+            XCTAssertEqual(rows.map(\.title), [album, "Other", "All songs", "About this artist"])
+            XCTAssertEqual(listedTracks(on: .artistSongs(name, index: 0), tracks: tracks).count, 3)
+        }
+        XCTAssertEqual(listedTracks(on: .album(AlbumKey(artist: decomposed, title: albumDecomposed), index: 0), tracks: tracks).count, 2)
+        // Shuffled by album, the album's songs stay together.
+        let order = playOrder(tracks, from: 0, shuffle: .albums).tracks.map(\.title)
+        XCTAssertEqual(abs((order.firstIndex(of: "Halo") ?? 0) - (order.firstIndex(of: "Irreplaceable") ?? 9)), 1)
+    }
+
+    func testNamesInOtherScriptsSortAsFoundationFoldsThem() {
+        // Accents come off Latin letters, but a voiced kana keeps its mark and a Hangul syllable
+        // stays whole. Case folds fully.
+        XCTAssertEqual(sortName("The \u{D6}lfarben"), "olfarben")
+        XCTAssertEqual(sortName("\u{D6}"), "o")
+        XCTAssertEqual(sortName("Stra\u{DF}e"), "strasse")
+        XCTAssertEqual(sortName("\u{304C}\u{3063}\u{3053}\u{3046}"), "\u{304C}\u{3063}\u{3053}\u{3046}", "がっこう")
+        XCTAssertEqual(sortName("\u{30D1}\u{30F3}"), "\u{30D1}\u{30F3}", "パン")
+        XCTAssertEqual(sortName("\u{D55C}\u{AD6D}"), "\u{D55C}\u{AD6D}", "한국")
+        XCTAssertEqual(sortName("\u{1F600} Smile"), "\u{1F600} smile")
+        // Keys compare by Unicode scalar: past U+FFFF, an emoji comes after a fullwidth letter.
+        let names = ["\u{1F600} Smile", "\u{FF3A}", "\u{304C}\u{3063}\u{3053}\u{3046}", "\u{304B}\u{3063}\u{3053}\u{3046}", "\u{3071}\u{3093}",
+                     "\u{306F}\u{306A}", "\u{3070}\u{3089}", "\u{D55C}\u{AE00}", "\u{AC00}\u{BC29}", "\u{D55C}\u{AD6D}", "Oslo", "\u{D6}lfarben", "Zebra", "\u{D6}"]
+        XCTAssertEqual(sortedByName(names) { $0 }, ["\u{D6}", "\u{D6}lfarben", "Oslo", "Zebra", "\u{304B}\u{3063}\u{3053}\u{3046}", "\u{304C}\u{3063}\u{3053}\u{3046}",
+                                                     "\u{306F}\u{306A}", "\u{3070}\u{3089}", "\u{3071}\u{3093}", "\u{AC00}\u{BC29}", "\u{D55C}\u{AD6D}", "\u{D55C}\u{AE00}", "\u{FF3A}", "\u{1F600} Smile"])
     }
 
     func testTheIndexIsKeptWhileTheSameListIsAskedAbout() {

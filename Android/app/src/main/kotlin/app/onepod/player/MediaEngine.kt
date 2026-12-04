@@ -23,7 +23,7 @@ import java.io.File
 // which PlaybackService owns so that sound goes on with the screen off; this engine drives it
 // in-process. It plays `file://` addresses (owned and demo files), `content://media/` addresses
 // (the phone's own music library), and `https://` addresses (songs and stations from the
-// listener's music server, streamed with range requests and never cached).
+// listener's music server, streamed with range requests and never cached; a station may be HLS).
 //
 // Left out: the hand-off of `apple-music://` addresses to MPMusicPlayerController, with
 // `resolveMediaItems`, `onExternalItemChange` and `usesSystemMusicPlayer`. Android has no system
@@ -83,7 +83,10 @@ class MediaEngine(context: Context) : PlaybackEngine {
 
     private val listener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
-            if (playbackState == Player.STATE_ENDED) {
+            // Only an item that played to its end has ended, as AVPlayer says. ExoPlayer is ENDED too
+            // when the playhead is put at the end while paused: scrubbed there, or opened again where
+            // the last song stopped. Play there starts the song again from 0:00 (AppModel.remotePlay).
+            if (playbackState == Player.STATE_ENDED && player?.playWhenReady == true) {
                 val ended = generation
                 main.post { if (ended == generation) onEnded?.invoke() }
             }
@@ -156,8 +159,23 @@ class MediaEngine(context: Context) : PlaybackEngine {
             return
         }
         pinnedPosition = null
-        exo.setMediaItem(MediaItem.fromUri(url))
-        exo.prepare()
+        open(exo, url, at = null)
+    }
+
+    /**
+     * Hands the address to the player, at `at` milliseconds or, for null, where the item starts
+     * (a live stream's edge). An address the player has no way to play fails as a stream that cannot
+     * be reached does, so a station's next address is tried and the listener is told, as AVPlayer's
+     * failed item is on the iPhone.
+     */
+    private fun open(exo: ExoPlayer, url: String, at: Long?) {
+        try {
+            if (at == null) exo.setMediaItem(MediaItem.fromUri(url)) else exo.setMediaItem(MediaItem.fromUri(url), at)
+            exo.prepare()
+        } catch (refused: RuntimeException) {
+            failed = true
+            changed()
+        }
     }
 
     override fun play() {
@@ -248,8 +266,7 @@ class MediaEngine(context: Context) : PlaybackEngine {
         exo.setPlaybackSpeed(playbackRate)
         val url = loadedURL
         if (url != null) {
-            exo.setMediaItem(MediaItem.fromUri(url), ((pinnedPosition ?: 0.0) * 1000).toLong())
-            exo.prepare()
+            open(exo, url, at = ((pinnedPosition ?: 0.0) * 1000).toLong())
             if (wantsPlay && !heldForFocus) start(exo)
         }
         pinnedPosition = null

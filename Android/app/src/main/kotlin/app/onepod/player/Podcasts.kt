@@ -104,6 +104,13 @@ class PodcastLibrary internal constructor(
     private val coverFolder = File(root, "PodcastCovers")
     private val coverAsked = HashSet<String>()
 
+    /** Show covers that could not be fetched: how many times, and when last. Asked again later, each time later. */
+    private val coverFailures = HashMap<String, CoverFailure>()
+    private class CoverFailure(val count: Int, val at: Long)
+
+    /** Goes up when a cover that failed may be asked for again, so whatever shows it draws again and asks. */
+    private var coverRetries by mutableIntStateOf(0)
+
     /** Covers read back from the phone. Not observed: they are found while a view is being drawn. */
     private val kept = HashMap<String, ImageBitmap>()
     private var searchTask: Job? = null
@@ -167,23 +174,28 @@ class PodcastLibrary internal constructor(
      * fetch, and one kept is read and decoded here and now, so it is in place when the page slides in.
      */
     fun cover(feed: String): ImageBitmap? {
+        observe(coverRetries)
         (covers[feed] ?: kept[feed])?.let { return it }
+        coverFailures[feed]?.let { failed ->
+            if (failed.count >= 4 || System.currentTimeMillis() < failed.at + seconds(retryDelay(failed.count))) return null
+        }
         if (!coverAsked.add(feed)) return null
         val local = File(coverFolder, coverCacheKey("podcast", feed) + ".jpg")
         readOrNull(local)?.let { Lookup.picture(it) }?.let { image ->
             kept[feed] = image
             return image
         }
-        val address = coverAddress[feed]
+        // No address yet, so nothing to ask. Learning one asks again.
+        val address = coverAddress[feed] ?: return null
         scope.launch {
-            val reply = address?.let { tryOrNull { Requests.data(secureURL(it), headers = headers, timeout = timeout) } }
+            val reply = tryOrNull { Requests.data(secureURL(address), headers = headers, timeout = timeout) }
             val bytes = reply?.takeIf { it.status == 200 }?.body
             val image = bytes?.let { withContext(Dispatchers.Default) { Lookup.picture(it) } }
             if (bytes == null || image == null) {
-                // No address yet, or the fetch failed. Let a later request try again.
-                coverAsked.remove(feed)
+                coverFailed(feed)
                 return@launch
             }
+            coverFailures.remove(feed)
             withContext(Dispatchers.IO) { writeAtomically(local, bytes) }
             PageClock.settled()
             covers = covers + (feed to image)
@@ -221,10 +233,27 @@ class PodcastLibrary internal constructor(
     /** The cover for a downloaded episode, found through the show it came from. */
     fun cover(forTrack: TrackID): ImageBitmap? = showOfTrack[forTrack.rawValue]?.let { cover(it) }
 
+    /**
+     * A cover that did not come is asked for again by itself after a while, each time later, as
+     * the music server's are: after 15 seconds, a minute and four minutes, then not while the app is open.
+     */
+    private fun coverFailed(feed: String) {
+        coverAsked.remove(feed)
+        val failures = (coverFailures[feed]?.count ?: 0) + 1
+        coverFailures[feed] = CoverFailure(failures, System.currentTimeMillis())
+        if (failures >= 4) return
+        scope.launch {
+            delay(seconds(retryDelay(failures) + 0.5))
+            coverRetries += 1
+        }
+    }
+
     private fun learnCover(address: String?, feed: String) {
         if (address == null || coverAddress[feed] == address) return
         coverAddress = coverAddress + (feed to address)
         coverAsked.remove(feed)
+        // Another address is asked at once.
+        coverFailures.remove(feed)
     }
 
     // MARK: Shows
@@ -409,6 +438,8 @@ class PodcastLibrary internal constructor(
         const val timeout = 30.0
 
         val headers = listOf("User-Agent" to "1Pod/0.1")
+
+        fun retryDelay(failures: Int): Double = listOf(0.0, 15.0, 60.0, 240.0)[failures.coerceIn(0, 3)]
     }
 }
 

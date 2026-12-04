@@ -129,6 +129,13 @@ fun parseCloudLoginResult(data: ByteArray, server: String): CloudAccount? {
 private fun sameServer(url: WebAddress, server: String): Boolean =
     url.scheme?.lowercase() == "https" && url.urlHost?.lowercase() == WebAddress.url(server)?.urlHost?.lowercase()
 
+/**
+ * True when `url` is HTTPS on the host `server` names. A request to the listener's Nextcloud or
+ * music server follows a redirect only when this holds, so the password or token it carries
+ * goes to that server and nowhere else.
+ */
+fun sameServer(url: String, server: String): Boolean = WebAddress.url(url)?.let { sameServer(it, server) } == true
+
 /** The WebDAV address of a folder or file in the account. */
 fun cloudFilesURL(account: CloudAccount, path: String): String {
     var url = appendingPathComponent(appendingPathComponent(account.server, "remote.php/dav/files"), account.user)

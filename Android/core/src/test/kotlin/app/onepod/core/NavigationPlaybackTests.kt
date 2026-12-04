@@ -31,7 +31,7 @@ class NavigationPlaybackTests {
         assertEquals(HapticCue.centerPress, present.effect.feedback.haptic)
 
         val owned = sampleTrack(id = "owned-1", title = "glass", album = "Rips", folder = "Rips")
-        state = reduce(present.state, NavCommand.ImportFinished(added = 1), listOf(owned)).state
+        state = reduce(present.state, NavCommand.ImportFinished(added = 1, loaded = null), listOf(owned)).state
         assertEquals(CollectionKind.owned, state.collection)
         assertEquals(Page.Songs(index = 0), state.page)
         state = reduce(state, NavCommand.ShowLibrary, listOf(owned)).state
@@ -43,6 +43,25 @@ class NavigationPlaybackTests {
         assertEquals(Page.NowPlaying(seekMode = false), playing.state.page)
         assertEquals(TransportRequest.Play(owned.id), playing.effect.transport)
         assertEquals(Surface.player, playing.state.surface)
+    }
+
+    @Test fun testAnImportLeavesNowPlayingOnWhatIsLoaded() {
+        val older = sampleTrack(id = "older", title = "Aardvark")
+        val playing = sampleTrack(id = "playing", title = "Shout")
+        val tracks = listOf(older, playing)
+        val state = NavigationState(surface = Surface.player, page = Page.NowPlaying(seekMode = false), collection = CollectionKind.owned, selectedTrackID = playing.id)
+        // A song plays while an import finishes: the display stays on it, so Play goes on with it.
+        val kept = reduce(state, NavCommand.ImportFinished(added = 1, loaded = playing.id), tracks).state
+        assertEquals(Page.Songs(index = 0), kept.page)
+        assertEquals(playing.id, kept.selectedTrackID)
+        // A demo song stays named too, though the collection is now the owned one.
+        val demo = NavigationState(surface = Surface.player, page = Page.Home(index = 0), collection = CollectionKind.demo, selectedTrackID = id("orbit"))
+        val fromDemo = reduce(demo, NavCommand.ImportFinished(added = 2, loaded = id("orbit")), tracks).state
+        assertEquals(CollectionKind.owned, fromDemo.collection)
+        assertEquals("orbit", fromDemo.selectedTrackID?.rawValue)
+        // With nothing loaded, the first song is the one Play starts.
+        val idle = NavigationState(surface = Surface.player, page = Page.Home(index = 0), collection = CollectionKind.demo, selectedTrackID = id("orbit"))
+        assertEquals(older.id, reduce(idle, NavCommand.ImportFinished(added = 2, loaded = null), tracks).state.selectedTrackID)
     }
 
     @Test fun testWheelBoundaryDoesNotTickAndDisabledHapticsStayQuiet() {

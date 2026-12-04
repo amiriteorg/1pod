@@ -134,7 +134,8 @@ object TestWeb {
     private val client: HttpClient by lazy {
         HttpClient.newBuilder()
             .sslContext(TestTLS.trust)
-            .followRedirects(HttpClient.Redirect.NORMAL)
+            // Connection follows redirects itself, as HttpURLConnection does, so each one is noted.
+            .followRedirects(HttpClient.Redirect.NEVER)
             .version(HttpClient.Version.HTTP_1_1)
             .connectTimeout(Duration.ofSeconds(10))
             .build()
@@ -217,9 +218,32 @@ object TestWeb {
         @Synchronized
         private fun answer(): Answer {
             answer?.let { return it }
+            var made = ask()
+            // As HttpURLConnection does while instanceFollowRedirects is on: a redirect to HTTPS is
+            // followed, and after a 303, or a 301 or 302 answering a POST, the new address is asked with GET.
+            var hops = 0
+            while (instanceFollowRedirects && made.status in setOf(301, 302, 303, 307, 308) && hops < 20) {
+                val location = made.headers.entries.firstOrNull { it.key.equals("Location", ignoreCase = true) }?.value?.firstOrNull() ?: break
+                val next = URL(url, location)
+                if (next.protocol != "https") break
+                made.stream.close()
+                if (made.status == 303 || made.status in setOf(301, 302) && method == "POST") {
+                    method = "GET"
+                    output = null
+                }
+                url = next
+                made = ask()
+                hops += 1
+            }
+            answer = made
+            connected = true
+            return made
+        }
+
+        private fun ask(): Answer {
             val sent = Sent(method, url.toString(), LinkedHashMap(properties), output?.toByteArray(), useCaches)
             TestWeb.sent += sent
-            val made = when {
+            return when {
                 canned.containsKey(sent.host) -> {
                     val reply = canned.getValue(sent.host)(sent)
                     val headers = buildMap {
@@ -231,13 +255,10 @@ object TestWeb {
                 sent.host == "localhost" || sent.host == "127.0.0.1" -> send(sent)
                 else -> throw IOException("The tests reach no other host: ${sent.host}")
             }
-            answer = made
-            connected = true
-            return made
         }
 
         private fun send(sent: Sent): Answer {
-            val request = HttpRequest.newBuilder(url.toURI())
+            val request = HttpRequest.newBuilder(URI(sent.url))
                 .method(method, sent.body?.let { HttpRequest.BodyPublishers.ofByteArray(it) } ?: HttpRequest.BodyPublishers.noBody())
                 .timeout(Duration.ofMillis(readTimeout.takeIf { it > 0 }?.toLong() ?: 30_000L))
             for ((name, value) in properties) request.header(name, value)
@@ -246,7 +267,6 @@ object TestWeb {
             } catch (interrupted: InterruptedException) {
                 throw IOException(interrupted)
             }
-            url = response.uri().toURL()
             return Answer(response.statusCode(), response.headers().map(), response.body())
         }
     }

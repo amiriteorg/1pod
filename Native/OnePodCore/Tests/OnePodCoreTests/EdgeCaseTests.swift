@@ -50,7 +50,7 @@ final class EdgeCaseTests: XCTestCase {
                 case 11: command = [.openImport, .openSettings, .showLibrary, .showPlayer][dice.roll(4)]
                 case 12: command = .openAlbum(AlbumKey(artist: ["Relay Desk", "Nobody", ""][dice.roll(3)], title: ["Low Tide", "Gone", ""][dice.roll(3)]))
                 case 13: command = .play(TrackID(rawValue: "t\(dice.roll(size + 3))")!)
-                case 14: command = .importFinished(added: dice.roll(3))
+                case 14: command = .importFinished(added: dice.roll(3), loaded: nil)
                 default: command = .toggleCollection
                 }
                 // The collection toggles, so the tracks on screen do too. The demo collection is empty here.
