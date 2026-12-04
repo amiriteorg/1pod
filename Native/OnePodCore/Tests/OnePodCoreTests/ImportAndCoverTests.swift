@@ -53,6 +53,28 @@ final class ImportAndCoverTests: XCTestCase {
         XCTAssertEqual(try store.ownedTracks().count, 1)
     }
 
+    func testAnImportEndingLeavesTheCopiesOfAnotherStillAtWork() throws {
+        let root = try Fixture.makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = root.appendingPathComponent("picked.flac")
+        try flac(title: "Shared").write(to: original)
+        let scratch = root.appendingPathComponent("scratch")
+        // An album being kept from the music server, and a selection from Files, at the same time.
+        let keeping = newScratchFolder(within: scratch)
+        let adding = newScratchFolder(within: scratch)
+        XCTAssertNotEqual(keeping, adding)
+        XCTAssertEqual(keeping.deletingLastPathComponent().standardizedFileURL.path, scratch.standardizedFileURL.path)
+        let kept = try stageCopy(of: original, into: keeping)
+        let added = try stageCopy(of: original, into: adding)
+        // The selection is in, and its scratch folder goes. The song being kept is still waiting for the library.
+        try FileManager.default.removeItem(at: adding)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: added.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: kept.path), "another import's copy was removed under it")
+        // At launch nothing is at work, and the whole scratch folder goes.
+        try FileManager.default.removeItem(at: scratch)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: kept.path))
+    }
+
     func testAnInterruptedStagedImportIsClearedOrFinishedOnReopen() throws {
         let root = try Fixture.makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

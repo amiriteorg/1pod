@@ -103,6 +103,7 @@ import app.onepod.core.listedTracks
 import app.onepod.core.mediaLibraryNotice
 import app.onepod.core.mediaLibraryPersistentID
 import app.onepod.core.menuRows
+import app.onepod.core.newScratchFolder
 import app.onepod.core.nowPlayingInfo
 import app.onepod.core.playOrder
 import app.onepod.core.readMP4Chapters
@@ -588,7 +589,7 @@ class AppModel(context: Context) {
         publishNowPlaying()
         refreshLinks()
         refreshPlayback()
-        // Copies left by an import that was cut short. Nothing else uses this folder.
+        // Copies left by imports that were cut short. Nothing is at work yet.
         importScratch.deleteRecursively()
         if (settings.mediaLibrary && phoneLibrary.isAuthorized) phoneLibrary.start(userRequested = false)
         fillCovers()
@@ -2442,8 +2443,8 @@ class AppModel(context: Context) {
         val songs = server.songs(place)
         if (songs.isEmpty()) return
         serverJob = task {
+            val scratch = newScratchFolder(within = importScratch)
             try {
-                val scratch = importScratch
                 val results = mutableListOf<ImportItemResult>()
                 val coverFor = HashMap<String, EmbeddedArtwork?>()
                 for ((index, song) in songs.withIndex()) {
@@ -2499,6 +2500,7 @@ class AppModel(context: Context) {
                 owned = labelled(attempt { store.ownedTracks() } ?: owned, podcasts)
                 notice = importNotice(ImportReport(results))
             } finally {
+                scratch.deleteRecursively()
                 server.work = server.work - place.key
                 serverJob = null
             }
@@ -2643,6 +2645,7 @@ class AppModel(context: Context) {
     private fun addCloudFolder(path: String) {
         if (cloudJob != null) return
         cloudJob = task {
+            val scratch = newScratchFolder(within = importScratch)
             try {
                 cloud.work = "…"
                 val files = cloud.everything(under = path)
@@ -2664,7 +2667,6 @@ class AppModel(context: Context) {
                     val relative = if (parent.isEmpty()) item.path else item.path.drop(parent.length + 1)
                     // A file fetched for this is moved into the library. One that was already here
                     // for playing is copied, off the main thread, so it can go on playing.
-                    val scratch = importScratch
                     offMain { stage(file, scratch, take = !wasLocal) }.fold(
                         onSuccess = { ready ->
                             var tags = ready.tags
@@ -2684,6 +2686,7 @@ class AppModel(context: Context) {
                 notice = importNotice(report)
                 showImported(report)
             } finally {
+                scratch.deleteRecursively()
                 cloudJob = null
                 cloud.work = ""
             }
@@ -2849,7 +2852,8 @@ class AppModel(context: Context) {
      * a file that is here already is not copied at all.
      */
     private suspend fun runImport(uris: List<Uri>, asAudiobook: Boolean) {
-        val scratch = importScratch
+        // Its own, so a Keep or a folder add running alongside keeps its copies when this one is done.
+        val scratch = newScratchFolder(within = importScratch)
         val cameFrom = navigation.page
         val results = mutableListOf<ImportItemResult>()
         var total = uris.size

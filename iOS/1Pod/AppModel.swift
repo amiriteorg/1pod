@@ -395,7 +395,7 @@ final class AppModel {
         publishNowPlaying()
         refreshLinks()
         refreshPlayback()
-        // Copies left by an import that was cut short. Nothing else uses this folder.
+        // Copies left by imports that were cut short. Nothing is at work yet.
         try? FileManager.default.removeItem(at: Self.importScratch)
         if settings.mediaLibrary, appleLibrary.isAuthorized {
             appleLibrary.start(includeCloud: settings.appleMusicCloud, userRequested: false)
@@ -2376,11 +2376,12 @@ final class AppModel {
         guard !songs.isEmpty else { return }
         serverJob = Task { [weak self] in
             guard let self else { return }
+            let scratch = newScratchFolder(within: Self.importScratch)
             defer {
+                try? FileManager.default.removeItem(at: scratch)
                 self.server.work[place.key] = nil
                 self.serverJob = nil
             }
-            let scratch = Self.importScratch
             var results: [ImportItemResult] = []
             var coverFor: [String: EmbeddedArtwork] = [:]
             for (index, song) in songs.enumerated() {
@@ -2562,7 +2563,9 @@ final class AppModel {
     private func addCloudFolder(_ path: String) {
         guard cloudJob == nil else { return }
         cloudJob = Task {
+            let scratch = newScratchFolder(within: Self.importScratch)
             defer {
+                try? FileManager.default.removeItem(at: scratch)
                 cloudJob = nil
                 cloud.work = ""
             }
@@ -2585,7 +2588,6 @@ final class AppModel {
                 let relative = parent.isEmpty ? item.path : String(item.path.dropFirst(parent.count + 1))
                 // A file fetched for this is moved into the library. One that was already here
                 // for playing is copied, off the main thread, so it can go on playing.
-                let scratch = Self.importScratch
                 switch await Self.offMain({ Self.stage(file, into: scratch, take: !wasLocal) }) {
                 case .success(let ready):
                     var tags = ready.tags
@@ -2758,7 +2760,8 @@ final class AppModel {
     /// main thread, and the copy is then moved into place, so the player stays in use meanwhile
     /// and a file that is here already is not copied at all.
     private func runImport(_ urls: [URL], asAudiobook: Bool) async {
-        let scratch = Self.importScratch
+        // Its own, so a Keep or a folder add running alongside keeps its copies when this one is done.
+        let scratch = newScratchFolder(within: Self.importScratch)
         let cameFrom = navigation.page
         var results: [ImportItemResult] = []
         var total = urls.count

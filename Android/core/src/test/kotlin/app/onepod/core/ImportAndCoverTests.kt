@@ -85,6 +85,31 @@ class ImportAndCoverTests {
         }
     }
 
+    @Test fun testAnImportEndingLeavesTheCopiesOfAnotherStillAtWork() {
+        val root = Fixture.makeRoot()
+        try {
+            val original = File(root, "picked.flac")
+            original.writeBytes(flac(title = "Shared"))
+            val scratch = File(root, "scratch")
+            // An album being kept from the music server, and a selection from the system picker, at the same time.
+            val keeping = newScratchFolder(within = scratch)
+            val adding = newScratchFolder(within = scratch)
+            assertNotEquals(keeping, adding)
+            assertEquals(scratch.canonicalFile, keeping.canonicalFile.parentFile)
+            val kept = stageCopy(of = original, into = keeping)
+            val added = stageCopy(of = original, into = adding)
+            // The selection is in, and its scratch folder goes. The song being kept is still waiting for the library.
+            adding.deleteRecursively()
+            assertFalse(added.exists())
+            assertTrue(kept.exists(), "another import's copy was removed under it")
+            // At launch nothing is at work, and the whole scratch folder goes.
+            scratch.deleteRecursively()
+            assertFalse(kept.exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     @Test fun testAnInterruptedStagedImportIsClearedOrFinishedOnReopen() {
         val root = Fixture.makeRoot()
         try {
