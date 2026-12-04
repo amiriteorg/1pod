@@ -1487,7 +1487,8 @@ class AppModel(context: Context) {
             play(track, episodeTracks(show.feed))
             return
         }
-        if (podcasts.progress[episode.id] != null) return
+        // The episode chosen last plays when it arrives, also one chosen again while it is on its
+        // way. Asked for twice, it is still downloaded once.
         playWhenDownloaded = episode.id
         notice = "Downloading ${episode.title}"
         podcasts.download(episode, show)
