@@ -114,6 +114,19 @@ sealed interface Page {
     @Serializable @SerialName("playlist")
     data class Playlist(val kind: SmartPlaylist, override val index: Int) : Page
 
+    /**
+     * Genre Mixes and Mood Mixes, which list the mixes 1Pod draws each day, and one mix's songs.
+     * The app supplies the rows.
+     */
+    @Serializable @SerialName("genreMixes")
+    data class GenreMixes(override val index: Int) : Page
+
+    @Serializable @SerialName("moodMixes")
+    data class MoodMixes(override val index: Int) : Page
+
+    @Serializable @SerialName("mix")
+    data class Mix(val mix: DailyMix, override val index: Int) : Page
+
     @Serializable @SerialName("artistInfo")
     data class ArtistInfo(val name: String) : Page {
         override val index: Int get() = 0
@@ -204,6 +217,9 @@ sealed interface Page {
         is Search -> Search(index)
         is Playlists -> Playlists(index)
         is Playlist -> Playlist(kind, index)
+        is GenreMixes -> GenreMixes(index)
+        is MoodMixes -> MoodMixes(index)
+        is Mix -> Mix(mix, index)
         is ArtistInfo -> ArtistInfo(name)
         About -> About
         is Icons -> Icons(index)
@@ -249,6 +265,9 @@ sealed interface Page {
             is Search -> "Search"
             is Playlists -> "Playlists"
             is Playlist -> kind.title
+            is GenreMixes -> "Genre Mixes"
+            is MoodMixes -> "Mood Mixes"
+            is Mix -> mix.title
             is ArtistInfo -> name
             About -> "About"
             is Icons -> "App icon"
@@ -522,6 +541,8 @@ fun menuRows(page: Page, tracks: List<Track>, collection: CollectionKind, settin
         is Page.Shelf, is Page.NowPlaying, is Page.Extra, is Page.Audiobooks, is Page.Audiobook, is Page.Podcasts,
         is Page.PodcastSearch, is Page.PodcastShow, is Page.Search, is Page.Playlists, is Page.Playlist, is Page.ArtistInfo,
         Page.About, is Page.Cloud, is Page.Server, is Page.Icons, is Page.MediaLibrary, is Page.MediaPlaylist ->
+            emptyList()
+        is Page.GenreMixes, is Page.MoodMixes, is Page.Mix ->
             emptyList()
     }
 

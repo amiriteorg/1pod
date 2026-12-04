@@ -200,53 +200,62 @@ public func smartPlaylist(
     day: Int,
     limit: Int? = nil
 ) -> [Track] {
-    let limit = limit ?? kind.cap
     let playable = tracks.filter(\.available)
-    func record(_ track: Track) -> PlayRecord { history[track.id.rawValue] ?? PlayRecord() }
+    if kind == .todaysMix {
+        return weightedDraw(playable, history: history, day: day, limit: min(limit ?? kind.cap, 25))
+    }
+    return smartPlaylist(kind, playable: playable, records: playable.map { history[$0.id.rawValue] ?? PlayRecord() }, day: day, limit: limit)
+}
+
+/// A smart playlist from the tracks that can play and each one's record, in the same order. The
+/// records are looked up once, so the Playlists page makes every list from one pass over the
+/// history. Today's Mix is a draw from the history and is not made here.
+func smartPlaylist(_ kind: SmartPlaylist, playable: [Track], records: [PlayRecord], day: Int, limit: Int? = nil) -> [Track] {
+    let limit = limit ?? kind.cap
     let result: [Track]
     switch kind {
     case .recentlyAdded:
         result = playable.reversed()
     case .mostPlayed:
-        result = playable.enumerated().filter { record($0.element).plays > 0 }.sorted { lhs, rhs in
-            let a = record(lhs.element), b = record(rhs.element)
+        result = playable.indices.filter { records[$0].plays > 0 }.sorted { lhs, rhs in
+            let a = records[lhs], b = records[rhs]
             if a.plays != b.plays { return a.plays > b.plays }
             if a.lastPlayedMillis != b.lastPlayedMillis { return a.lastPlayedMillis > b.lastPlayedMillis }
-            return lhs.offset < rhs.offset
-        }.map(\.element)
+            return lhs < rhs
+        }.map { playable[$0] }
     case .recentlyPlayed:
-        result = playable.enumerated().filter { record($0.element).lastPlayedMillis > 0 }.sorted { lhs, rhs in
-            let a = record(lhs.element).lastPlayedMillis, b = record(rhs.element).lastPlayedMillis
-            return a != b ? a > b : lhs.offset < rhs.offset
-        }.map(\.element)
+        result = playable.indices.filter { records[$0].lastPlayedMillis > 0 }.sorted { lhs, rhs in
+            let a = records[lhs].lastPlayedMillis, b = records[rhs].lastPlayedMillis
+            return a != b ? a > b : lhs < rhs
+        }.map { playable[$0] }
     case .unplayed:
-        result = playable.filter { record($0).plays == 0 }
+        result = playable.indices.filter { records[$0].plays == 0 }.map { playable[$0] }
     case .lossless:
         let lossless: Set<AudioFormat> = [.flac, .wav, .aiff, .aif, .alac]
         result = playable.filter { lossless.contains($0.format) }
     case .topRated:
-        result = playable.enumerated().filter { record($0.element).rating >= 4 }.sorted { lhs, rhs in
-            let a = record(lhs.element), b = record(rhs.element)
+        result = playable.indices.filter { records[$0].rating >= 4 }.sorted { lhs, rhs in
+            let a = records[lhs], b = records[rhs]
             if a.rating != b.rating { return a.rating > b.rating }
             if a.plays != b.plays { return a.plays > b.plays }
-            return lhs.offset < rhs.offset
-        }.map(\.element)
+            return lhs < rhs
+        }.map { playable[$0] }
     case .forgottenFavorites:
         // Played three times or more, or given four stars or more, and not heard in the sixty days
         // before today began. Most played first, then more stars, then the one heard longest ago.
         let cutoff = (Double(day) - 60) * 86_400_000
-        result = playable.enumerated().filter {
-            let played = record($0.element)
+        result = playable.indices.filter {
+            let played = records[$0]
             return (played.plays >= 3 || played.rating >= 4) && Double(played.lastPlayedMillis) < cutoff
         }.sorted { lhs, rhs in
-            let a = record(lhs.element), b = record(rhs.element)
+            let a = records[lhs], b = records[rhs]
             if a.plays != b.plays { return a.plays > b.plays }
             if a.rating != b.rating { return a.rating > b.rating }
             if a.lastPlayedMillis != b.lastPlayedMillis { return a.lastPlayedMillis < b.lastPlayedMillis }
-            return lhs.offset < rhs.offset
-        }.map(\.element)
+            return lhs < rhs
+        }.map { playable[$0] }
     case .todaysMix:
-        return weightedDraw(playable, history: history, day: day, limit: min(limit, 25))
+        return []
     }
     return Array(result.prefix(max(0, limit)))
 }

@@ -5,10 +5,12 @@ import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.test.fail
 
 // Ported from Native/OnePodCore/Tests/OnePodCoreTests/MixTests.swift. Where Swift hands
 // `&kept` in, these hand the kept mixes in and take the ones that come back.
@@ -217,5 +219,231 @@ class MixTests {
         val many = library(80)
         val loved = many.associate { it.id.rawValue to PlayRecord(plays = 3, lastPlayedMillis = 1) }
         assertEquals(50, smartPlaylist(SmartPlaylist.forgottenFavorites, many, loved, day).size)
+    }
+
+    // MARK: Genre and mood mixes
+
+    /** Songs in the order they were added: so many of each genre, by six artists. */
+    private fun songs(vararg counts: Pair<String, Int>): List<Track> {
+        val tracks = mutableListOf<Track>()
+        for ((genre, count) in counts) {
+            repeat(count) {
+                val number = tracks.size
+                tracks += sampleTrack(id = "song-$number", title = "Song $number", album = "Album ${number % 9}", artist = "Artist ${number % 6}").copy(genre = genre)
+            }
+        }
+        return tracks
+    }
+
+    @Test fun testMoodsComeFromWholeWordsOfTheGenreName() {
+        val chill = Mood.chill
+        val energy = Mood.energy
+        val feelGood = Mood.feelGood
+        val focus = Mood.focus
+        val expected = listOf(
+            "Ambient" to listOf(chill, focus), "Chill" to listOf(chill), "Lo-Fi" to listOf(chill, focus), "lofi" to listOf(chill, focus),
+            "Downtempo" to listOf(chill), "Lo-Fi Hip Hop" to listOf(chill, focus), "Trip-Hop" to listOf(chill), "Deep House" to listOf(chill, energy),
+            "Rock" to listOf(energy), "Classic Rock" to listOf(energy), "HEAVY METAL" to listOf(energy), "Punk" to listOf(energy), "EDM" to listOf(energy),
+            "Dance" to listOf(energy), "Techno" to listOf(energy), "House" to listOf(energy), "Drum & Bass" to listOf(energy), "Drum and Bass" to listOf(energy),
+            "Drum'n'Bass" to listOf(energy), "Hip-Hop" to listOf(energy), "Hip Hop/Rap" to listOf(energy), "Rap" to listOf(energy),
+            "Pop" to listOf(feelGood), "K-Pop" to listOf(feelGood), "Disco" to listOf(feelGood), "Funk" to listOf(feelGood), "Soul" to listOf(feelGood),
+            "R&B" to listOf(feelGood), "Reggae" to listOf(feelGood), "Latin" to listOf(feelGood), "Música Latina" to listOf(feelGood), "Dancehall" to listOf(feelGood),
+            "Classical" to listOf(focus), "Neoclassical" to listOf(focus), "Instrumental" to listOf(focus), "Piano" to listOf(focus),
+            "Soundtrack" to listOf(focus), "Original Score" to listOf(focus), "Post-Rock" to listOf(focus),
+            "Dance Pop" to listOf(energy, feelGood), "Pop Punk" to listOf(energy, feelGood), "Soft Rock" to listOf(chill, feelGood),
+            // Whole words only, and a genre the table does not name is in no mood.
+            "Rockabilly" to emptyList(), "Popcorn" to emptyList(), "Housewife Blues" to emptyList(), "Electronic" to emptyList(), "Blues" to emptyList(), "" to emptyList(), "  &  " to emptyList(),
+        )
+        for ((genre, moods) in expected) assertEquals(moods, moodsOfGenre(genre), genre)
+        assertEquals(listOf("Chill", "Energy", "Feel Good", "Focus"), Mood.entries.map { it.title })
+    }
+
+    @Test fun testGenreMixesAreTheBiggestGenresWithTenSongs() {
+        var tracks = songs(
+            "Rock" to 20, "rock" to 10, "Pop" to 20, "Reggae" to 16, "Techno" to 15, "Soul" to 14, "Funk" to 13,
+            "Jazz" to 12, "Ambient" to 11, "Disco" to 10, "Folk" to 9, "Blues" to 10, "" to 30,
+        )
+        // One blues song is missing, which leaves nine that can play.
+        val missing = tracks.indexOfFirst { it.genre == "Blues" }
+        tracks = tracks.mapIndexed { index, track -> if (index == missing) track.copy(available = false) else track }
+        val made = Kept().made(tracks, emptyMap(), dayNumber(2026, 12, 4))
+
+        // Nine genres have ten songs that play. The eight with the most get a mix, listed A to Z,
+        // spelled as the Genres page spells them.
+        assertEquals(listOf("Ambient Mix", "Funk Mix", "Jazz Mix", "Pop Mix", "Reggae Mix", "Rock Mix", "Soul Mix", "Techno Mix"), made.genreMixes.map { it.mix.title })
+        assertEquals(listOf(11, 13, 12, 20, 16, 25, 14, 15), made.genreMixes.map { it.tracks.size })
+        assertTrue("Rock" in LibraryIndex.of(tracks).genres)
+        for (list in made.genreMixes) {
+            val name = (list.mix as? DailyMix.ByGenre)?.name ?: fail("${list.mix}")
+            assertTrue(list.tracks.all { it.genre.lowercase() == name.lowercase() && it.available }, name)
+            assertEquals(list.tracks.size, list.tracks.map { it.id }.toSet().size, "$name repeats a song")
+            val artists = list.tracks.map { it.artist }
+            assertFalse(artists.zipWithNext().any { (a, b) -> a == b }, "$name: one artist twice in a row: $artists")
+            assertEquals(list.tracks, made.tracks(list.mix))
+        }
+        assertTrue(made.tracks(DailyMix.ByGenre("Disco")).isEmpty(), "the ninth genre has no mix")
+        assertTrue(made.tracks(DailyMix.ByGenre("Blues")).isEmpty(), "nine songs that play are not enough")
+
+        // Each mix has a draw of its own: a genre and a mood made of the same songs give two lists.
+        val alone = songs("Rock" to 40)
+        val both = Kept().made(alone, emptyMap(), dayNumber(2026, 12, 4))
+        assertTrue(alone.map { it.id }.containsAll(both.tracks(DailyMix.ByGenre("Rock")).map { it.id }))
+        assertNotEquals(both.tracks(DailyMix.ByMood(Mood.energy)).map { it.id }, both.tracks(DailyMix.ByGenre("Rock")).map { it.id })
+    }
+
+    @Test fun testMoodMixesNeedTenSongs() {
+        var tracks = songs("Classical" to 5, "Piano" to 4, "Hip-Hop" to 6, "Punk" to 6, "Electronic" to 30, "Soundtrack" to 1)
+        tracks = tracks.mapIndexed { index, track -> if (index == tracks.size - 1) track.copy(available = false) else track }
+        val kept = Kept()
+        val day = dayNumber(2026, 12, 4)
+        var made = kept.made(tracks, emptyMap(), day)
+        assertEquals(listOf<DailyMix>(DailyMix.ByMood(Mood.energy)), made.moodMixes.map { it.mix }, "Focus has nine songs that play")
+        assertEquals("Energy Mix", made.moodMixes.firstOrNull()?.mix?.title)
+        assertEquals(setOf("Hip-Hop", "Punk"), made.tracks(DailyMix.ByMood(Mood.energy)).map { it.genre }.toSet())
+        assertEquals(listOf<DailyMix>(DailyMix.ByGenre("Electronic")), made.genreMixes.map { it.mix }, "only Electronic has ten songs of one genre")
+
+        // A tenth focus song comes in, and the Focus Mix is there the same day.
+        tracks = tracks.mapIndexed { index, track -> if (index == tracks.size - 1) track.copy(available = true) else track }
+        made = kept.made(tracks, emptyMap(), day)
+        assertEquals(listOf<DailyMix>(DailyMix.ByMood(Mood.energy), DailyMix.ByMood(Mood.focus)), made.moodMixes.map { it.mix })
+        assertEquals(10, made.tracks(DailyMix.ByMood(Mood.focus)).size)
+        assertEquals("Feel Good Mix", DailyMix.ByMood(Mood.feelGood).title)
+        assertEquals("Hip-Hop Mix", DailyMix.ByGenre("Hip-Hop").title)
+    }
+
+    @Test fun testGenreAndMoodMixesHoldAllDayAndChangeTomorrow() {
+        val tracks = songs("Rock" to 40, "Funk" to 15, "Disco" to 20, "Jazz" to 12)
+        val day = dayNumber(2026, 12, 4)
+        var history: PlayHistory = emptyMap()
+        val kept = Kept()
+        val morning = kept.made(tracks, history, day)
+        assertEquals(listOf("Disco Mix", "Funk Mix", "Jazz Mix", "Rock Mix"), morning.genreMixes.map { it.mix.title })
+        assertEquals(listOf("Chill Mix", "Energy Mix", "Feel Good Mix"), morning.moodMixes.map { it.mix.title })
+        assertEquals(1 + 4 + 3, kept.mixes.lists.size, "Today's Mix, four genres and three moods are kept")
+
+        // Everything in every mix is played at noon. The mixes hold.
+        val noon = day * 86_400_000 + 12 * 3_600_000
+        for (list in morning.genreMixes + morning.moodMixes) {
+            for (track in list.tracks) history = recordPlay(history, track.id, noon)
+        }
+        val evening = kept.made(tracks, history, day)
+        assertEquals(morning.genreMixes, evening.genreMixes)
+        assertEquals(morning.moodMixes, evening.moodMixes)
+
+        // The next day they are drawn again. Where a pool has more than 25 songs, the songs not
+        // heard yesterday come first.
+        val tomorrow = kept.made(tracks, history, day + 1)
+        assertNotEquals(morning.tracks(DailyMix.ByGenre("Rock")).map { it.id }, tomorrow.tracks(DailyMix.ByGenre("Rock")).map { it.id })
+        assertNotEquals(morning.tracks(DailyMix.ByMood(Mood.feelGood)).map { it.id }, tomorrow.tracks(DailyMix.ByMood(Mood.feelGood)).map { it.id })
+        assertNotEquals(morning.tracks(DailyMix.ByMood(Mood.energy)).map { it.id }, tomorrow.tracks(DailyMix.ByMood(Mood.energy)).map { it.id })
+        val unheard = tracks.filter { it.genre == "Rock" && history[it.id.rawValue] == null }.map { it.id }
+        assertFalse(unheard.isEmpty())
+        assertTrue(tomorrow.tracks(DailyMix.ByGenre("Rock")).map { it.id }.containsAll(unheard), "the rock songs no mix played yesterday are in")
+    }
+
+    @Test fun testThePlaylistsPageListsTheMixesInOrder() {
+        val song = sampleTrack(id = "one")
+        val all = SmartPlaylist.entries.associateWith { listOf(song) }
+        var made = MadePlaylists(
+            smart = all,
+            genreMixes = listOf(MixList(DailyMix.ByGenre("Rock"), listOf(song))),
+            moodMixes = listOf(MixList(DailyMix.ByMood(Mood.chill), listOf(song))),
+        )
+        assertEquals(
+            listOf(
+                PlaylistsRow.OnTheGo, PlaylistsRow.Own(0), PlaylistsRow.Own(1), PlaylistsRow.Smart(SmartPlaylist.todaysMix), PlaylistsRow.GenreMixes, PlaylistsRow.MoodMixes,
+                PlaylistsRow.Smart(SmartPlaylist.recentlyAdded), PlaylistsRow.Smart(SmartPlaylist.mostPlayed), PlaylistsRow.Smart(SmartPlaylist.recentlyPlayed),
+                PlaylistsRow.Smart(SmartPlaylist.unplayed), PlaylistsRow.Smart(SmartPlaylist.lossless), PlaylistsRow.Smart(SmartPlaylist.topRated),
+                PlaylistsRow.Smart(SmartPlaylist.forgottenFavorites), PlaylistsRow.Media(0), PlaylistsRow.Media(1),
+            ),
+            playlistsRows(own = 2, made = made, media = 2),
+        )
+        // Lists with nothing in them are left off; On-The-Go and the listener's own playlists stay.
+        made = made.copy(
+            smart = all + mapOf(SmartPlaylist.todaysMix to emptyList(), SmartPlaylist.lossless to emptyList()) - SmartPlaylist.topRated,
+            moodMixes = emptyList(),
+        )
+        assertEquals(
+            listOf(
+                PlaylistsRow.OnTheGo, PlaylistsRow.Own(0), PlaylistsRow.GenreMixes, PlaylistsRow.Smart(SmartPlaylist.recentlyAdded), PlaylistsRow.Smart(SmartPlaylist.mostPlayed),
+                PlaylistsRow.Smart(SmartPlaylist.recentlyPlayed), PlaylistsRow.Smart(SmartPlaylist.unplayed), PlaylistsRow.Smart(SmartPlaylist.forgottenFavorites),
+            ),
+            playlistsRows(own = 1, made = made, media = 0),
+        )
+        assertEquals(listOf<PlaylistsRow>(PlaylistsRow.OnTheGo), playlistsRows(own = 0, made = MadePlaylists(), media = 0))
+        assertEquals(listOf<PlaylistsRow>(PlaylistsRow.OnTheGo), playlistsRows(own = -3, made = MadePlaylists(), media = -1))
+
+        // From a library: a mix row is there only when it has a mix behind it.
+        val library = Kept().made(songs("Rock" to 12, "Jazz" to 3), emptyMap(), dayNumber(2026, 12, 4))
+        assertEquals(
+            listOf(PlaylistsRow.OnTheGo, PlaylistsRow.Smart(SmartPlaylist.todaysMix), PlaylistsRow.GenreMixes, PlaylistsRow.MoodMixes, PlaylistsRow.Smart(SmartPlaylist.recentlyAdded), PlaylistsRow.Smart(SmartPlaylist.unplayed)),
+            playlistsRows(own = 0, made = library, media = 0),
+        )
+    }
+
+    @Test fun testTheMixPagesAreTitledAndKeepTheirPlace() {
+        val pages: List<Page> = listOf(
+            Page.GenreMixes(index = 2), Page.MoodMixes(index = 1), Page.Mix(DailyMix.ByGenre("Hip-Hop"), index = 3),
+            Page.Mix(DailyMix.ByMood(Mood.feelGood), index = 0), Page.Playlist(SmartPlaylist.forgottenFavorites, index = 4),
+        )
+        assertEquals(listOf("Genre Mixes", "Mood Mixes", "Hip-Hop Mix", "Feel Good Mix", "Forgotten Favorites"), pages.map { it.title })
+        assertEquals(listOf(2, 1, 3, 0, 4), pages.map { it.index })
+        assertEquals(
+            listOf(Page.GenreMixes(7), Page.MoodMixes(7), Page.Mix(DailyMix.ByGenre("Hip-Hop"), 7), Page.Mix(DailyMix.ByMood(Mood.feelGood), 7), Page.Playlist(SmartPlaylist.forgottenFavorites, 7)),
+            pages.map { it.replacingIndex(7) },
+        )
+        for (page in pages) {
+            assertEquals(page, storedJson.decodeFromString(Page.serializer(), storedJson.encodeToString(Page.serializer(), page)))
+            assertTrue(menuRows(page, library(30), CollectionKind.owned, PlayerSettings()).isEmpty(), "the app fills $page")
+        }
+
+        // MENU goes back to the row the page was opened from.
+        val tracks = library(30)
+        val state = NavigationState(
+            surface = Surface.player, page = Page.Mix(DailyMix.ByGenre("Rock"), index = 5),
+            backStack = listOf(Page.Home(1), Page.Music(1), Page.Playlists(3), Page.GenreMixes(2)), collection = CollectionKind.owned, selectedTrackID = null,
+        )
+        val back = reduce(state, NavCommand.Menu, tracks).state
+        assertEquals(Page.GenreMixes(index = 2), back.page)
+        assertEquals(Page.Playlists(index = 3), reduce(back, NavCommand.Menu, tracks).state.page)
+    }
+
+    @Test fun testMadePlaylistsForTenThousandSongsAreBuiltOnce() {
+        val genres = listOf(
+            "Rock", "Pop", "Hip-Hop", "Jazz", "Classical", "Ambient", "Techno", "Soul", "Folk", "Metal",
+            "Reggae", "Latin", "Punk", "Disco", "Soundtrack", "Blues", "Country", "House", "Funk", "Lo-Fi",
+        )
+        val tracks = library(10_000, genres = genres + listOf("", "Electronic"))
+        var history: PlayHistory = emptyMap()
+        val day = dayNumber(2026, 12, 4)
+        history = tracks.withIndex().filter { it.index % 3 == 0 }.associate { (place, track) ->
+            track.id.rawValue to PlayRecord(plays = place % 7, lastPlayedMillis = (day - place % 120) * 86_400_000, rating = place % 6)
+        }
+        val cache = MadePlaylistsCache()
+        var kept = DailyMixes()
+
+        var started = System.nanoTime()
+        val (first, afterFirst) = cache.playlists(tracks, history, day, "owned", kept)
+        kept = afterFirst
+        val build = (System.nanoTime() - started) / 1e6
+        assertEquals(8, first.genreMixes.size)
+        assertEquals(4, first.moodMixes.size)
+        assertEquals(25, first.tracks(SmartPlaylist.todaysMix).size)
+
+        // The page drawn again at each turn of the wheel: nothing is sorted or drawn again.
+        started = System.nanoTime()
+        repeat(200) { kept = cache.playlists(tracks, history, day, "owned", kept).second }
+        val redraws = (System.nanoTime() - started) / 1e6
+        assertTrue(redraws < 50, "200 redraws of the same library and history took $redraws ms")
+
+        // A play changes the history: the smart lists are made again, the mixes come from the file.
+        history = recordPlay(history, tracks[1].id, day * 86_400_000 + 3_600_000)
+        started = System.nanoTime()
+        val played = cache.playlists(tracks, history, day, "owned", kept).first
+        val afterPlay = (System.nanoTime() - started) / 1e6
+        assertEquals(first.genreMixes, played.genreMixes)
+        assertEquals(first.tracks(SmartPlaylist.todaysMix), played.tracks(SmartPlaylist.todaysMix))
+
+        println(String.format(java.util.Locale.ROOT, "Made playlists, 10,000 songs: first build %.1f ms, after a play %.1f ms, 200 redraws %.2f ms in all", build, afterPlay, redraws))
     }
 }

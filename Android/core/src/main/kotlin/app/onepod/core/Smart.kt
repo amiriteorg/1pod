@@ -229,58 +229,67 @@ fun recordPlay(history: PlayHistory, track: TrackID, atMillis: Long): PlayHistor
  * Playlists page shows it as `madePlaylists` keeps it, the same all day and different tomorrow.
  */
 fun smartPlaylist(kind: SmartPlaylist, tracks: List<Track>, history: PlayHistory, day: Long, limit: Int? = null): List<Track> {
-    val cap = limit ?: kind.cap
     val playable = tracks.filter { it.available }
-    fun record(track: Track): PlayRecord = history[track.id.rawValue] ?: PlayRecord()
+    if (kind == SmartPlaylist.todaysMix) return weightedDraw(playable, history, day, limit = minOf(limit ?: kind.cap, 25))
+    return smartPlaylist(kind, playable, playable.map { history[it.id.rawValue] ?: PlayRecord() }, day, limit)
+}
+
+/**
+ * A smart playlist from the tracks that can play and each one's record, in the same order. The
+ * records are looked up once, so the Playlists page makes every list from one pass over the
+ * history. Today's Mix is a draw from the history and is not made here.
+ */
+internal fun smartPlaylist(kind: SmartPlaylist, playable: List<Track>, records: List<PlayRecord>, day: Long, limit: Int? = null): List<Track> {
+    val cap = limit ?: kind.cap
     val result: List<Track> = when (kind) {
         SmartPlaylist.recentlyAdded -> playable.reversed()
-        SmartPlaylist.mostPlayed -> playable.withIndex().filter { record(it.value).plays > 0 }.sortedWith { lhs, rhs ->
-            val a = record(lhs.value)
-            val b = record(rhs.value)
+        SmartPlaylist.mostPlayed -> playable.indices.filter { records[it].plays > 0 }.sortedWith { lhs, rhs ->
+            val a = records[lhs]
+            val b = records[rhs]
             when {
                 a.plays != b.plays -> b.plays.compareTo(a.plays)
                 a.lastPlayedMillis != b.lastPlayedMillis -> b.lastPlayedMillis.compareTo(a.lastPlayedMillis)
-                else -> lhs.index.compareTo(rhs.index)
+                else -> lhs.compareTo(rhs)
             }
-        }.map { it.value }
-        SmartPlaylist.recentlyPlayed -> playable.withIndex().filter { record(it.value).lastPlayedMillis > 0 }.sortedWith { lhs, rhs ->
-            val a = record(lhs.value).lastPlayedMillis
-            val b = record(rhs.value).lastPlayedMillis
-            if (a != b) b.compareTo(a) else lhs.index.compareTo(rhs.index)
-        }.map { it.value }
-        SmartPlaylist.unplayed -> playable.filter { record(it).plays == 0 }
+        }.map { playable[it] }
+        SmartPlaylist.recentlyPlayed -> playable.indices.filter { records[it].lastPlayedMillis > 0 }.sortedWith { lhs, rhs ->
+            val a = records[lhs].lastPlayedMillis
+            val b = records[rhs].lastPlayedMillis
+            if (a != b) b.compareTo(a) else lhs.compareTo(rhs)
+        }.map { playable[it] }
+        SmartPlaylist.unplayed -> playable.indices.filter { records[it].plays == 0 }.map { playable[it] }
         SmartPlaylist.lossless -> {
             val lossless = setOf(AudioFormat.flac, AudioFormat.wav, AudioFormat.aiff, AudioFormat.aif, AudioFormat.alac)
             playable.filter { it.format in lossless }
         }
-        SmartPlaylist.topRated -> playable.withIndex().filter { record(it.value).rating >= 4 }.sortedWith { lhs, rhs ->
-            val a = record(lhs.value)
-            val b = record(rhs.value)
+        SmartPlaylist.topRated -> playable.indices.filter { records[it].rating >= 4 }.sortedWith { lhs, rhs ->
+            val a = records[lhs]
+            val b = records[rhs]
             when {
                 a.rating != b.rating -> b.rating.compareTo(a.rating)
                 a.plays != b.plays -> b.plays.compareTo(a.plays)
-                else -> lhs.index.compareTo(rhs.index)
+                else -> lhs.compareTo(rhs)
             }
-        }.map { it.value }
+        }.map { playable[it] }
         SmartPlaylist.forgottenFavorites -> {
             // Played three times or more, or given four stars or more, and not heard in the sixty
             // days before today began. Most played first, then more stars, then the one heard longest ago.
             val cutoff = (day.toDouble() - 60) * 86_400_000
-            playable.withIndex().filter {
-                val played = record(it.value)
+            playable.indices.filter {
+                val played = records[it]
                 (played.plays >= 3 || played.rating >= 4) && played.lastPlayedMillis.toDouble() < cutoff
             }.sortedWith { lhs, rhs ->
-                val a = record(lhs.value)
-                val b = record(rhs.value)
+                val a = records[lhs]
+                val b = records[rhs]
                 when {
                     a.plays != b.plays -> b.plays.compareTo(a.plays)
                     a.rating != b.rating -> b.rating.compareTo(a.rating)
                     a.lastPlayedMillis != b.lastPlayedMillis -> a.lastPlayedMillis.compareTo(b.lastPlayedMillis)
-                    else -> lhs.index.compareTo(rhs.index)
+                    else -> lhs.compareTo(rhs)
                 }
-            }.map { it.value }
+            }.map { playable[it] }
         }
-        SmartPlaylist.todaysMix -> return weightedDraw(playable, history, day, limit = minOf(cap, 25))
+        SmartPlaylist.todaysMix -> return emptyList()
     }
     return result.take(maxOf(0, cap))
 }
