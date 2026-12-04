@@ -113,6 +113,7 @@ extension Page {
         case .mediaLibrary: return "media-library"
         case .mediaPlaylist(let ref, _): return "media-playlist/\(ref.id)"
         case .icons: return "icons"
+        case .labs: return "labs"
         case .nowPlaying: return "now"
         }
     }
