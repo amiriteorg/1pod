@@ -178,3 +178,67 @@ class LibraryIndex(tracks: List<Track>) {
         }
     }
 }
+
+// Songs held more than once
+
+/** Formats that keep the whole recording. Of two copies of a song, the lossless one is listed. */
+private val losslessFormats = setOf(AudioFormat.flac, AudioFormat.wav, AudioFormat.aiff, AudioFormat.aif, AudioFormat.alac)
+
+/**
+ * The music menus without the songs a library holds more than once. A song comes in twice when
+ * a folder is added and later the folder above it, when it comes from Nextcloud and is also kept
+ * from the music server, or when it is both a file of the app's own and in the phone's own
+ * library. Everything else keeps its place, and so does the copy that is listed. The copies left
+ * out are not deleted: they are still in the library, and a playlist, the history or the place to
+ * resume that names one still finds it.
+ */
+fun withoutCopies(tracks: List<Track>): List<Track> {
+    val hidden = copyPlaces(tracks)
+    if (hidden.isEmpty()) return tracks
+    return tracks.filterIndexed { place, _ -> place !in hidden }
+}
+
+/** The songs `withoutCopies` leaves out, in the order they come in. */
+fun songCopies(tracks: List<Track>): List<Track> {
+    val hidden = copyPlaces(tracks)
+    return tracks.filterIndexed { place, _ -> place in hidden }
+}
+
+/**
+ * Where the copies are in a list. Two tracks are one song when their artist (the album artist,
+ * where there is one), album, disc, number and title are the same, leaving case aside. A song
+ * with no number has to be the same size as well. Of the copies, the one listed is one that can
+ * play, then a file of the app's own before one from the phone's own library, then lossless
+ * before lossy, then the one that came first, which in the library is the one added first.
+ * Audiobooks are left as they are, as parts of a book can share a title.
+ */
+private fun copyPlaces(tracks: List<Track>): Set<Int> {
+    data class Song(val artist: String, val album: String, val title: String, val disc: Int, val number: Int, val size: Long)
+    fun rank(track: Track): Int =
+        (if (track.available) 0 else 4) + (if (track.id.isFromPhoneLibrary) 2 else 0) + (if (track.format in losslessFormats) 0 else 1)
+    val listed = HashMap<Song, Int>()
+    val hidden = HashSet<Int>()
+    for ((place, track) in tracks.withIndex()) {
+        if (track.isAudiobook) continue
+        val song = Song(
+            artist = track.groupingArtist.lowercase(),
+            album = track.album.lowercase(),
+            title = track.title.lowercase(),
+            disc = track.disc,
+            number = track.trackNumber,
+            size = if (track.trackNumber == 0) track.byteLength else 0,
+        )
+        val held = listed[song]
+        if (held == null) {
+            listed[song] = place
+            continue
+        }
+        if (rank(track) < rank(tracks[held])) {
+            hidden.add(held)
+            listed[song] = place
+        } else {
+            hidden.add(place)
+        }
+    }
+    return hidden
+}

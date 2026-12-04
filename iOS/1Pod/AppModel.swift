@@ -184,6 +184,8 @@ final class AppModel {
 
     /// What the music menus list. Downloaded podcast episodes and audiobooks are owned files as well,
     /// but they belong under Podcasts and Audiobooks and stay out of Music menus, search, and playlists.
+    /// A song held more than once, as two files or as a file and in the iTunes library, is listed
+    /// once. The other copies stay in the library, and `resolve` still finds them.
     var tracks: [Track] {
         guard navigation.collection == .owned else { return demo }
         let apple = navigation.settings.mediaLibrary ? appleLibrary.tracks : []
@@ -192,7 +194,7 @@ final class AppModel {
         // library sort it once. Comparing lists that have not changed costs nothing.
         if let memo = tracksMemo, memo.owned == owned, memo.apple == apple, memo.held == held { return memo.value }
         let files = owned.filter { !podcasts.holds($0.id) && !$0.isAudiobook }
-        let value = files + apple
+        let value = withoutCopies(files + apple)
         tracksMemo = (owned, apple, held, value)
         return value
     }

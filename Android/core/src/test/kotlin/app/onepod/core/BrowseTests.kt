@@ -242,3 +242,74 @@ class RecentItemsTests {
         assertEquals(1, RecentItems<Int>(capacity = 0).capacity)
     }
 }
+
+class SongCopiesTests {
+    private fun copy(
+        id: String, title: String = "Shout", number: Int = 1, format: AudioFormat = AudioFormat.mp3, bytes: Long = 10,
+        available: Boolean = true, album: String = "Big Chair", artist: String = "Tears for Fears", albumArtist: String = "",
+    ) = Track(
+        id = TrackID.of(id)!!, collection = CollectionKind.owned, relativePath = "$album/$id.${format.rawValue}", byteLength = bytes,
+        modifiedAtMillis = 1, title = title, artist = artist, album = album, albumArtist = albumArtist, disc = 1,
+        trackNumber = number, format = format, folder = album, available = available,
+    )
+
+    @Test fun testASongHeldMoreThanOnceIsListedOnce() {
+        // In the order the library added them, then the phone's own library.
+        val tracks = listOf(
+            copy("mp3"),
+            copy("mad", "Mad World", number = 2),
+            copy("flac", "SHOUT", format = AudioFormat.flac),
+            copy("mp3-again", "shout"),
+            copy("phone-1", "Shout", format = AudioFormat.m4a, bytes = 0),
+        )
+        assertEquals(listOf("mad", "flac"), withoutCopies(tracks).map { it.id.rawValue }, "the lossless file stays, where it was")
+        assertEquals(listOf("mp3", "mp3-again", "phone-1"), songCopies(tracks).map { it.id.rawValue })
+
+        // The app's own file before the phone's library; of two alike, the one added first.
+        assertEquals(listOf("a"), withoutCopies(listOf(copy("phone-2", bytes = 0), copy("a"), copy("b"))).map { it.id.rawValue })
+        assertEquals(listOf("phone-3"), withoutCopies(listOf(copy("phone-3", bytes = 0), copy("phone-4", "shout", bytes = 0))).map { it.id.rawValue })
+        // A copy that can play before one whose file is gone.
+        assertEquals(listOf("here"), withoutCopies(listOf(copy("gone", format = AudioFormat.flac, available = false), copy("here"))).map { it.id.rawValue })
+        for (lossless in listOf(AudioFormat.wav, AudioFormat.aiff, AudioFormat.aif, AudioFormat.alac)) {
+            assertEquals(listOf("whole"), withoutCopies(listOf(copy("lossy", format = AudioFormat.m4a), copy("whole", format = lossless))).map { it.id.rawValue }, lossless.rawValue)
+        }
+    }
+
+    @Test fun testOnlyTheSameSongOnTheSameAlbumIsACopy() {
+        val tracks = listOf(
+            copy("1"),
+            copy("2", number = 2),
+            copy("3", album = "Live"),
+            copy("4", "Shout (Live)"),
+            copy("5", albumArtist = "Various Artists"),
+            copy("6", artist = "Someone else"),
+        )
+        assertEquals(tracks, withoutCopies(tracks))
+        assertTrue(songCopies(tracks).isEmpty())
+        // With no number, the size has to match too.
+        val unnumbered = listOf(copy("x", number = 0, bytes = 10), copy("y", number = 0, bytes = 11), copy("z", number = 0, bytes = 10))
+        assertEquals(listOf("x", "y"), withoutCopies(unnumbered).map { it.id.rawValue })
+        // The album artist, where there is one, is the artist songs are grouped by.
+        assertEquals(listOf("p"), withoutCopies(listOf(copy("p", albumArtist = "Tears for Fears"), copy("q", artist = "TFF feat. Someone", albumArtist = "tears for fears"))).map { it.id.rawValue })
+        // Parts of an audiobook can share a title, so books are left as they are.
+        val book = listOf(copy("part-1", "Chapter", format = AudioFormat.m4b), copy("part-2", "Chapter", format = AudioFormat.m4b))
+        assertEquals(book, withoutCopies(book))
+    }
+
+    @Test fun testCopiesAreFoundQuicklyInALargeLibrary() {
+        val tracks = mutableListOf<Track>()
+        for (album in 0 until 1000) {
+            for (number in 1..10) tracks.add(copy("a$album-$number", "Song $number", number = number, album = "Album $album"))
+        }
+        for (album in 0 until 100) {
+            for (number in 1..10) tracks.add(copy("b$album-$number", "Song $number", number = number, format = AudioFormat.flac, album = "Album $album"))
+        }
+        val started = System.nanoTime()
+        val listed = withoutCopies(tracks)
+        val took = (System.nanoTime() - started) / 1e9
+        assertEquals(10_000, listed.size)
+        assertEquals(1_000, songCopies(tracks).size)
+        assertTrue(took < 0.5, "11,000 tracks took $took seconds")
+        println("withoutCopies: 11,000 tracks in ${"%.1f".format(took * 1000)} ms")
+    }
+}

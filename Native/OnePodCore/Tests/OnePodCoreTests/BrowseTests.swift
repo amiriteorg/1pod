@@ -218,3 +218,74 @@ final class RecentItemsTests: XCTestCase {
         XCTAssertEqual(RecentItems<Int>(capacity: 0).capacity, 1)
     }
 }
+
+final class SongCopiesTests: XCTestCase {
+    private func copy(_ id: String, _ title: String = "Shout", number: Int = 1, format: AudioFormat = .mp3, bytes: Int64 = 10,
+                      available: Bool = true, album: String = "Big Chair", artist: String = "Tears for Fears", albumArtist: String = "") -> Track {
+        Track(
+            id: TrackID(rawValue: id)!, collection: .owned, relativePath: "\(album)/\(id).\(format.rawValue)", byteLength: bytes,
+            modifiedAtMillis: 1, title: title, artist: artist, album: album, albumArtist: albumArtist, disc: 1,
+            trackNumber: number, format: format, folder: album, available: available
+        )
+    }
+
+    func testASongHeldMoreThanOnceIsListedOnce() {
+        // In the order the library added them, then the iPhone's own library.
+        let tracks = [
+            copy("mp3"),
+            copy("mad", "Mad World", number: 2),
+            copy("flac", "SHOUT", format: .flac),
+            copy("mp3-again", "shout"),
+            copy("itunes-1", "Shout", format: .m4a, bytes: 0),
+        ]
+        XCTAssertEqual(withoutCopies(tracks).map(\.id.rawValue), ["mad", "flac"], "the lossless file stays, where it was")
+        XCTAssertEqual(songCopies(tracks).map(\.id.rawValue), ["mp3", "mp3-again", "itunes-1"])
+
+        // The app's own file before the iPhone's library; of two alike, the one added first.
+        XCTAssertEqual(withoutCopies([copy("itunes-2", bytes: 0), copy("a"), copy("b")]).map(\.id.rawValue), ["a"])
+        XCTAssertEqual(withoutCopies([copy("itunes-3", bytes: 0), copy("itunes-4", "shout", bytes: 0)]).map(\.id.rawValue), ["itunes-3"])
+        // A copy that can play before one whose file is gone.
+        XCTAssertEqual(withoutCopies([copy("gone", format: .flac, available: false), copy("here")]).map(\.id.rawValue), ["here"])
+        for lossless in [AudioFormat.wav, .aiff, .aif, .alac] {
+            XCTAssertEqual(withoutCopies([copy("lossy", format: .m4a), copy("whole", format: lossless)]).map(\.id.rawValue), ["whole"], lossless.rawValue)
+        }
+    }
+
+    func testOnlyTheSameSongOnTheSameAlbumIsACopy() {
+        let tracks = [
+            copy("1"),
+            copy("2", number: 2),
+            copy("3", album: "Live"),
+            copy("4", "Shout (Live)"),
+            copy("5", albumArtist: "Various Artists"),
+            copy("6", artist: "Someone else"),
+        ]
+        XCTAssertEqual(withoutCopies(tracks), tracks)
+        XCTAssertTrue(songCopies(tracks).isEmpty)
+        // With no number, the size has to match too.
+        let unnumbered = [copy("x", number: 0, bytes: 10), copy("y", number: 0, bytes: 11), copy("z", number: 0, bytes: 10)]
+        XCTAssertEqual(withoutCopies(unnumbered).map(\.id.rawValue), ["x", "y"])
+        // The album artist, where there is one, is the artist songs are grouped by.
+        XCTAssertEqual(withoutCopies([copy("p", albumArtist: "Tears for Fears"), copy("q", artist: "TFF feat. Someone", albumArtist: "tears for fears")]).map(\.id.rawValue), ["p"])
+        // Parts of an audiobook can share a title, so books are left as they are.
+        let book = [copy("part-1", "Chapter", format: .m4b), copy("part-2", "Chapter", format: .m4b)]
+        XCTAssertEqual(withoutCopies(book), book)
+    }
+
+    func testCopiesAreFoundQuicklyInALargeLibrary() {
+        var tracks: [Track] = []
+        for album in 0..<1000 {
+            for number in 1...10 { tracks.append(copy("a\(album)-\(number)", "Song \(number)", number: number, album: "Album \(album)")) }
+        }
+        for album in 0..<100 {
+            for number in 1...10 { tracks.append(copy("b\(album)-\(number)", "Song \(number)", number: number, format: .flac, album: "Album \(album)")) }
+        }
+        let started = Date()
+        let listed = withoutCopies(tracks)
+        let took = Date().timeIntervalSince(started)
+        XCTAssertEqual(listed.count, 10_000)
+        XCTAssertEqual(songCopies(tracks).count, 1_000)
+        XCTAssertLessThan(took, 0.5, "11,000 tracks took \(took) seconds")
+        print("withoutCopies: 11,000 tracks in \(String(format: "%.1f", took * 1000)) ms")
+    }
+}

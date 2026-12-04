@@ -123,6 +123,7 @@ import app.onepod.core.stationTrack
 import app.onepod.core.storedJson
 import app.onepod.core.stageCopy
 import app.onepod.core.Surface
+import app.onepod.core.withoutCopies
 import androidx.compose.ui.graphics.toArgb
 import java.io.File
 import java.io.FileOutputStream
@@ -407,6 +408,8 @@ class AppModel(context: Context) {
     /**
      * What the music menus list. Downloaded podcast episodes and audiobooks are owned files as well,
      * but they belong under Podcasts and Audiobooks and stay out of Music menus, search, and playlists.
+     * A song held more than once, as two files or as a file and in the phone's own library, is
+     * listed once. The other copies stay in the library, and `resolve` still finds them.
      */
     val tracks: List<Track>
         get() {
@@ -418,7 +421,7 @@ class AppModel(context: Context) {
             // library sort it once.
             tracksMemo?.let { memo -> if (memo.owned === owned && memo.phone === phone && memo.held == held) return memo.value }
             val files = owned.filter { !podcasts.holds(it.id) && !it.isAudiobook }
-            val value = files + phone
+            val value = withoutCopies(files + phone)
             tracksMemo = TracksMemo(owned, phone, held, value)
             return value
         }
