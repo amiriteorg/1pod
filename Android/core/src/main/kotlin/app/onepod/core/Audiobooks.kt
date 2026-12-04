@@ -24,3 +24,10 @@ data class AudioChapter(val title: String, val start: Double, val duration: Doub
         fun of(title: String, start: Double, duration: Double = 0.0) = AudioChapter(title, maxOf(0.0, start), maxOf(0.0, duration))
     }
 }
+
+/** Stable identifier for one audiobook on the navigation stack and in bookmarks. */
+@Serializable
+data class BookKey(val author: String, val title: String) {
+    /** Stable dictionary key for storing resume bookmarks on disk. */
+    val storageKey: String get() = author.lowercase() + "\u001F" + title.lowercase()
+}
