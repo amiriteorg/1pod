@@ -195,6 +195,27 @@ class LibraryStoreTests {
         assertFailsWith<Throwable> { reopened.fileURL(id) }
     }
 
+    @Test fun testAnEmptyLibraryInMemoryStandsInForOneThatCannotOpen() {
+        // Where the library's folder should be there is a file: the library on disk cannot open.
+        val parent = Fixture.makeRoot()
+        val blocked = File(parent, "1Pod")
+        blocked.writeText("not a folder")
+        assertFailsWith<Throwable> { LibraryStore(blocked) }
+
+        val spare = File(System.getProperty("java.io.tmpdir"), "1Pod-unopened")
+        spare.deleteRecursively()
+        val stand = LibraryStore.inMemory()
+        assertEquals(emptyList(), stand.ownedTracks())
+        assertNull(stand.loadCheckpoint())
+        assertEquals(PlayerSettings(), stand.loadSettings())
+        // What is set while the app runs is held, in memory only.
+        stand.saveSettings(PlayerSettings().copy(shuffle = ShuffleMode.songs))
+        assertEquals(ShuffleMode.songs, stand.loadSettings().shuffle)
+        assertFalse(spare.exists(), "nothing is written to disk")
+        assertEquals("not a folder", blocked.readText(), "what stood in the way is left as it was")
+        assertEquals(emptyList(), LibraryStore.inMemory().ownedTracks(), "each is empty, whatever another held")
+    }
+
     @Test fun testUnsupportedFileAndFolderListing() {
         val root = Fixture.makeRoot()
         val store = LibraryStore(root)

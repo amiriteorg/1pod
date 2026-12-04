@@ -85,6 +85,22 @@ public final class LibraryStore {
         try recover()
     }
 
+    /// An empty library held in memory, for when the one on disk cannot be opened. The app can
+    /// start with it, but nothing added to it would be kept, so nothing should be added. Making it
+    /// touches no disk, so it cannot fail as the library on disk did.
+    public static func inMemory() -> LibraryStore {
+        LibraryStore(memory: FileManager.default.temporaryDirectory.appendingPathComponent("1Pod-unopened", isDirectory: true))
+    }
+
+    private init(memory root: URL) {
+        self.root = root
+        files = POSIXFileStaging(root: root)
+        mintID = LibraryStore.defaultMint
+        artworkBudget = .standard
+        sql = SQL(memory: ())
+        try? migrate()
+    }
+
     public func close() { sql.close() }
 
     public func `import`(_ sources: [ImportSource]) throws -> ImportReport {

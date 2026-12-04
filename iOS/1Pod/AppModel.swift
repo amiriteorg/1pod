@@ -23,6 +23,9 @@ private struct StagedFile: Sendable {
 @Observable
 final class AppModel {
     let store: LibraryStore
+    /// False when the library on disk could not be opened. An empty one in memory stands in, which
+    /// keeps nothing, so nothing is added to it; the next launch tries the library on disk again.
+    let libraryOpened: Bool
     let playback: PlaybackController
     let extras: Extras
     let podcasts: PodcastLibrary
@@ -256,16 +259,20 @@ final class AppModel {
     }
 
     init() {
-        let support = (try? FileManager.default.url(
+        let support = try? FileManager.default.url(
             for: .applicationSupportDirectory,
             in: .userDomainMask,
             appropriateFor: nil,
             create: true
-        )) ?? FileManager.default.temporaryDirectory
-        let root = support.appendingPathComponent("1Pod", isDirectory: true)
-        let store = (try? LibraryStore(root: root)) ?? (try! LibraryStore(root: FileManager.default.temporaryDirectory.appendingPathComponent("1Pod", isDirectory: true)))
+        )
+        let root = (support ?? FileManager.default.temporaryDirectory).appendingPathComponent("1Pod", isDirectory: true)
+        // Without a place to keep it, or when it cannot be opened, the library is not quietly
+        // replaced by a temporary one that would be lost: see `libraryOpened`.
+        let opened = support == nil ? nil : try? LibraryStore(root: root)
+        let store = opened ?? LibraryStore.inMemory()
         let engine = AVPlayerEngine()
         self.store = store
+        self.libraryOpened = opened != nil
         self.extras = Extras(root: root)
         self.podcasts = PodcastLibrary(root: root)
         self.lookup = Lookup(root: root)
@@ -432,6 +439,16 @@ final class AppModel {
             appleLibrary.start(includeCloud: settings.appleMusicCloud, userRequested: false)
         }
         fillCovers()
+        if !libraryOpened { notice = Self.unopenedNotice }
+    }
+
+    private static let unopenedNotice = "Could not open your library. Close 1Pod and open it again to retry."
+
+    /// Whether something can be added to the library. When it could not be opened, nothing is:
+    /// the empty one standing in keeps nothing, and the work would be lost. The listener is told.
+    private func canAddToLibrary() -> Bool {
+        if !libraryOpened { notice = Self.unopenedNotice }
+        return libraryOpened
     }
 
     private static var importScratch: URL {
@@ -575,6 +592,8 @@ final class AppModel {
         haptics.strength = Float(navigation.settings.hapticStrength.scale)
         feel(step.effect.feedback, command: command, moved: step.state != before)
         switch step.effect.present {
+        case .some where !canAddToLibrary():
+            break
         case .files:
             importAsAudiobook = false
             showFileImporter = true
@@ -1512,6 +1531,7 @@ final class AppModel {
         }
         // The episode chosen last plays when it arrives, also one chosen again while it is on its
         // way. Asked for twice, it is still downloaded once. Anything started meanwhile wins.
+        guard canAddToLibrary() else { return }
         newStart()
         playWhenDownloaded = episode.id
         podcasts.download(episode, from: show)
@@ -2651,7 +2671,7 @@ final class AppModel {
     /// off. One picked while another is being kept waits its turn.
     private func keepOnPhone(_ place: ServerPlace) {
         let songs = server.songs(place)
-        guard !songs.isEmpty else { return }
+        guard !songs.isEmpty, canAddToLibrary() else { return }
         switch keepLine.add(place.key, songs) {
         case .started(let entry):
             keep(entry)
@@ -2871,6 +2891,7 @@ final class AppModel {
     /// Copies every audio file in a server folder, and the folders inside it, into the library.
     /// One picked while another is being added waits its turn.
     private func addCloudFolder(_ path: String) {
+        guard canAddToLibrary() else { return }
         let name = (path as NSString).lastPathComponent
         switch folderLine.add(path, navigation.page) {
         case .started(let entry):
@@ -3068,6 +3089,7 @@ final class AppModel {
 
     func importPicked(_ result: Result<[URL], Error>, asAudiobook: Bool = false) {
         importAsAudiobook = false
+        guard canAddToLibrary() else { return }
         let urls: [URL]
         switch result {
         case .success(let picked): urls = picked

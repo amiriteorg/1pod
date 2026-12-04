@@ -199,6 +199,12 @@ class AppModel(context: Context) {
     private fun task(block: suspend CoroutineScope.() -> Unit): Job = scope.launch(Dispatchers.Main, block = block)
 
     val store: LibraryStore
+
+    /**
+     * False when the library on disk could not be opened. An empty one in memory stands in, which
+     * keeps nothing, so nothing is added to it; the next launch tries the library on disk again.
+     */
+    val libraryOpened: Boolean
     val playback: PlaybackController
     val extras: Extras
     val podcasts: PodcastLibrary
@@ -515,11 +521,15 @@ class AppModel(context: Context) {
 
     init {
         val root = File(app.filesDir, "1Pod")
-        store = try {
+        // When it cannot be opened, the library is not quietly replaced by a temporary one that
+        // would be lost: see `libraryOpened`.
+        val opened = try {
             LibraryStore(root)
         } catch (_: Exception) {
-            LibraryStore(File(File(app.cacheDir, "tmp"), "1Pod"))
+            null
         }
+        store = opened ?: LibraryStore.inMemory()
+        libraryOpened = opened != null
         engine = MediaEngine(app)
         extras = Extras(root, app)
         podcasts = PodcastLibrary(app, root)
@@ -654,6 +664,16 @@ class AppModel(context: Context) {
         importScratch.deleteRecursively()
         if (settings.mediaLibrary && phoneLibrary.isAuthorized) phoneLibrary.start(userRequested = false)
         fillCovers()
+        if (!libraryOpened) notice = unopenedNotice
+    }
+
+    /**
+     * Whether something can be added to the library. When it could not be opened, nothing is: the
+     * empty one standing in keeps nothing, and the work would be lost. The listener is told.
+     */
+    private fun canAddToLibrary(): Boolean {
+        if (!libraryOpened) notice = unopenedNotice
+        return libraryOpened
     }
 
     private val importScratch: File get() = File(File(app.cacheDir, "tmp"), "1Pod-import")
@@ -782,7 +802,7 @@ class AppModel(context: Context) {
         if (navigation.settings.shuffle != before.settings.shuffle) reorderQueue()
         haptics.strength = navigation.settings.hapticStrength.scale.toFloat()
         feel(step.effect.feedback, command, moved = step.state != before)
-        when (step.effect.present) {
+        when (if (step.effect.present != null && !canAddToLibrary()) null else step.effect.present) {
             ImportPresentation.files -> {
                 importAsAudiobook = false
                 showFileImporter = true
@@ -1737,6 +1757,7 @@ class AppModel(context: Context) {
         }
         // The episode chosen last plays when it arrives, also one chosen again while it is on its
         // way. Asked for twice, it is still downloaded once. Anything started meanwhile wins.
+        if (!canAddToLibrary()) return
         newStart()
         playWhenDownloaded = episode.id
         podcasts.download(episode, show)
@@ -2746,7 +2767,7 @@ class AppModel(context: Context) {
      */
     private fun keepOnPhone(place: ServerPlace) {
         val songs = server.songs(place)
-        if (songs.isEmpty()) return
+        if (songs.isEmpty() || !canAddToLibrary()) return
         val (line, joined) = keepLine.add(place.key, songs)
         keepLine = line
         when (joined) {
@@ -2991,6 +3012,7 @@ class AppModel(context: Context) {
      * One picked while another is being added waits its turn.
      */
     private fun addCloudFolder(path: String) {
+        if (!canAddToLibrary()) return
         val name = path.substringAfterLast('/')
         val (line, joined) = folderLine.add(path, navigation.page)
         folderLine = line
@@ -3204,6 +3226,7 @@ class AppModel(context: Context) {
      */
     fun importPicked(result: Result<List<Uri>>, asAudiobook: Boolean = false) {
         importAsAudiobook = false
+        if (!canAddToLibrary()) return
         val uris = result.getOrElse {
             notice = "Could not read this selection."
             return
@@ -3756,6 +3779,8 @@ class AppModel(context: Context) {
     }
 
     companion object {
+        private const val unopenedNotice = "Could not open your library. Close 1Pod and open it again to retry."
+
         /** The icons offered in Settings. The first is the default. */
         val icons: List<AppIconChoice> = listOf(
             AppIconChoice("launch", null, "LCD"), AppIconChoice("night", "AppIcon-Night", "Night"),

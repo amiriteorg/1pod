@@ -173,6 +173,29 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertThrowsError(try reopened.fileURL(for: id))
     }
 
+    func testAnEmptyLibraryInMemoryStandsInForOneThatCannotOpen() throws {
+        // Where the library's folder should be there is a file: the library on disk cannot open.
+        let parent = try Fixture.makeRoot()
+        let blocked = parent.appendingPathComponent("1Pod")
+        try Data("not a folder".utf8).write(to: blocked)
+        XCTAssertThrowsError(try LibraryStore(root: blocked))
+
+        let spare = FileManager.default.temporaryDirectory.appendingPathComponent("1Pod-unopened", isDirectory: true)
+        try? FileManager.default.removeItem(at: spare)
+        let stand = LibraryStore.inMemory()
+        XCTAssertEqual(try stand.ownedTracks(), [])
+        XCTAssertNil(try stand.loadCheckpoint())
+        XCTAssertEqual(try stand.loadSettings(), PlayerSettings())
+        // What is set while the app runs is held, in memory only.
+        var settings = PlayerSettings()
+        settings.shuffle = .songs
+        try stand.saveSettings(settings)
+        XCTAssertEqual(try stand.loadSettings().shuffle, .songs)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: spare.path), "nothing is written to disk")
+        XCTAssertEqual(try Data(contentsOf: blocked), Data("not a folder".utf8), "what stood in the way is left as it was")
+        XCTAssertEqual(try LibraryStore.inMemory().ownedTracks(), [], "each is empty, whatever another held")
+    }
+
     func testUnsupportedFileAndFolderListing() throws {
         let root = try Fixture.makeRoot()
         let store = try LibraryStore(root: root)

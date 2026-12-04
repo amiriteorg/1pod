@@ -16,12 +16,8 @@ import androidx.sqlite.driver.bundled.SQLITE_OPEN_READWRITE
 // does, and the same code runs on Android and on the JVM. Whatever SQLite refuses is
 // `LibraryError.CorruptIndex`, as it is in Swift. The JVM has no deinit: call `close`.
 
-internal class SQL(path: String) {
-    private var db: SQLiteConnection? = try {
-        BundledSQLiteDriver().open(path, SQLITE_OPEN_CREATE or SQLITE_OPEN_READWRITE or SQLITE_OPEN_FULLMUTEX)
-    } catch (_: SQLiteException) {
-        throw LibraryError.CorruptIndex
-    }
+internal class SQL private constructor(private var db: SQLiteConnection?, strict: Boolean) {
+    constructor(path: String) : this(open(path), strict = true)
 
     init {
         try {
@@ -30,9 +26,31 @@ internal class SQL(path: String) {
             // What sqlite3_busy_timeout sets.
             execute("PRAGMA busy_timeout = 2000")
         } catch (error: LibraryError) {
-            close()
-            throw error
+            if (strict) {
+                close()
+                throw error
+            }
         }
+    }
+
+    companion object {
+        private const val flags = SQLITE_OPEN_CREATE or SQLITE_OPEN_READWRITE or SQLITE_OPEN_FULLMUTEX
+
+        private fun open(path: String): SQLiteConnection = try {
+            BundledSQLiteDriver().open(path, flags)
+        } catch (_: SQLiteException) {
+            throw LibraryError.CorruptIndex
+        }
+
+        /** SQLite in memory, which touches no disk. If even that cannot be had, every statement fails. */
+        fun inMemory(): SQL = SQL(
+            try {
+                BundledSQLiteDriver().open(":memory:", flags)
+            } catch (_: Exception) {
+                null
+            },
+            strict = false,
+        )
     }
 
     fun close() {
