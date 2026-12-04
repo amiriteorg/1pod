@@ -50,6 +50,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.activity.compose.BackHandler
+import app.onepod.core.NavCommand
+import app.onepod.core.Page
 import app.onepod.core.PlayerSettings
 import kotlin.math.max
 
@@ -57,6 +60,12 @@ import kotlin.math.max
 @Composable
 fun RootView(model: AppModel) {
     val settings = model.navigation.settings
+    // The system's Back does what MENU does: a page back. On the home menu it is not taken, so Back
+    // leaves the app as it does anywhere, with the system's predictive animation from Android 14.
+    val navigation = model.navigation
+    BackHandler(enabled = navigation.page !is Page.Home || navigation.backStack.isNotEmpty()) {
+        model.send(NavCommand.Menu)
+    }
     RootView(settings = settings, wantsKeyboard = model.wantsKeyboard) { layout, place ->
         // The player is laid out in one place and at one size, and moved from there whole. Its text
         // keeps its size whatever the system's text size is; the sheets around it follow that.
