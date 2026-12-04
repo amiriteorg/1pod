@@ -18,6 +18,24 @@ object Fixture {
     }
 }
 
+/** Ported from Support.swift: an engine the tests move by hand. */
+class ManualEngine : PlaybackEngine {
+    override var isPlaying = false
+    override var position = 0.0
+    override var duration = 30.0
+    override var loadedURL: String? = null
+
+    override fun load(url: String) {
+        loadedURL = url
+        position = 0.0
+        isPlaying = false
+    }
+
+    override fun play() { isPlaying = true }
+    override fun pause() { isPlaying = false }
+    override fun seek(to: Double) { position = to }
+}
+
 fun id(raw: String): TrackID = TrackID.of(raw) ?: error("Not a track id: $raw")
 
 fun sampleTrack(
