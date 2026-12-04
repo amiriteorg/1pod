@@ -90,6 +90,7 @@ import app.onepod.core.chapterIndex
 import app.onepod.core.chapterSkipTarget
 import app.onepod.core.coverCacheKey
 import app.onepod.core.coverNames
+import app.onepod.core.currentLyricLine
 import app.onepod.core.describeTrack
 import app.onepod.core.episodeFileName
 import app.onepod.core.episodeTrack
@@ -100,6 +101,7 @@ import app.onepod.core.groupAudiobooks
 import app.onepod.core.importNotice
 import app.onepod.core.isStationList
 import app.onepod.core.listedTracks
+import app.onepod.core.lyricsCanBeAsked
 import app.onepod.core.mediaLibraryNotice
 import app.onepod.core.mediaLibraryPersistentID
 import app.onepod.core.menuRows
@@ -192,6 +194,7 @@ class AppModel(context: Context) {
     val lookup: Lookup
     val cloud = CloudLibrary(app)
     val server = MusicServer(app)
+    val lyrics = LyricsServer(app)
     val phoneLibrary = PhoneLibrary(app)
     private var pendingMediaSettings = false
 
@@ -200,6 +203,9 @@ class AppModel(context: Context) {
 
     /** Shows the sheet for typing a Nextcloud address. */
     var showCloudSetup by mutableStateOf(false)
+
+    /** Shows the sheet for turning Lyrics on with the address of a Lyrica server. */
+    var showLyricsSetup by mutableStateOf(false)
 
     /** The icon in use: null is the default, otherwise the name of its set. */
     var iconSet by mutableStateOf(AppIcons.current(app))
@@ -307,6 +313,17 @@ class AppModel(context: Context) {
     var rating by mutableStateOf(false)
         private set
     private var ratingIdle: Job? = null
+
+    /** True while Now Playing shows the song's lyrics, the step after the stars when Lyrics is on. */
+    var lyricsShown by mutableStateOf(false)
+        private set
+
+    /**
+     * The line the wheel has moved the lyrics to, for the song it was moved on. Timed lyrics go
+     * back to following the song a few seconds after the wheel stops.
+     */
+    private var lyricsScroll by mutableStateOf<Pair<TrackID, Int>?>(null)
+    private var lyricsIdle: Job? = null
     private var screenBrightness by mutableDoubleStateOf(1.0)
     private val historyFile: File
 
@@ -557,6 +574,7 @@ class AppModel(context: Context) {
             val page = navigation.page
             if (server.account != null && page is Page.Server) server.list(page.place)
         }
+        lyrics.onConnect = { server -> turnOnLyrics(server) }
         podcasts.onFailed = { episode -> notice = "Could not download ${episode.title}." }
         screenBrightness = readBrightness()
         app.contentResolver.registerContentObserver(
@@ -688,6 +706,7 @@ class AppModel(context: Context) {
             }
         }
         if (handleRating(command)) return
+        if (handleLyrics(command)) return
         if (command is NavCommand.Hold && holdOnAppPage()) return
         if (handleAppPages(command)) return
         val before = navigation
@@ -755,7 +774,10 @@ class AppModel(context: Context) {
             (before.page as? Page.Extra)?.let { extras.close(it.app) }
             (navigation.page as? Page.Extra)?.let { extras.open(it.app) }
             if (!navigation.page.isSearch) wantsKeyboard = false
-            if (navigation.page !is Page.NowPlaying) rating = false
+            if (navigation.page !is Page.NowPlaying) {
+                rating = false
+                lyricsShown = false
+            }
             when (val page = navigation.page) {
                 is Page.ArtistInfo -> if (navigation.settings.lookup) lookup.findArtist(page.name)
                 is Page.Cloud -> cloud.list(page.path)
@@ -834,6 +856,7 @@ class AppModel(context: Context) {
         is Page.Icons -> icons.map {
             LCDRow(title = it.title, hint = if (it.set == iconSet) "✓" else "", thumb = LCDRow.Thumb.Image(AppIcons.preview(app, it.key)))
         }
+        is Page.Labs -> listOf(LCDRow(title = "Lyrics", hint = if (navigation.settings.lyricsServer == null) "Off" else "On"))
         is Page.PodcastSearch, is Page.Search, is Page.ArtistInfo, Page.About -> emptyList()
         else -> menuRows(page, tracks, navigation.collection, navigation.settings).map { LCDRow(title = it.title, hint = it.hint) }
     }
@@ -973,6 +996,8 @@ class AppModel(context: Context) {
                 }
                 NavCommand.Select -> {
                     rating = false
+                    // With Lyrics on, the stars give way to the song's words.
+                    currentTrack?.let { if (lyricsAvailable(it)) openLyrics(it) }
                     pressFeedback()
                     true
                 }
@@ -998,6 +1023,112 @@ class AppModel(context: Context) {
             delay(5000)
             rating = false
         }
+    }
+
+    // MARK: Lyrics
+
+    /**
+     * Whether Now Playing can show this song's lyrics: Lyrics is on, and the song is one the
+     * server is asked about. Stations, episodes, audiobooks and the demo songs have none.
+     */
+    fun lyricsAvailable(track: Track): Boolean =
+        navigation.settings.lyricsServer != null && lyricsCanBeAsked(track, isEpisode = podcasts.holds(track.id))
+
+    /** True while Now Playing shows lyrics in place of the progress bar and the cover. */
+    val showsLyrics: Boolean
+        get() {
+            if (!lyricsShown || navigation.page !is Page.NowPlaying) return false
+            val track = shownTrack ?: return false
+            return lyricsAvailable(track)
+        }
+
+    /** What is known about a song's lyrics, for the LCD. */
+    fun lyricsState(track: Track): LyricsServer.State? = lyrics.state(track)
+
+    /** The line the wheel moved to on this song, if it has been turned since the song came up. */
+    fun lyricsLine(track: Track): Int? = lyricsScroll?.takeIf { it.first == track.id }?.second
+
+    private fun openLyrics(track: Track) {
+        lyricsShown = true
+        lyricsScroll = null
+        wantLyrics(track, again = true)
+    }
+
+    /**
+     * Asks for a song's lyrics when the lyrics screen shows it, and for the next song in the list,
+     * so its words are there when it comes up. Nothing else is asked ahead.
+     */
+    fun wantLyrics(track: Track, again: Boolean = false) {
+        val server = navigation.settings.lyricsServer ?: return
+        if (!lyricsAvailable(track)) return
+        lyrics.load(track, server, again)
+        val list = playingList
+        val at = list.indexOfFirst { it.id == track.id }
+        val next = if (at >= 0) list.getOrNull(at + 1) else null
+        if (next != null && lyricsAvailable(next)) lyrics.load(next, server)
+    }
+
+    /**
+     * The wheel scrolls the words. Pressing the center goes back to the progress bar. Everything
+     * else does what it does on Now Playing, and a change of song keeps the lyrics up.
+     */
+    private fun handleLyrics(command: NavCommand): Boolean {
+        if (!lyricsShown) return false
+        val track = currentTrack
+        if (navigation.page !is Page.NowPlaying || track == null || !lyricsAvailable(track)) {
+            lyricsShown = false
+            return false
+        }
+        return when (command) {
+            is NavCommand.Wheel -> {
+                val words = (lyrics.state(track) as? LyricsServer.State.Found)?.lyrics
+                if (words == null || words.lines.isEmpty()) {
+                    if (navigation.settings.haptics) haptics.bump()
+                    return true
+                }
+                val following = if (words.isTimed) currentLyricLine(words, playingMillis(track)) ?: 0 else 0
+                val from = lyricsLine(track) ?: following
+                val to = min(max(from + command.steps, 0), words.lines.size - 1)
+                lyricsScroll = track.id to to
+                if (to != from) tickFeedback() else if (navigation.settings.haptics) haptics.bump()
+                if (words.isTimed) followSongWhenIdle()
+                true
+            }
+            NavCommand.Select -> {
+                lyricsShown = false
+                lyricsScroll = null
+                pressFeedback()
+                true
+            }
+            else -> false
+        }
+    }
+
+    /** Where the song is, in milliseconds, when it is the one loaded. Another song is at its start. */
+    fun playingMillis(track: Track): Int = if (playback.track?.id == track.id) (max(0.0, elapsed) * 1000).toInt() else 0
+
+    private fun followSongWhenIdle() {
+        lyricsIdle?.cancel()
+        lyricsIdle = task {
+            delay(4000)
+            lyricsScroll = null
+        }
+    }
+
+    /** The sheet found a Lyrica server at the address. It is kept with the settings. */
+    private fun turnOnLyrics(server: String) {
+        updateSettings { it.copy(lyricsServer = server) }
+        attempt { store.saveSettings(navigation.settings) }
+        showLyricsSetup = false
+    }
+
+    /** Lyrics off: the address is forgotten, and so is every answer kept from the server. */
+    private fun turnOffLyrics() {
+        updateSettings { it.copy(lyricsServer = null) }
+        attempt { store.saveSettings(navigation.settings) }
+        lyrics.forget()
+        lyricsShown = false
+        lyricsScroll = null
     }
 
     // MARK: Night dim
@@ -1301,6 +1432,19 @@ class AppModel(context: Context) {
                     icons.getOrNull(page.index)?.let { useIcon(it.set) }
                 } else {
                     moveRow(steps, icons.size)
+                }
+                return true
+            }
+
+            is Page.Labs -> {
+                if (isSelect) {
+                    pressFeedback()
+                    // Lyrics, the one row. Turning it on asks for the server's address first.
+                    if (page.index == 0) {
+                        if (navigation.settings.lyricsServer == null) showLyricsSetup = true else turnOffLyrics()
+                    }
+                } else {
+                    moveRow(steps, 1)
                 }
                 return true
             }

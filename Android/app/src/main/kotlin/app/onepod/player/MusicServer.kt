@@ -18,6 +18,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import app.onepod.core.Lyrics
+import app.onepod.core.LyricsAnswer
+import app.onepod.core.LyricsCacheEntry
 import app.onepod.core.ServerAccount
 import app.onepod.core.ServerAlbum
 import app.onepod.core.ServerFailure
@@ -25,8 +28,17 @@ import app.onepod.core.ServerPlace
 import app.onepod.core.ServerResult
 import app.onepod.core.ServerSong
 import app.onepod.core.ServerStation
+import app.onepod.core.Track
+import app.onepod.core.isLyricaHealthy
 import app.onepod.core.isStationList
+import app.onepod.core.lyricaHealthURL
+import app.onepod.core.lyricaRequestURL
+import app.onepod.core.lyricaServerURL
+import app.onepod.core.lyricsCacheEntryIsFresh
+import app.onepod.core.lyricsCacheFileName
+import app.onepod.core.lyricsQuery
 import app.onepod.core.musicServerURL
+import app.onepod.core.parseLyricaReply
 import app.onepod.core.parseServerAlbum
 import app.onepod.core.parseServerAlbums
 import app.onepod.core.parseServerArtist
@@ -625,4 +637,233 @@ fun ServerSetupSheet(
         }
     }
     LaunchedEffect(Unit) { runCatching { addressField.requestFocus() } }
+}
+
+// MARK: Lyrics
+
+/**
+ * Lyrics from a Lyrica server the listener runs: Settings › Labs › Lyrics. A song's artist and
+ * title go to that one server over HTTPS, and nothing else does: only when the listener opens
+ * the song's lyrics, and for the song after it in the list, so a change of song finds its words
+ * ready. Answers are kept in the app's caches by track id; "none" is believed for a day. Runs on
+ * the main thread.
+ */
+class LyricsServer internal constructor(
+    cacheRoot: File,
+    private val scope: CoroutineScope,
+) {
+    constructor(context: Context) : this(context.cacheDir, mainScope())
+
+    /** What the LCD shows for a song. */
+    sealed interface State {
+        data object Loading : State
+        data class Found(val lyrics: Lyrics) : State
+        data object NotFound : State
+        data object Failed : State
+    }
+
+    /** An answer for this session. `entry` is the kept answer behind a found or none, to know when a none has run out. */
+    data class Remembered(val state: State, val entry: LyricsCacheEntry? = null)
+
+    var checking by mutableStateOf(false)
+        private set
+
+    /** What the sheet says under its button. */
+    var note by mutableStateOf("")
+        private set
+
+    /** Answers for this session, by track and the names it was asked with. */
+    var states by mutableStateOf<Map<String, Remembered>>(emptyMap())
+        private set
+
+    /** Called with the address once it has answered as a Lyrica server. */
+    var onConnect: ((String) -> Unit)? = null
+
+    private val cache = File(cacheRoot, "1Pod-lyrics")
+    private var check: Job? = null
+    private val asking = HashMap<String, Job>()
+
+    init {
+        cache.mkdirs()
+    }
+
+    // MARK: Turning it on
+
+    fun connect(typed: String) {
+        val server = lyricaServerURL(typed)
+        if (server == null) {
+            note = if (trimmingSpaces(typed).lowercase().startsWith("http://")) {
+                "The address has to start with https."
+            } else {
+                "That does not look like a server address."
+            }
+            return
+        }
+        check?.cancel()
+        checking = true
+        val name = hostOf(server) ?: "the server"
+        note = "Contacting $name…"
+        check = scope.launch {
+            try {
+                val url = lyricaHealthURL(server)
+                val reply = url?.let { tryOrNull { Requests.data(it, headers = headers, timeout = 65.0) } }
+                if (reply == null) {
+                    note = "Could not reach $name."
+                    return@launch
+                }
+                if (!isLyricaHealthy(reply.body, reply.status)) {
+                    note = "That address answered, but not as a Lyrica server."
+                    return@launch
+                }
+                note = ""
+                onConnect?.invoke(server)
+            } finally {
+                checking = false
+            }
+        }
+    }
+
+    fun cancelCheck() {
+        check?.cancel()
+        checking = false
+        note = ""
+    }
+
+    /** Lyrics was turned off: every answer is let go, and nothing more is asked. */
+    fun forget() {
+        cancelCheck()
+        for (job in asking.values) job.cancel()
+        asking.clear()
+        states = emptyMap()
+        cache.deleteRecursively()
+        cache.mkdirs()
+    }
+
+    // MARK: Asking
+
+    private fun key(track: Track): String? = lyricsQuery(track)?.let { "${track.id.rawValue}\n${it.artist}\n${it.title}" }
+
+    /** What is known about a song's lyrics, or null when nothing has been asked yet. */
+    fun state(track: Track): State? {
+        val known = key(track)?.let { states[it] } ?: return null
+        val entry = known.entry
+        if (entry != null && !lyricsCacheEntryIsFresh(entry, track, now())) return null
+        return known.state
+    }
+
+    /**
+     * Finds a song's lyrics: in memory, then in the caches, then on the server. A failure is asked
+     * again only when `again` is set, which is when the listener opens the lyrics.
+     */
+    fun load(track: Track, server: String, again: Boolean = false) {
+        val key = key(track) ?: return
+        val query = lyricsQuery(track) ?: return
+        if (key in asking) return
+        when (state(track)) {
+            is State.Found, State.NotFound, State.Loading -> return
+            State.Failed -> if (!again) return
+            null -> {}
+        }
+        states = states + (key to Remembered(State.Loading))
+        val file = File(cache, lyricsCacheFileName(track.id))
+        asking[key] = scope.launch {
+            try {
+                val kept = withContext(Dispatchers.IO) {
+                    readOrNull(file)?.let { bytes ->
+                        try {
+                            storedJson.decodeFromString(LyricsCacheEntry.serializer(), bytes.toString(Charsets.UTF_8))
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                }
+                if (kept != null && lyricsCacheEntryIsFresh(kept, track, now())) {
+                    remember(key, kept)
+                    return@launch
+                }
+                val url = lyricaRequestURL(server, query.artist, query.title)
+                val reply = url?.let { tryOrNull { Requests.data(it, headers = headers, timeout = 65.0) } }
+                if (reply == null) {
+                    states = states + (key to Remembered(State.Failed))
+                    return@launch
+                }
+                val lyrics = when (val answer = withContext(Dispatchers.Default) { parseLyricaReply(reply.body) }) {
+                    is LyricsAnswer.Found -> answer.lyrics
+                    LyricsAnswer.NotFound -> null
+                    LyricsAnswer.Failed -> {
+                        states = states + (key to Remembered(State.Failed))
+                        return@launch
+                    }
+                }
+                val entry = LyricsCacheEntry(track = track.id.rawValue, artist = query.artist, title = query.title, savedAt = now(), lyrics = lyrics)
+                remember(key, entry)
+                val encoded = storedJson.encodeToString(LyricsCacheEntry.serializer(), entry).toByteArray(Charsets.UTF_8)
+                withContext(Dispatchers.IO) { writeAtomically(file, encoded) }
+            } finally {
+                if (asking[key] === coroutineContext[Job]) asking.remove(key)
+            }
+        }
+    }
+
+    private fun remember(key: String, entry: LyricsCacheEntry) {
+        val state = entry.lyrics?.let { State.Found(it) } ?: State.NotFound
+        states = states + (key to Remembered(state, entry))
+    }
+
+    private fun now(): Long = System.currentTimeMillis()
+
+    private companion object {
+        val headers = listOf("User-Agent" to "1Pod")
+    }
+}
+
+/**
+ * Typing an address with a click wheel would be unkind, so turning Lyrics on is not on the LCD.
+ * A dialog over the player, showing what `LyricsServer` says. `onConnect` is given the address.
+ * `onCancel` stops the check and closes it; `onClose` only closes it, and is called by itself once
+ * Lyrics is on.
+ */
+@Composable
+fun LyricsSetupSheet(
+    checking: Boolean,
+    note: String,
+    server: String?,
+    onConnect: (String) -> Unit,
+    onCancel: () -> Unit,
+    onClose: () -> Unit,
+) {
+    var address by rememberSaveable { mutableStateOf("") }
+    val typing = remember { FocusRequester() }
+    ClosesOnSignIn(server, onClose)
+    SetupSheet(title = "Lyrics", onCancel = onCancel, onDismiss = onClose) { style ->
+        SheetSection(
+            style,
+            header = "Your Lyrica server",
+            footer = "Lyrica is a lyrics server you run yourself. When you open the lyrics for a song, 1Pod sends this server the song's artist and title, and nothing else. The address has to start with https.",
+        ) {
+            SheetField(
+                style,
+                value = address,
+                onValueChange = { address = it },
+                placeholder = "lyrics.example.org",
+                keyboard = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                    keyboardType = KeyboardType.Uri,
+                    imeAction = ImeAction.Go,
+                ),
+                actions = KeyboardActions(onGo = { onConnect(address) }),
+                modifier = Modifier.focusRequester(typing),
+            )
+        }
+        SheetSection(style, footer = note) {
+            SheetButton(
+                style,
+                title = if (checking) "Checking…" else "Turn on Lyrics",
+                enabled = !checking && !isBlankSpaces(address),
+                onClick = { onConnect(address) },
+            )
+        }
+    }
+    LaunchedEffect(Unit) { runCatching { typing.requestFocus() } }
 }
