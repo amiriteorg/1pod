@@ -188,7 +188,9 @@ public func recordPlay(_ history: inout PlayHistory, track: TrackID, atMillis: I
 }
 
 /// The tracks in a smart playlist. `tracks` is in the order it was added, oldest first.
-/// `day` is days since 1970. Today's Mix is the same all day and different tomorrow.
+/// `day` is days since 1970, counted from local midnight: see `localDay`. Today's Mix drawn
+/// here follows the history, so it changes after a play. The Playlists page shows it as
+/// `madePlaylists` keeps it, the same all day and different tomorrow.
 public func smartPlaylist(
     _ kind: SmartPlaylist,
     tracks: [Track],
@@ -228,19 +230,23 @@ public func smartPlaylist(
             return lhs.offset < rhs.offset
         }.map(\.element)
     case .todaysMix:
-        return todaysMix(playable, history: history, day: day, limit: min(limit, 25))
+        return weightedDraw(playable, history: history, day: day, limit: min(limit, 25))
     }
     return Array(result.prefix(max(0, limit)))
 }
 
 /// A weighted draw that leans toward what has not been heard lately, then spaced so one
 /// artist does not play twice in a row where that can be avoided.
-private func todaysMix(_ tracks: [Track], history: PlayHistory, day: Int, limit: Int) -> [Track] {
+///
+/// The draw follows the history, so it is a different list after a play. A mix that must hold
+/// for the day is drawn once and kept: see `DailyMixes`. `salt` gives each mix a draw of its
+/// own on the same day; Today's Mix uses none.
+func weightedDraw(_ tracks: [Track], history: PlayHistory, day: Int, salt: UInt64 = 0, limit: Int) -> [Track] {
     guard !tracks.isEmpty, limit > 0 else { return [] }
     // In floating point throughout: a damaged history file can hold any number, and whole-number
     // arithmetic on it would overflow and stop the app.
     let nowMillis = Double(day) * 86_400_000
-    var seed = UInt64(truncatingIfNeeded: day) &* 0x9E37_79B9_7F4A_7C15 | 1
+    var seed = ((UInt64(truncatingIfNeeded: day) &* 0x9E37_79B9_7F4A_7C15) ^ salt) | 1
     func next() -> Double {
         seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
         return (Double(seed >> 11) + 1) / Double(1 << 53)

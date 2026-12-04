@@ -114,6 +114,10 @@ final class AppModel {
     /// not counted a second time when the listener moves on from it.
     private var countedPlay: TrackID?
     private var history: PlayHistory = [:]
+    /// The daily mixes as first drawn today, and where they are kept.
+    @ObservationIgnored private var keptMixes = DailyMixes()
+    private let mixesFile: URL
+    private let madeCache = MadePlaylistsCache()
     /// True while the wheel is setting stars on Now Playing.
     private(set) var rating = false
     private var ratingIdle: Task<Void, Never>?
@@ -242,6 +246,8 @@ final class AppModel {
         self.podcasts = PodcastLibrary(root: root)
         self.lookup = Lookup(root: root)
         self.historyFile = root.appendingPathComponent("history.json")
+        self.mixesFile = root.appendingPathComponent("mixes.json")
+        self.keptMixes = DailyMixes.read(try? Data(contentsOf: mixesFile))
         self.playlistsFile = root.appendingPathComponent("playlists.json")
         self.resumeFile = root.appendingPathComponent("episodes.json")
         if let data = try? Data(contentsOf: resumeFile), let saved = try? JSONDecoder().decode(ResumePoints.self, from: data) {
@@ -697,15 +703,27 @@ final class AppModel {
         return index
     }
 
-    private var today: Int { Int(Date().timeIntervalSince1970 / 86_400) }
+    /// Days since 1970, from midnight where the phone is.
+    private var today: Int { localDay(at: Date(), in: .autoupdatingCurrent) }
+
+    /// The smart playlists and the daily mixes, built once for each day, library and history: the
+    /// page is drawn again at every turn of the wheel. A mix is kept in a file the first time it
+    /// is drawn on a day, so it is the same list until midnight, whatever is played.
+    private var made: MadePlaylists {
+        let before = keptMixes
+        let value = madeCache.playlists(tracks: tracks, history: history, day: today, scope: navigation.collection.rawValue, kept: &keptMixes)
+        if keptMixes != before, let data = keptMixes.encoded() { try? data.write(to: mixesFile, options: .atomic) }
+        return value
+    }
 
     func playlistTracks(_ kind: SmartPlaylist) -> [Track] {
-        smartPlaylist(kind, tracks: tracks, history: history, day: today)
+        made.tracks(kind)
     }
 
     /// Playlists with nothing in them are left off the list.
     private var shownPlaylists: [(kind: SmartPlaylist, tracks: [Track])] {
-        SmartPlaylist.allCases.map { ($0, playlistTracks($0)) }.filter { !$0.tracks.isEmpty }
+        let made = self.made
+        return SmartPlaylist.allCases.map { ($0, made.tracks($0)) }.filter { !$0.tracks.isEmpty }
     }
 
     /// Synced or user-built iTunes playlists that hold owned, playable songs on this iPhone.

@@ -37,6 +37,7 @@ import app.onepod.core.AudiobookBookmarks
 import app.onepod.core.BookKey
 import app.onepod.core.CloudItem
 import app.onepod.core.CollectionKind
+import app.onepod.core.DailyMixes
 import app.onepod.core.DemoCatalog
 import app.onepod.core.DimMode
 import app.onepod.core.EmbeddedArtwork
@@ -50,6 +51,8 @@ import app.onepod.core.ImportSource
 import app.onepod.core.LibraryStore
 import app.onepod.core.LinkProbe
 import app.onepod.core.ListenState
+import app.onepod.core.MadePlaylists
+import app.onepod.core.MadePlaylistsCache
 import app.onepod.core.MediaLibraryPlaylist
 import app.onepod.core.MediaLibraryScan
 import app.onepod.core.NavCommand
@@ -100,6 +103,7 @@ import app.onepod.core.groupAudiobooks
 import app.onepod.core.importNotice
 import app.onepod.core.isStationList
 import app.onepod.core.listedTracks
+import app.onepod.core.localDay
 import app.onepod.core.mediaLibraryNotice
 import app.onepod.core.mediaLibraryPersistentID
 import app.onepod.core.menuRows
@@ -116,7 +120,6 @@ import app.onepod.core.serverTrack
 import app.onepod.core.serverTrackID
 import app.onepod.core.setRating
 import app.onepod.core.shrunkCover
-import app.onepod.core.smartPlaylist
 import app.onepod.core.stagingFailure
 import app.onepod.core.stationAddresses
 import app.onepod.core.stationTrack
@@ -127,6 +130,7 @@ import androidx.compose.ui.graphics.toArgb
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.time.ZoneId
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
@@ -303,6 +307,11 @@ class AppModel(context: Context) {
     private var countedPlay: TrackID? = null
     private var history by mutableStateOf<PlayHistory>(emptyMap())
 
+    /** The daily mixes as first drawn today, and where they are kept. */
+    private var keptMixes = DailyMixes()
+    private val mixesFile: File
+    private val madeCache = MadePlaylistsCache()
+
     /** True while the wheel is setting stars on Now Playing. */
     var rating by mutableStateOf(false)
         private set
@@ -466,6 +475,8 @@ class AppModel(context: Context) {
         podcasts = PodcastLibrary(app, root)
         lookup = Lookup(app, root)
         historyFile = File(root, "history.json")
+        mixesFile = File(root, "mixes.json")
+        keptMixes = readJson(mixesFile) { DailyMixes.read(it) } ?: DailyMixes()
         playlistsFile = File(root, "playlists.json")
         resumeFile = File(root, "episodes.json")
         readJson(resumeFile) { storedJson.decodeFromString(ResumePoints.serializer(), it) }?.let { resumePoints = it }
@@ -871,13 +882,32 @@ class AppModel(context: Context) {
             return index
         }
 
-    private val today: Long get() = System.currentTimeMillis() / 86_400_000
+    /** Days since 1970, from midnight where the phone is. */
+    private val today: Long get() = localDay(System.currentTimeMillis(), ZoneId.systemDefault())
 
-    fun playlistTracks(kind: SmartPlaylist): List<Track> = smartPlaylist(kind, tracks, history, today)
+    /**
+     * The smart playlists and the daily mixes, built once for each day, library and history: the
+     * page is drawn again at every turn of the wheel. A mix is kept in a file the first time it is
+     * drawn on a day, so it is the same list until midnight, whatever is played.
+     */
+    private val made: MadePlaylists
+        get() {
+            val (value, kept) = madeCache.playlists(tracks, history, today, navigation.collection.name, keptMixes)
+            if (kept != keptMixes) {
+                keptMixes = kept
+                writeJson(mixesFile) { kept.encoded() }
+            }
+            return value
+        }
+
+    fun playlistTracks(kind: SmartPlaylist): List<Track> = made.tracks(kind)
 
     /** Playlists with nothing in them are left off the list. */
     private val shownPlaylists: List<Pair<SmartPlaylist, List<Track>>>
-        get() = SmartPlaylist.entries.map { Pair(it, playlistTracks(it)) }.filter { it.second.isNotEmpty() }
+        get() {
+            val made = made
+            return SmartPlaylist.entries.map { Pair(it, made.tracks(it)) }.filter { it.second.isNotEmpty() }
+        }
 
     /** Playlists of the phone's own music library that hold songs 1Pod can play. */
     private val shownMediaPlaylists: List<MediaLibraryPlaylist>

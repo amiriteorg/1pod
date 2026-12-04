@@ -223,11 +223,9 @@ fun recordPlay(history: PlayHistory, track: TrackID, atMillis: Long): PlayHistor
 
 /**
  * The tracks in a smart playlist. `tracks` is in the order it was added, oldest first.
- * `day` is days since 1970. Today's Mix is the same all day and different tomorrow.
- *
- * The iPhone counts the day in UTC, `Int(Date().timeIntervalSince1970 / 86_400)`, so the mix
- * changes at midnight UTC and not at local midnight. The same on Android is
- * `LocalDate.now(ZoneOffset.UTC).toEpochDay()`. A Long, as Swift's Int is 64 bits.
+ * `day` is days since 1970, counted from local midnight: see `localDay`. A Long, as Swift's Int
+ * is 64 bits. Today's Mix drawn here follows the history, so it changes after a play. The
+ * Playlists page shows it as `madePlaylists` keeps it, the same all day and different tomorrow.
  */
 fun smartPlaylist(kind: SmartPlaylist, tracks: List<Track>, history: PlayHistory, day: Long, limit: Int? = null): List<Track> {
     val cap = limit ?: kind.cap
@@ -263,7 +261,7 @@ fun smartPlaylist(kind: SmartPlaylist, tracks: List<Track>, history: PlayHistory
                 else -> lhs.index.compareTo(rhs.index)
             }
         }.map { it.value }
-        SmartPlaylist.todaysMix -> return todaysMix(playable, history, day, minOf(cap, 25))
+        SmartPlaylist.todaysMix -> return weightedDraw(playable, history, day, limit = minOf(cap, 25))
     }
     return result.take(maxOf(0, cap))
 }
@@ -274,16 +272,20 @@ private class MixKey(val key: Double, val offset: Int, val track: Track)
  * A weighted draw that leans toward what has not been heard lately, then spaced so one
  * artist does not play twice in a row where that can be avoided.
  *
+ * The draw follows the history, so it is a different list after a play. A mix that must hold
+ * for the day is drawn once and kept: see `DailyMixes`. `salt` gives each mix a draw of its
+ * own on the same day; Today's Mix uses none.
+ *
  * The draw is the iPhone's, bit for bit: the same seed, the same generator in 64-bit wrapping
  * arithmetic, the same doubles. Only `pow` comes from another maths library, whose last bit can
  * differ; that changes the order only if two keys are within one unit in the last place.
  */
-private fun todaysMix(tracks: List<Track>, history: PlayHistory, day: Long, limit: Int): List<Track> {
+internal fun weightedDraw(tracks: List<Track>, history: PlayHistory, day: Long, salt: Long = 0L, limit: Int): List<Track> {
     if (tracks.isEmpty() || limit <= 0) return emptyList()
     // In floating point throughout: a damaged history file can hold any number, and whole-number
     // arithmetic on it would overflow and stop the app.
     val nowMillis = day.toDouble() * 86_400_000
-    var seed = day * 0x9E37_79B9_7F4A_7C15uL.toLong() or 1L
+    var seed = ((day * 0x9E37_79B9_7F4A_7C15uL.toLong()) xor salt) or 1L
     fun next(): Double {
         seed = seed * 6_364_136_223_846_793_005L + 1_442_695_040_888_963_407L
         return ((seed ushr 11).toDouble() + 1) / (1L shl 53).toDouble()
