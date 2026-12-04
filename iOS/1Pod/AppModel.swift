@@ -224,11 +224,18 @@ final class AppModel {
         // library sort it once. Comparing lists that have not changed costs nothing.
         if let memo = tracksMemo, memo.owned == owned, memo.apple == apple, memo.held == held { return memo.value }
         let files = owned.filter { !podcasts.holds($0.id) && !$0.isAudiobook }
-        let value = withoutCopies(files + apple)
-        tracksMemo = (owned, apple, held, value)
-        return value
+        let copies = SongCopies(files + apple)
+        tracksMemo = (owned, apple, held, copies.listed, copies)
+        return copies.listed
     }
-    @ObservationIgnored private var tracksMemo: (owned: [Track], apple: [Track], held: Int, value: [Track])?
+    @ObservationIgnored private var tracksMemo: (owned: [Track], apple: [Track], held: Int, value: [Track], copies: SongCopies)?
+
+    /// The songs held more than once among those the music menus list, found as the list is made.
+    private var songCopies: SongCopies {
+        guard navigation.collection == .owned else { return .none }
+        _ = tracks
+        return tracksMemo?.copies ?? .none
+    }
 
     /// All owned audiobook tracks (imported `.m4b` files, `Audiobooks/` folders, and iTunes audiobooks).
     var audiobookTracks: [Track] {
@@ -1855,11 +1862,16 @@ final class AppModel {
         publishNowPlaying()
     }
 
-    /// Takes songs off the phone, with everything kept about them.
+    /// Takes songs off the phone, with everything kept about them. A song held more than once goes
+    /// with all its copies, or the next copy would take its place in the list.
     private func deleteFromPhone(_ list: [Track]) {
-        let doomed = list.filter(deletable)
-        guard !doomed.isEmpty else { return }
-        let ids = Set(doomed.map(\.id))
+        let shown = list.filter(deletable)
+        guard !shown.isEmpty else { return }
+        var doomed = shown
+        var ids = Set(shown.map(\.id))
+        for track in shown {
+            for copy in songCopies.copies(of: track) where deletable(copy) && ids.insert(copy.id).inserted { doomed.append(copy) }
+        }
         if let current = playback.track, ids.contains(current.id) {
             playback.clear()
             navigation.selectedTrackID = nil
@@ -1878,7 +1890,10 @@ final class AppModel {
         queueSource?.removeAll { ids.contains($0.id) }
         if let current = playback.track, let queue { playback.moved(to: queue.firstIndex { $0.id == current.id }) }
         owned = Self.labelled((try? store.ownedTracks()) ?? owned, by: podcasts)
-        notice = gone.count == 1 ? "Deleted \(doomed[0].title)" : "Deleted \(gone.count) songs"
+        // Told by the songs the listener chose, not by how many copies each had.
+        let deleted = Set(gone)
+        let songs = shown.filter { track in deleted.contains(track.id) }
+        notice = songs.count == 1 ? "Deleted \(songs[0].title)" : "Deleted \(songs.count) songs"
         persistPlayback()
         publishNowPlaying()
     }

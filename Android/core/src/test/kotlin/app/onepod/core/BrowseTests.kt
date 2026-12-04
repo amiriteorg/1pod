@@ -296,6 +296,31 @@ class SongCopiesTests {
         assertEquals(book, withoutCopies(book))
     }
 
+    @Test fun testEveryCopyOfASongIsKnownWhicheverIsListed() {
+        val tracks = listOf(
+            copy("mp3"),
+            copy("mad", "Mad World", number = 2),
+            copy("flac", "SHOUT", format = AudioFormat.flac),
+            copy("gone", available = false),
+            copy("m4a", format = AudioFormat.m4a),
+            copy("part-1", "Chapter", format = AudioFormat.m4b),
+            copy("part-2", "Chapter", format = AudioFormat.m4b),
+        )
+        val copies = SongCopies(tracks)
+        assertEquals(withoutCopies(tracks), copies.listed)
+        assertEquals(listOf("mad", "flac", "part-1", "part-2"), copies.listed.map { it.id.rawValue })
+        // Whichever copy is held, all of them are the song, the listed one first.
+        for (held in listOf(tracks[0], tracks[2], tracks[3], tracks[4])) {
+            assertEquals(listOf("flac", "mp3", "gone", "m4a"), copies.copies(held).map { it.id.rawValue }, held.id.rawValue)
+        }
+        assertEquals(listOf(tracks[1]), copies.copies(tracks[1]), "a song held once is itself alone")
+        assertEquals(listOf(tracks[5]), copies.copies(tracks[5]), "parts of a book are not copies")
+        val flac = tracks[2].id
+        assertEquals(mapOf(tracks[0].id to flac, tracks[3].id to flac, tracks[4].id to flac), copies.listedAs)
+        assertEquals(listOf(tracks[0]), SongCopies.none.copies(tracks[0]))
+        assertTrue(SongCopies(listOf(tracks[1])).listedAs.isEmpty())
+    }
+
     @Test fun testCopiesAreFoundQuicklyInALargeLibrary() {
         val tracks = mutableListOf<Track>()
         for (album in 0 until 1000) {
@@ -311,5 +336,12 @@ class SongCopiesTests {
         assertEquals(1_000, songCopies(tracks).size)
         assertTrue(took < 0.5, "11,000 tracks took $took seconds")
         println("withoutCopies: 11,000 tracks in ${"%.1f".format(took * 1000)} ms")
+        val grouped = System.nanoTime()
+        val copies = SongCopies(tracks)
+        val groupedTook = (System.nanoTime() - grouped) / 1e9
+        assertEquals(listed, copies.listed)
+        assertEquals(1_000, copies.listedAs.size)
+        assertTrue(groupedTook < 0.5, "SongCopies of 11,000 tracks took $groupedTook seconds")
+        println("SongCopies: 11,000 tracks in ${"%.1f".format(groupedTook * 1000)} ms")
     }
 }

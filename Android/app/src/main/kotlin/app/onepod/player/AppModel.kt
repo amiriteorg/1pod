@@ -82,6 +82,7 @@ import app.onepod.core.SessionAction
 import app.onepod.core.SessionCommand
 import app.onepod.core.ShuffleMode
 import app.onepod.core.SmartPlaylist
+import app.onepod.core.SongCopies
 import app.onepod.core.SongIndex
 import app.onepod.core.Track
 import app.onepod.core.TrackID
@@ -134,7 +135,6 @@ import app.onepod.core.stationTrack
 import app.onepod.core.storedJson
 import app.onepod.core.stageCopy
 import app.onepod.core.Surface
-import app.onepod.core.withoutCopies
 import androidx.compose.ui.graphics.toArgb
 import java.io.File
 import java.io.FileOutputStream
@@ -484,13 +484,21 @@ class AppModel(context: Context) {
             // library sort it once.
             tracksMemo?.let { memo -> if (memo.owned === owned && memo.phone === phone && memo.held == held) return memo.value }
             val files = owned.filter { !podcasts.holds(it.id) && !it.isAudiobook }
-            val value = withoutCopies(files + phone)
-            tracksMemo = TracksMemo(owned, phone, held, value)
-            return value
+            val copies = SongCopies(files + phone)
+            tracksMemo = TracksMemo(owned, phone, held, copies.listed, copies)
+            return copies.listed
         }
 
-    private class TracksMemo(val owned: List<Track>, val phone: List<Track>, val held: Int, val value: List<Track>)
+    private class TracksMemo(val owned: List<Track>, val phone: List<Track>, val held: Int, val value: List<Track>, val copies: SongCopies)
     private var tracksMemo: TracksMemo? = null
+
+    /** The songs held more than once among those the music menus list, found as the list is made. */
+    private val songCopies: SongCopies
+        get() {
+            if (navigation.collection != CollectionKind.owned) return SongCopies.none
+            tracks
+            return tracksMemo?.copies ?: SongCopies.none
+        }
 
     /** All owned audiobook tracks: imported `.m4b` files, `Audiobooks/` folders, and the phone's own books. */
     val audiobookTracks: List<Track>
@@ -2080,11 +2088,18 @@ class AppModel(context: Context) {
         publishNowPlaying()
     }
 
-    /** Takes songs off the phone, with everything kept about them. */
+    /**
+     * Takes songs off the phone, with everything kept about them. A song held more than once goes
+     * with all its copies, or the next copy would take its place in the list.
+     */
     private fun deleteFromPhone(list: List<Track>) {
-        val doomed = list.filter(::deletable)
-        if (doomed.isEmpty()) return
-        val ids = doomed.map { it.id }.toSet()
+        val shown = list.filter(::deletable)
+        if (shown.isEmpty()) return
+        val doomed = shown.toMutableList()
+        val ids = shown.map { it.id }.toMutableSet()
+        for (track in shown) {
+            for (copy in songCopies.copies(track)) if (deletable(copy) && ids.add(copy.id)) doomed.add(copy)
+        }
         playback.track?.let { current ->
             if (current.id in ids) {
                 playback.clear()
@@ -2105,7 +2120,10 @@ class AppModel(context: Context) {
         val left = queue
         if (current != null && left != null) playback.moved(left.indexOfFirst { it.id == current.id }.takeIf { it >= 0 })
         owned = labelled(attempt { store.ownedTracks() } ?: owned, podcasts)
-        notice = if (gone.size == 1) "Deleted ${doomed[0].title}" else "Deleted ${gone.size} songs"
+        // Told by the songs the listener chose, not by how many copies each had.
+        val deleted = gone.toSet()
+        val songs = shown.filter { it.id in deleted }
+        notice = if (songs.size == 1) "Deleted ${songs[0].title}" else "Deleted ${songs.size} songs"
         persistPlayback()
         publishNowPlaying()
     }
