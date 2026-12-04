@@ -84,6 +84,8 @@ final class AppModel {
     @ObservationIgnored private var startTicket = 0
     /// A Nextcloud file being fetched to be played.
     @ObservationIgnored private var pendingStart: Task<Void, Never>?
+    /// Set when a song chosen could not be played, so the menus go back to where it was chosen.
+    @ObservationIgnored private var refusedPlay = false
     @ObservationIgnored private var lastReconnect = Date.distantPast
     /// What the station says it is playing.
     private(set) var radioTitle = ""
@@ -586,7 +588,15 @@ final class AppModel {
             showFolderImporter = true
         case nil: break
         }
+        refusedPlay = false
         if let transport = step.effect.transport { apply(transport) }
+        if case .play = step.effect.transport, refusedPlay {
+            // It could not play: the menus stay where it was chosen, on what is playing.
+            navigation.page = before.page
+            navigation.backStack = before.backStack
+            navigation.selectedTrackID = before.selectedTrackID
+            navigation.surface = before.surface
+        }
         if navigation.settings != before.settings { try? store.saveSettings(navigation.settings) }
         if navigation.collection != before.collection { try? store.saveCollection(navigation.collection) }
         if navigation.collection == .owned, navigation.selectedTrackID == nil {
@@ -1986,7 +1996,8 @@ final class AppModel {
     private func startAudiobook(_ track: Track, in list: [Track], at time: TimeInterval) {
         loadChapters(for: track)
         play(track, in: list)
-        if time > 0 {
+        // Only the book that started is moved to its place: one that could not play leaves the song playing where it is.
+        if time > 0, playback.track?.id == track.id {
             playback.seek(to: time)
             elapsed = time
             persistPlayback()
@@ -3190,6 +3201,15 @@ final class AppModel {
                 return
             }
         case .play(let id):
+            // Looked up first: a choice that cannot play leaves the list playing as it was, and says so.
+            let picked = resolve(id)
+            guard let track = picked, track.available, let url = fileURL(track) else {
+                queueForNextPlay = nil
+                shuffleForNextPlay = nil
+                refusedPlay = true
+                notice = picked.map { "Could not play \($0.title)." } ?? "Could not play that song."
+                return
+            }
             newStart()
             stayAwake()
             // A track plays on through the list it was chosen from, in the order Shuffle gives.
@@ -3209,7 +3229,6 @@ final class AppModel {
                 queueSource = nil
                 queue = nil
             }
-            guard let track = resolve(id), let url = fileURL(track) else { return }
             if playback.track?.id != track.id {
                 recordBookProgress(force: true)
                 countIfHeard()

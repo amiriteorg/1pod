@@ -266,6 +266,9 @@ class AppModel(context: Context) {
 
     /** A Nextcloud file being fetched to be played. */
     private var pendingStart: Job? = null
+
+    /** Set when a song chosen could not be played, so the menus go back to where it was chosen. */
+    private var refusedPlay = false
     private var lastReconnect = 0L
 
     /** What the station says it is playing. */
@@ -798,7 +801,17 @@ class AppModel(context: Context) {
             }
             null -> {}
         }
+        refusedPlay = false
         step.effect.transport?.let { apply(it) }
+        if (step.effect.transport is TransportRequest.Play && refusedPlay) {
+            // It could not play: the menus stay where it was chosen, on what is playing.
+            navigation = navigation.copy(
+                page = before.page,
+                backStack = before.backStack,
+                selectedTrackID = before.selectedTrackID,
+                surface = before.surface,
+            )
+        }
         if (navigation.settings != before.settings) attempt { store.saveSettings(navigation.settings) }
         if (navigation.collection != before.collection) attempt { store.saveCollection(navigation.collection) }
         if (navigation.collection == CollectionKind.owned && navigation.selectedTrackID == null) {
@@ -2188,7 +2201,8 @@ class AppModel(context: Context) {
     private fun startAudiobook(track: Track, list: List<Track>, time: Double) {
         loadChapters(track)
         play(track, list)
-        if (time > 0) {
+        // Only the book that started is moved to its place: one that could not play leaves the song playing where it is.
+        if (time > 0 && playback.track?.id == track.id) {
             playback.seekTo(time)
             elapsed = time
             persistPlayback()
@@ -3349,6 +3363,17 @@ class AppModel(context: Context) {
             }
             request is TransportRequest.Play -> {
                 val id = request.id
+                // Looked up first: a choice that cannot play leaves the list playing as it was, and says so.
+                val picked = resolve(id)
+                val url = picked?.takeIf { it.available }?.let { fileURL(it) }
+                if (picked == null || url == null) {
+                    queueForNextPlay = null
+                    shuffleForNextPlay = null
+                    refusedPlay = true
+                    notice = picked?.let { "Could not play ${it.title}." } ?: "Could not play that song."
+                    return
+                }
+                val track: Track = picked
                 newStart()
                 stayAwake()
                 // A track plays on through the list it was chosen from, in the order Shuffle gives.
@@ -3369,8 +3394,6 @@ class AppModel(context: Context) {
                     queueSource = null
                     queue = null
                 }
-                val track = resolve(id) ?: return
-                val url = fileURL(track) ?: return
                 if (playback.track?.id != track.id) {
                     recordBookProgress(force = true)
                     countIfHeard()
