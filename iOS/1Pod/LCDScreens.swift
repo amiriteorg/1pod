@@ -781,6 +781,9 @@ private struct LyricsScreen: View {
     let track: Track
     let metrics: LCDMetrics
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Where each line starts, and how tall all of them are, measured from the first line's top.
+    @State private var lineTops: [Int: CGFloat] = [:]
+    @State private var linesHeight: CGFloat = 0
 
     var body: some View {
         let m = metrics
@@ -828,49 +831,55 @@ private struct LyricsScreen: View {
         let turned = model.lyricsLine(for: track)
         // The line the list is kept at: the one the wheel moved to, else the one being sung.
         let focus = turned ?? sung ?? 0
+        // The LCD is drawn through a layer effect, which cannot draw a ScrollView: it came out
+        // blank. The lines are moved by hand instead, as the menus move their rows, and clipped.
         return HStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 2 * m.unit) {
-                        ForEach(Array(lyrics.lines.enumerated()), id: \.offset) { index, line in
-                            let current = index == sung
-                            Text(line.text.isEmpty ? " " : line.text)
-                                .font(.lcd(14.5 * m.unit, strong: current))
-                                .foregroundStyle(current ? Color.white : lyrics.isTimed && sung.map { index < $0 } == true ? Theme.lcdSecondary : Theme.lcdInk)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 13 * m.unit)
-                                .padding(.vertical, 2 * m.unit)
-                                .background {
-                                    if current {
-                                        Theme.selection(accent)
-                                            .overlay(LinearGradient(
-                                                stops: [
-                                                    .init(color: .white.opacity(0.34), location: 0),
-                                                    .init(color: .white.opacity(0.08), location: 0.5),
-                                                    .init(color: .black.opacity(0.14), location: 1),
-                                                ],
-                                                startPoint: .top,
-                                                endPoint: .bottom
-                                            ))
-                                    }
+            GeometryReader { box in
+                let wanted = (lineTops[focus] ?? 0) - (lyrics.isTimed ? box.size.height * 0.33 : 0)
+                let shift = max(0, min(wanted, linesHeight - box.size.height))
+                VStack(alignment: .leading, spacing: 2 * m.unit) {
+                    ForEach(Array(lyrics.lines.enumerated()), id: \.offset) { index, line in
+                        let current = index == sung
+                        Text(line.text.isEmpty ? " " : line.text)
+                            .font(.lcd(14.5 * m.unit, strong: current))
+                            .foregroundStyle(current ? Color.white : lyrics.isTimed && sung.map { index < $0 } == true ? Theme.lcdSecondary : Theme.lcdInk)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 13 * m.unit)
+                            .padding(.vertical, 2 * m.unit)
+                            .background {
+                                if current {
+                                    Theme.selection(accent)
+                                        .overlay(LinearGradient(
+                                            stops: [
+                                                .init(color: .white.opacity(0.34), location: 0),
+                                                .init(color: .white.opacity(0.08), location: 0.5),
+                                                .init(color: .black.opacity(0.14), location: 1),
+                                            ],
+                                            startPoint: .top,
+                                            endPoint: .bottom
+                                        ))
                                 }
-                                .id(index)
-                        }
-                    }
-                    .padding(.bottom, 8 * m.unit)
-                }
-                // The wheel moves the words, not a finger: a drag would fight the song it follows.
-                .scrollDisabled(true)
-                .onAppear { proxy.scrollTo(focus, anchor: anchor(lyrics)) }
-                .onChange(of: focus) { _, line in
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) {
-                        proxy.scrollTo(line, anchor: anchor(lyrics))
+                            }
+                            .background {
+                                GeometryReader { place in
+                                    Color.clear.preference(key: LyricLineTops.self, value: [index: place.frame(in: .named("lyricLines")).minY])
+                                }
+                            }
                     }
                 }
-                .onChange(of: track.id) { _, _ in proxy.scrollTo(0, anchor: .top) }
+                .padding(.bottom, 8 * m.unit)
+                .background {
+                    GeometryReader { all in Color.clear.preference(key: LyricLinesHeight.self, value: all.size.height) }
+                }
+                .coordinateSpace(name: "lyricLines")
+                .offset(y: -shift)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: shift)
             }
+            .clipped()
+            .onPreferenceChange(LyricLineTops.self) { lineTops = $0 }
+            .onPreferenceChange(LyricLinesHeight.self) { linesHeight = $0 }
             if lyrics.lines.count > m.rows {
-                ScrollGauge(top: max(0, focus - (lyrics.isTimed ? m.rows / 3 : 0)), visible: m.rows, count: lyrics.lines.count, accent: accent)
+                ScrollGauge(top: min(max(0, focus - (lyrics.isTimed ? m.rows / 3 : 0)), lyrics.lines.count - m.rows), visible: m.rows, count: lyrics.lines.count, accent: accent)
                     .frame(width: 9 * m.unit)
                     .padding(.vertical, 3 * m.unit)
                     .padding(.trailing, 2 * m.unit)
@@ -880,11 +889,21 @@ private struct LyricsScreen: View {
         .accessibilityLabel("Lyrics")
     }
 
-    /// Timed lines keep the one being sung a third of the way down, with what comes next below it.
-    /// Plain lines scroll from the top.
-    private func anchor(_ lyrics: Lyrics) -> UnitPoint {
-        lyrics.isTimed ? UnitPoint(x: 0, y: 0.33) : .top
+}
+
+/// Where each lyric line starts, by its place in the song. Timed lines keep the one being sung a
+/// third of the way down, with what comes next below it; plain lines move from the top.
+private struct LyricLineTops: PreferenceKey {
+    static let defaultValue: [Int: CGFloat] = [:]
+    static func reduce(value: inout [Int: CGFloat], nextValue: () -> [Int: CGFloat]) {
+        value.merge(nextValue()) { $1 }
     }
+}
+
+/// How tall the lyric lines are together, so the last line stops at the bottom of the screen.
+private struct LyricLinesHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
 /// Progress as a filled track. In seek mode the fill drains and a diamond marks the play head.
