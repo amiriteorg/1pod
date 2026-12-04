@@ -202,6 +202,10 @@ class SystemAudio(context: Context) {
                     }
                 }
                 AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                    // A call, or another app's sound for a while. The request stays registered, so
+                    // the focus comes back by itself when it ends; until then Play asks again, and
+                    // during a call it is held, not played over the call.
+                    hasFocus = false
                     interrupted = true
                     send(SessionCommand.InterruptionBegan)
                 }
