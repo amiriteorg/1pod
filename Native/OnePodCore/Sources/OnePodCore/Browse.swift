@@ -135,3 +135,69 @@ public struct LibraryIndex: Sendable {
         }
     }
 }
+
+// MARK: Songs held more than once
+
+/// Formats that keep the whole recording. Of two copies of a song, the lossless one is listed.
+private let losslessFormats: Set<AudioFormat> = [.flac, .wav, .aiff, .aif, .alac]
+
+/// The music menus without the songs a library holds more than once. A song comes in twice when
+/// a folder is added and later the folder above it, when it comes from Nextcloud and is also kept
+/// from the music server, or when it is both a file of the app's own and in the iPhone's library.
+/// Everything else keeps its place, and so does the copy that is listed. The copies left out are
+/// not deleted: they are still in the library, and a playlist, the history or the place to resume
+/// that names one still finds it.
+public func withoutCopies(_ tracks: [Track]) -> [Track] {
+    let hidden = copyPlaces(tracks)
+    guard !hidden.isEmpty else { return tracks }
+    return tracks.enumerated().compactMap { hidden.contains($0.offset) ? nil : $0.element }
+}
+
+/// The songs `withoutCopies` leaves out, in the order they come in.
+public func songCopies(_ tracks: [Track]) -> [Track] {
+    let hidden = copyPlaces(tracks)
+    return tracks.enumerated().compactMap { hidden.contains($0.offset) ? $0.element : nil }
+}
+
+/// Where the copies are in a list. Two tracks are one song when their artist (the album artist,
+/// where there is one), album, disc, number and title are the same, leaving case aside. A song
+/// with no number has to be the same size as well. Of the copies, the one listed is one that can
+/// play, then a file of the app's own before one from the iPhone's library, then lossless before
+/// lossy, then the one that came first, which in the library is the one added first. Audiobooks
+/// are left as they are, as parts of a book can share a title.
+private func copyPlaces(_ tracks: [Track]) -> Set<Int> {
+    struct Song: Hashable {
+        var artist: String
+        var album: String
+        var title: String
+        var disc: Int
+        var number: Int
+        var size: Int64
+    }
+    func rank(_ track: Track) -> Int {
+        (track.available ? 0 : 4) + (track.id.isFromMediaLibrary ? 2 : 0) + (losslessFormats.contains(track.format) ? 0 : 1)
+    }
+    var listed: [Song: Int] = [:]
+    var hidden: Set<Int> = []
+    for (place, track) in tracks.enumerated() where !track.isAudiobook {
+        let song = Song(
+            artist: track.groupingArtist.lowercased(),
+            album: track.album.lowercased(),
+            title: track.title.lowercased(),
+            disc: track.disc,
+            number: track.trackNumber,
+            size: track.trackNumber == 0 ? track.byteLength : 0
+        )
+        guard let held = listed[song] else {
+            listed[song] = place
+            continue
+        }
+        if rank(track) < rank(tracks[held]) {
+            hidden.insert(held)
+            listed[song] = place
+        } else {
+            hidden.insert(place)
+        }
+    }
+    return hidden
+}

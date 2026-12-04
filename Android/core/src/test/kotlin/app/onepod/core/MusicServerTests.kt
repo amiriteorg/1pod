@@ -164,6 +164,44 @@ class MusicServerTests {
         assertFails { parseServerAlbum("""{"subsonic-response":{"status":"ok"}}""".toByteArray()).get() }
     }
 
+    @Test fun testAnAlbumKeptInSeveralCopiesListsEachSongOnce() {
+        // What Navidrome 0.64.2 answers for one album of two songs that sits on the server as two
+        // MP3 copies in different folders and one FLAC copy: one album, each song three times.
+        val album = """
+        {"subsonic-response":{"status":"ok","album":{"id":"al-1","name":"Two Songs","artist":"Band","songCount":6,"song":[
+          {"id":"a-1","title":"First","artist":"Band","album":"Two Songs","track":1,"discNumber":1,"duration":181,"suffix":"mp3","size":4344000},
+          {"id":"b-1","title":"First","artist":"Band","album":"Two Songs","track":1,"discNumber":1,"duration":181,"suffix":"mp3","size":4344000},
+          {"id":"f-1","title":"first","artist":"BAND","album":"Two Songs","track":1,"discNumber":1,"duration":182,"suffix":"flac","size":21000000},
+          {"id":"a-2","title":"Second","artist":"Band","album":"Two Songs","track":2,"discNumber":1,"duration":240,"suffix":"mp3","size":5760000},
+          {"id":"b-2","title":"Second","artist":"Band","album":"Two Songs","track":2,"discNumber":1,"duration":240,"suffix":"mp3","size":5760000},
+          {"id":"f-2","title":"Second","artist":"Band","album":"Two Songs","track":2,"discNumber":1,"duration":239,"suffix":"flac","size":27000000}
+        ]}}}
+        """.trimIndent().toByteArray()
+        // The album page, playing from it and Keep on this phone all read this list.
+        assertEquals(listOf("a-1", "a-2"), parseServerAlbum(album).get().map { it.id }, "each song once, as the copy the server lists first")
+
+        fun song(id: String, title: String = "Shout", artist: String = "Tears for Fears", track: Int = 1, disc: Int = 1, seconds: Int = 393) =
+            ServerSong(id = id, title = title, artist = artist, album = "Big Chair", albumArtist = "", track = track, disc = disc, seconds = seconds, suffix = "mp3", byteLength = 1, cover = null)
+        val listed = listOf(
+            song("1"),
+            song("2", " shout ", artist = "tears for fears ", seconds = 395),
+            song("3", seconds = 396),
+            song("4", disc = 2),
+            song("5", track = 2),
+            song("6", "Shout (Live)"),
+            song("7", artist = "Someone else"),
+            song("8", seconds = 391),
+        )
+        // 2 is a copy of 1: case and spaces aside, and two seconds longer. 3 is three seconds
+        // longer, so another recording. 8 is two seconds shorter than 1.
+        assertEquals(listOf("1", "3", "4", "5", "6", "7"), distinctAlbumSongs(listed).map { it.id })
+        assertEquals(emptyList(), distinctAlbumSongs(emptyList()))
+
+        // A playlist is left as the server keeps it: a song twice in one is there twice on purpose.
+        val twice = """{"subsonic-response":{"status":"ok","playlist":{"id":"pl-2","entry":[{"id":"s-1","title":"Shout","track":1,"duration":393},{"id":"s-2","title":"Mad World","track":2},{"id":"s-1","title":"Shout","track":1,"duration":393}]}}}""".toByteArray()
+        assertEquals(listOf("s-1", "s-2", "s-1"), parseServerPlaylist(twice).get().map { it.id })
+    }
+
     @Test fun testASongFromTheServerBecomesATrackAndAFiledPath() {
         val song = ServerSong(id = "s/../3", title = "Shout: 12\" Version / Edit", artist = "Tears for Fears", album = "..", albumArtist = "", track = 3, disc = 2, seconds = 393, suffix = "flac", byteLength = 49, cover = null)
         val track = assertNotNull(serverTrack(song))

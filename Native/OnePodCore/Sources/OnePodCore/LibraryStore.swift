@@ -494,6 +494,8 @@ public final class LibraryStore {
             CREATE UNIQUE INDEX IF NOT EXISTS tracks_fingerprint
             ON tracks(relative_path, byte_length, modified_millis);
             """)
+        // Finds a file the library has under another path. Without it every import read every row.
+        try sql.execute("CREATE INDEX IF NOT EXISTS tracks_size ON tracks(byte_length);")
         try sql.execute("""
             CREATE TABLE IF NOT EXISTS artwork (
               track_id TEXT PRIMARY KEY NOT NULL,
@@ -562,11 +564,18 @@ public final class LibraryStore {
                 return .duplicate(id)
             }
         }
+        // Read before the file moves: a staged copy is gone from where it was once it is taken.
+        let tags = source.tags ?? readTags(file: source.fileURL)
+        let described = describeTrack(relativePath: source.relativePath, tags: tags)
+        // The same file under another path: a folder added again from the folder above it, or a
+        // song that came in another way before. A cover it brings goes to a track that has none.
+        if let id = try sameFile(byteLength: counted, described: described) {
+            if tags.artwork != nil, try hasArtwork(id) != true { rememberArtwork(tags.artwork, id: id) }
+            return .duplicate(id)
+        }
         let id = mintID()
         let partialName = "incoming/\(id.rawValue).partial"
         let finalName = "owned/\(id.rawValue).\(format.rawValue)"
-        // Read before the file moves: a staged copy is gone from where it was once it is taken.
-        let tags = source.tags ?? readTags(file: source.fileURL)
         let byteLength: Int64
         do {
             byteLength = source.staged
@@ -580,7 +589,6 @@ public final class LibraryStore {
             throw ImportFailureReason.unreadable
         }
         if crashAt == .afterPartial { throw LibraryError.interrupted }
-        let described = describeTrack(relativePath: source.relativePath, tags: tags)
         let addedAt = Int64(Date().timeIntervalSince1970 * 1000)
         try sql.run(
             """
@@ -603,6 +611,28 @@ public final class LibraryStore {
         try sql.run("UPDATE tracks SET pending_partial = NULL WHERE id = ?", [.text(id.rawValue)])
         rememberArtwork(tags.artwork, id: id)
         return .added(id)
+    }
+
+    /// The track the library already holds for a file at another path: one of the same size, with
+    /// the same title, artist, album, disc and number as the file's tags describe. A track whose
+    /// own file is gone does not count, so the new file can take its place.
+    private func sameFile(byteLength: Int64, described: DescribedTrack) throws -> TrackID? {
+        let rows = try sql.query(
+            """
+            SELECT id, stored_name FROM tracks
+            WHERE byte_length = ? AND title = ? AND artist = ? AND album = ? AND disc = ? AND track_number = ?
+              AND pending_partial IS NULL
+            ORDER BY added_at
+            """,
+            [
+                .integer(byteLength), .text(described.title), .text(described.artist), .text(described.album),
+                .integer(Int64(described.disc)), .integer(Int64(described.trackNumber)),
+            ]
+        )
+        for row in rows where files.exists(row[1].string) {
+            if let id = TrackID(rawValue: row[0].string) { return id }
+        }
+        return nil
     }
 
     private func rememberArtwork(_ found: EmbeddedArtwork?, id: TrackID) {
