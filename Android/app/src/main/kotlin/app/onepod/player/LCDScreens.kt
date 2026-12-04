@@ -4,6 +4,40 @@ import android.content.Context
 import android.graphics.ImageDecoder
 import android.util.Xml
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.key
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.zIndex
+import app.onepod.core.Album
+import app.onepod.core.AudiobookSpeed
+import app.onepod.core.NavCommand
+import app.onepod.core.RepeatMode
+import app.onepod.core.ShuffleMode
+import app.onepod.core.Track
+import app.onepod.core.groupAlbums
+import java.util.Locale
+import kotlin.math.abs
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -984,3 +1018,671 @@ fun BatteryGlyph(level: Double, modifier: Modifier = Modifier) {
     }
 }
 
+
+// MARK: The LCD's pages
+
+/** A notice is shown for this long. A selection being copied in stays up until it is done. */
+private const val noticeSeconds = 5L
+
+/**
+ * The LCD: the title bar, the page below it, and the notices over its foot. Every list is drawn
+ * from `AppModel.rows(page)`, and a change of `Page.screen` slides one page out and the next in.
+ * `size` is the glass, in pixels.
+ */
+@Composable
+fun LCDScreens(model: AppModel, size: Size) {
+    val density = LocalDensity.current
+    val m = remember(size, density) { LCDMetrics(size, density) }
+    val page = model.navigation.page
+    // Where each list's window stood, so coming back to a list shows the rows it showed. Written
+    // as the page is drawn, as the iPhone writes it when the page changes; it is not observed.
+    val windows = remember { HashMap<String, Int>() }
+    var banner by remember { mutableStateOf("") }
+    LaunchedEffect(model.notices) {
+        banner = model.notice
+        if (banner.isEmpty()) return@LaunchedEffect
+        delay(noticeSeconds * 1000)
+        banner = ""
+    }
+    with(density) {
+        Box(Modifier.size(size.width.toDp(), size.height.toDp())) {
+            Column(Modifier.fillMaxSize()) {
+                TitleBar(model, m, page)
+                PageSlide(
+                    page = page,
+                    screen = { it.screen },
+                    forward = { model.forward },
+                    width = size.width,
+                    modifier = Modifier.size(m.body.width.toDp(), m.body.height.toDp()).clipToBounds(),
+                ) { shown ->
+                    Screen(model, shown, m, windows)
+                }
+            }
+            Banner(model, m, banner, Modifier.align(Alignment.BottomStart))
+        }
+    }
+}
+
+// MARK: Title bar
+
+@Composable
+private fun TitleBar(model: AppModel, m: LCDMetrics, page: Page) {
+    val accent = model.navigation.settings.lcd
+    val ink = Theme.lcdInk
+    with(m.density) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(m.title.toDp())
+                .clipToBounds()
+                .drawBehind {
+                    drawRect(Theme.lcdRule)
+                    drawRect(Brush.verticalGradient(0f to Color.White.copy(alpha = 0.95f), 0.55f to Theme.lcdTitle, 1f to Theme.lcdTitle.copy(alpha = 0.82f)))
+                }
+                .drawWithContent {
+                    drawContent()
+                    drawRect(Theme.lcdRule, topLeft = Offset(0f, size.height - m.points(1f)), size = Size(size.width, m.points(1f)))
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            // The title moves with its page, as far and as fast, and is seen between the play mark and
+            // the battery only. Two titles are a screen apart, so they never meet.
+            val edge = 8 * m.unit
+            PageSlide(
+                page = page,
+                screen = { it.screen },
+                forward = { model.forward },
+                width = m.size.width,
+                modifier = Modifier
+                    .size(max(0f, m.size.width - 148 * m.unit).toDp(), m.title.toDp())
+                    .clipToBounds()
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(
+                            Brush.horizontalGradient(
+                                0f to Color.Transparent,
+                                edge / size.width to Color.Black,
+                                1f - edge / size.width to Color.Black,
+                                1f to Color.Transparent,
+                            ),
+                            blendMode = BlendMode.DstIn,
+                        )
+                    },
+            ) { shown ->
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    SlidingText(
+                        text = shownTitle(if (model.rating) "Rating" else model.title(shown)),
+                        font = m.lcd(15 * m.unit).copy(color = ink),
+                        active = true,
+                        unit = m.unit,
+                        alignment = Alignment.CenterHorizontally,
+                    )
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = (8 * m.unit).toDp()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy((5 * m.unit).toDp()),
+            ) {
+                val playing = model.isPlaying
+                Canvas(Modifier.size((13 * m.unit).toDp()).semantics { contentDescription = if (playing) "Playing" else "Paused" }) {
+                    drawPath(PlayStateGlyph(playing).path(Rect(Offset.Zero, size)), Theme.selection(accent))
+                }
+                Spacer(Modifier.weight(1f))
+                if (model.navigation.settings.clicks) {
+                    Canvas(Modifier.size((5 * m.unit).toDp()).semantics { contentDescription = "Click sound on" }) {
+                        drawCircle(Theme.lcdSecondary)
+                    }
+                }
+                // Where the sound comes from: the phone, the listener's own music server, or a radio station.
+                BasicText(
+                    model.source,
+                    style = TextStyle(
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = pixelsToSp(8.5f * m.unit, m.density),
+                        color = Theme.lcdSecondary,
+                    ),
+                )
+                val level = model.battery
+                BatteryGlyph(
+                    level,
+                    Modifier
+                        .size((24 * m.unit).toDp(), (11 * m.unit).toDp())
+                        .semantics { contentDescription = "Battery ${(level * 100).roundToInt()} percent" },
+                )
+            }
+        }
+    }
+}
+
+// MARK: Screens
+
+@Composable
+private fun Screen(model: AppModel, page: Page, m: LCDMetrics, windows: HashMap<String, Int>) {
+    val accent = model.navigation.settings.lcd
+    with(m.density) {
+        Box(Modifier.size(m.body.width.toDp(), m.body.height.toDp()).background(Theme.lcdSurface)) {
+            when (page) {
+                is Page.NowPlaying -> NowPlaying(model, m, page.seekMode)
+                is Page.Shelf -> ShelfScreen(model, m, page.index)
+                is Page.Extra -> ExtraScreen(model.extras, page.app, m, accent)
+                is Page.PodcastSearch -> {
+                    val podcasts = model.podcasts
+                    SearchScreen(
+                        metrics = m,
+                        accent = accent,
+                        placeholder = "Search podcasts",
+                        query = podcasts.query,
+                        keyIndex = podcasts.keyIndex,
+                        index = page.index,
+                        results = podcasts.results.map { LCDRow(title = it.title, hint = it.author, thumb = LCDRow.Thumb.Image(podcasts.cover(it.feed))) },
+                        note = when {
+                            podcasts.searching -> "Searching…"
+                            podcasts.searchNote.isEmpty() -> "Turn the wheel to pick letters.\nPress the center to type one."
+                            else -> podcasts.searchNote
+                        },
+                        onQueryTap = { model.wantsKeyboard = true },
+                        onPick = { model.pickSearchResult(it) },
+                    )
+                }
+                is Page.Search -> SearchScreen(
+                    metrics = m,
+                    accent = accent,
+                    placeholder = "Search songs",
+                    query = model.songQuery,
+                    keyIndex = model.songKey,
+                    index = page.index,
+                    results = model.songResults.map { LCDRow(title = it.title, hint = shownArtist(it.artist)) },
+                    note = if (isBlankSpaces(model.songQuery)) "Title, artist, album or folder.\nTurn the wheel to pick letters." else "Nothing matches.",
+                    onQueryTap = { model.wantsKeyboard = true },
+                    onPick = { model.pickSearchResult(it) },
+                )
+                is Page.ArtistInfo -> ArtistInfoScreen(model, page.name, m)
+                Page.About -> AboutScreen(m)
+                else -> Menu(model, page, m, windows)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Menu(model: AppModel, page: Page, m: LCDMetrics, windows: HashMap<String, Int>) {
+    val rows = model.rows(page)
+    val accent = model.navigation.settings.lcd
+    val top = LCDMetrics.window(previous = windows[page.screen] ?: 0, selection = page.index, visible = m.rows, count = rows.size)
+    if (rows.isNotEmpty()) windows[page.screen] = top
+    val live = page.screen == model.navigation.page.screen
+    if (rows.isEmpty()) {
+        EmptyCollection(model, m, if (page is Page.Playlists) "No playlists yet." else "Your collection is empty.")
+        return
+    }
+    with(m.density) {
+        Row(Modifier.fillMaxSize()) {
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+                for (index in top until min(rows.size, top + m.rows)) {
+                    // A hold opens the song's menu; its release does not also press the row.
+                    LCDButton(
+                        onClick = { if (live) model.tapRow(index) },
+                        onLongClick = { if (live) model.holdRow(index) },
+                        onLongClickLabel = "Options",
+                        modifier = Modifier.height(m.row.toDp()),
+                    ) {
+                        LCDRowView(model.drawn(rows[index]), selected = index == page.index, accent = accent, metrics = m)
+                    }
+                }
+            }
+            if (rows.size > m.rows) {
+                ScrollGauge(
+                    top,
+                    m.rows,
+                    rows.size,
+                    accent,
+                    Modifier
+                        .width((9 * m.unit).toDp())
+                        .fillMaxHeight()
+                        .padding(vertical = (3 * m.unit).toDp())
+                        .padding(end = (2 * m.unit).toDp()),
+                )
+            }
+        }
+    }
+}
+
+/** An underlined line that does something when touched, in the accent: "Add audio files". */
+@Composable
+private fun LCDLink(title: String, style: TextStyle, accent: LCDAccent, action: () -> Unit) {
+    LCDButton(onClick = action, modifier = Modifier.heightIn(min = Measured.minHit.dp)) {
+        BasicText(
+            title,
+            style = style.copy(color = Theme.selection(accent), textDecoration = TextDecoration.Underline),
+            modifier = Modifier.align(Alignment.CenterStart),
+        )
+    }
+}
+
+@Composable
+private fun EmptyCollection(model: AppModel, m: LCDMetrics, line: String) {
+    val accent = model.navigation.settings.lcd
+    with(m.density) {
+        Column(
+            Modifier.fillMaxSize().padding((12 * m.unit).toDp()),
+            verticalArrangement = Arrangement.spacedBy((4 * m.unit).toDp()),
+        ) {
+            BasicText(line, style = m.lcd(15 * m.unit, strong = false).copy(color = Theme.lcdInk))
+            LCDLink("Add audio files", m.lcd(15 * m.unit), accent) { model.send(NavCommand.OpenImport) }
+            if (!model.navigation.settings.mediaLibrary) {
+                LCDLink("Connect phone music", m.lcd(14 * m.unit, strong = false), accent) { model.send(NavCommand.OpenMediaLibrary) }
+            }
+        }
+    }
+}
+
+// MARK: Now Playing
+
+@Composable
+private fun NowPlaying(model: AppModel, m: LCDMetrics, seek: Boolean) {
+    val track = model.shownTrack
+    if (track == null) {
+        EmptyCollection(model, m, "Your collection is empty.")
+        return
+    }
+    val settings = model.navigation.settings
+    val accent = settings.lcd
+    // The master cover is 105 on a 242-tall screen. A taller glass gives it the same share.
+    val side = max(Measured.coverSide.toFloat() * m.unit, m.size.height * (Measured.coverSide / Measured.lcdH).toFloat() * 1.06f)
+    val secondary = m.lcd(11.5f * m.unit).copy(color = Theme.lcdSecondary)
+    with(m.density) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(start = (13 * m.unit).toDp(), end = (13 * m.unit).toDp(), top = (9 * m.unit).toDp(), bottom = (10 * m.unit).toDp()),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy((5 * m.unit).toDp())) {
+                BasicText("${position(model, track)} of ${model.playingList.size}", style = secondary)
+                // What Settings says about the list, as the hardware showed it beside the count.
+                if (settings.shuffle != ShuffleMode.off) {
+                    val label = if (settings.shuffle == ShuffleMode.albums) "Shuffle albums" else "Shuffle songs"
+                    Canvas(Modifier.size((12 * m.unit).toDp(), (9.5f * m.unit).toDp()).semantics { contentDescription = label }) {
+                        drawShuffle(Theme.lcdSecondary, 1.6f * m.unit)
+                    }
+                }
+                if (settings.repeatMode != RepeatMode.off) {
+                    val one = settings.repeatMode == RepeatMode.one
+                    Canvas(Modifier.size((12 * m.unit).toDp(), (9.5f * m.unit).toDp()).semantics { contentDescription = if (one) "Repeat one" else "Repeat all" }) {
+                        drawRepeat(Theme.lcdSecondary, 1.6f * m.unit, one)
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                val stars = model.stars(track)
+                if (stars > 0 && !model.rating) {
+                    StarRow(stars, accent, Modifier.size((62 * m.unit).toDp(), (11 * m.unit).toDp()))
+                    Spacer(Modifier.weight(1f))
+                }
+                BasicText(formatBadge(model, track), style = secondary)
+            }
+            Spacer(Modifier.weight(1f).heightIn(min = (4 * m.unit).toDp()))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy((12 * m.unit).toDp())) {
+                val cover = model.cover(track)
+                // A book's cover keeps its shape. A tall one takes less width, and the words come up
+                // beside it rather than leaving a gap.
+                val widthShare = if (track.isAudiobook) min(1f, cover?.let { it.width.toFloat() / max(1, it.height) } ?: 1f) else 1f
+                val described = if (cover != null || knownSleeve(track.album)) track.album else "Missing cover"
+                SleeveArt(
+                    album = track.album,
+                    missing = !knownSleeve(track.album),
+                    image = cover,
+                    whole = track.isAudiobook,
+                    modifier = Modifier
+                        .size((side * widthShare).toDp(), side.toDp())
+                        .dropShadow(Theme.lcdInk.copy(alpha = 0.28f), 2.5f * m.unit, 1.5f * m.unit)
+                        .semantics { contentDescription = described },
+                )
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy((5 * m.unit).toDp())) {
+                    SlidingText(shownTitle(track.title), m.lcd(18 * m.unit).copy(color = Theme.lcdInk), active = true, unit = m.unit)
+                    val byline = if (track.id.isRadio && model.radioTitle.isNotEmpty()) model.radioTitle else shownArtist(track.artist)
+                    SlidingText(byline, m.lcd(14.5f * m.unit, strong = false).copy(color = Theme.lcdInk), active = true, unit = m.unit)
+                    SlidingText(
+                        shownTitle(model.activeChapterTitle(track) ?: track.album),
+                        m.lcd(13 * m.unit, strong = false).copy(color = Theme.lcdSecondary),
+                        active = true,
+                        unit = m.unit,
+                    )
+                }
+            }
+            Spacer(Modifier.weight(1f).heightIn(min = (4 * m.unit).toDp()))
+            if (model.rating) {
+                val stars = model.stars(track)
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height((13 * m.unit + 5 * m.unit + 17 * m.unit).toDp())
+                        .clearAndSetSemantics {
+                            contentDescription = "Rating"
+                            stateDescription = "$stars of 5 stars"
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    StarRow(stars, accent, Modifier.size((150 * m.unit).toDp(), (26 * m.unit).toDp()))
+                }
+            } else {
+                val radio = track.id.isRadio
+                val elapsed = model.elapsed
+                val length = model.duration
+                // A live stream has no length to be part way through.
+                PlayheadBar(
+                    fraction = if (length > 0) min(1.0, max(0.0, elapsed / length)) else 0.0,
+                    seeking = seek,
+                    accent = accent,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height((13 * m.unit).toDp())
+                        .alpha(if (radio) 0f else 1f)
+                        .then(
+                            if (radio) Modifier.clearAndSetSemantics {} else Modifier.semantics {
+                                contentDescription = "Playback position"
+                                stateDescription = clock(elapsed)
+                            },
+                        ),
+                )
+                val clockStyle = m.lcd(13.5f * m.unit).monospacedDigit().copy(color = Theme.lcdInk)
+                Row(
+                    Modifier.fillMaxWidth().height((17 * m.unit + 5 * m.unit).toDp()).padding(top = (5 * m.unit).toDp()),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    BasicText(clock(elapsed), style = clockStyle)
+                    Spacer(Modifier.weight(1f))
+                    val left = when {
+                        radio -> if (model.isPlaying) "On air" else "Paused"
+                        length > 0 -> "−" + clock(max(0.0, length - elapsed))
+                        else -> "–:––"
+                    }
+                    BasicText(left, style = clockStyle)
+                }
+            }
+        }
+    }
+}
+
+private fun formatBadge(model: AppModel, track: Track): String {
+    if (track.id.isRadio) return "LIVE"
+    val speed = model.navigation.settings.audiobookSpeed
+    if (track.isAudiobook && speed != AudiobookSpeed.x1_0) return "${track.format.label} · ${speed.title}"
+    return track.format.label
+}
+
+private fun position(model: AppModel, track: Track): Int {
+    val list = model.playingList
+    if (model.playback.track?.id == track.id) model.playback.place(list)?.let { return it + 1 }
+    return list.indexOfFirst { it.id == track.id }.let { if (it < 0) 0 else it } + 1
+}
+
+/** SwiftUI's `.shadow(color:radius:x:y:)` under a rectangle: `radius` is the blur's deviation, in pixels. */
+internal fun Modifier.dropShadow(color: Color, radius: Float, y: Float): Modifier = drawBehind {
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        this.color = color.toArgb()
+        maskFilter = blur(radius)
+    }
+    drawContext.canvas.nativeCanvas.drawRect(0f, y, size.width, size.height + y, paint)
+}
+
+/** The shuffle mark: two paths that cross, each ending in an arrow. SF Symbols' "shuffle" on the iPhone. */
+private fun DrawScope.drawShuffle(color: Color, line: Float) {
+    val w = size.width
+    val h = size.height
+    val head = h * 0.28f
+    val stroke = Stroke(width = line, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    val top = h * 0.22f
+    val bottom = h * 0.78f
+    val a = Path().apply {
+        moveTo(0f, bottom)
+        cubicTo(w * 0.45f, bottom, w * 0.45f, top, w - line, top)
+    }
+    val b = Path().apply {
+        moveTo(0f, top)
+        cubicTo(w * 0.45f, top, w * 0.45f, bottom, w - line, bottom)
+    }
+    drawPath(a, color, style = stroke)
+    drawPath(b, color, style = stroke)
+    for (y in listOf(top, bottom)) {
+        drawPath(Path().apply { moveTo(w - line - head, y - head); lineTo(w - line, y); lineTo(w - line - head, y + head) }, color, style = stroke)
+    }
+}
+
+/** The repeat mark: a loop with an arrow, and a 1 inside it for repeat one. SF Symbols' "repeat" and "repeat.1". */
+private fun DrawScope.drawRepeat(color: Color, line: Float, one: Boolean) {
+    val w = size.width
+    val h = size.height
+    val stroke = Stroke(width = line, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    val inset = line / 2
+    val top = h * 0.2f
+    val bottom = h * 0.8f
+    val radius = (bottom - top) / 2
+    val head = h * 0.24f
+    // The upper run goes right and turns down; the lower run goes left and turns up.
+    drawPath(Path().apply {
+        moveTo(inset, bottom - radius * 0.2f)
+        lineTo(inset, top + radius)
+        quadraticTo(inset, top, inset + radius, top)
+        lineTo(w - inset - head, top)
+    }, color, style = stroke)
+    drawPath(Path().apply { moveTo(w - inset - head * 2, top - head); lineTo(w - inset - head, top); lineTo(w - inset - head * 2, top + head) }, color, style = stroke)
+    drawPath(Path().apply {
+        moveTo(w - inset, top + radius * 0.2f)
+        lineTo(w - inset, bottom - radius)
+        quadraticTo(w - inset, bottom, w - inset - radius, bottom)
+        lineTo(inset + head, bottom)
+    }, color, style = stroke)
+    drawPath(Path().apply { moveTo(inset + head * 2, bottom - head); lineTo(inset + head, bottom); lineTo(inset + head * 2, bottom + head) }, color, style = stroke)
+    if (one) {
+        val x = w / 2
+        drawPath(Path().apply { moveTo(x - h * 0.12f, h * 0.42f); lineTo(x, h * 0.34f); lineTo(x, h * 0.66f) }, color, style = Stroke(width = line * 0.8f, cap = StrokeCap.Round))
+    }
+}
+
+// MARK: Notices
+
+/** Notices come and go. A selection being copied in stays up, with how far it has got. */
+@Composable
+private fun Banner(model: AppModel, m: LCDMetrics, banner: String, modifier: Modifier) {
+    val reduceMotion = LocalReduceMotion.current
+    val progress = model.importing
+    val text = progress?.let { if (it.done > 0) "Adding ${it.done} of ${it.total}" else "Adding…" } ?: banner
+    // What leaves keeps what it said while it goes. Not observed: a change of text draws this again anyway.
+    val said = remember { arrayOf(text) }
+    if (text.isNotEmpty()) said[0] = text
+    val shown = said[0]
+    val motion = tween<IntOffset>(220, easing = EaseOut)
+    AnimatedVisibility(
+        visible = text.isNotEmpty(),
+        modifier = modifier,
+        enter = if (reduceMotion) fadeIn(tween(220, easing = EaseOut)) else slideInVertically(motion) { it },
+        exit = if (reduceMotion) fadeOut(tween(220, easing = EaseOut)) else slideOutVertically(motion) { it },
+    ) {
+        with(m.density) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Theme.lcdInk.copy(alpha = 0.92f))
+                    .drawWithContent {
+                        drawContent()
+                        if (progress != null) {
+                            val bar = 2.5f * m.unit
+                            drawRect(
+                                Theme.lcdSurface,
+                                topLeft = Offset(0f, size.height - bar),
+                                size = Size(size.width * min(1.0, max(0.02, progress.fraction)).toFloat(), bar),
+                            )
+                        }
+                    }
+                    .padding(horizontal = (10 * m.unit).toDp(), vertical = (7 * m.unit).toDp()),
+            ) {
+                BasicText(
+                    shown,
+                    style = m.lcd(12 * m.unit, strong = false).monospacedDigit().copy(color = Theme.lcdSurface),
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+// MARK: Album shelf
+
+/** Covers on a shelf: the chosen one faces out, its neighbors turn away. */
+@Composable
+private fun ShelfScreen(model: AppModel, metrics: LCDMetrics, index: Int) {
+    val m = metrics
+    val reduceMotion = LocalReduceMotion.current
+    val albums = groupAlbums(model.tracks)
+    val accent = model.navigation.settings.lcd
+    with(m.density) {
+        if (albums.isEmpty()) {
+            Column(Modifier.fillMaxSize().padding((12 * m.unit).toDp()), verticalArrangement = Arrangement.spacedBy((6 * m.unit).toDp())) {
+                BasicText("Add a folder to start your album shelf.", style = m.lcd(15 * m.unit, strong = false).copy(color = Theme.lcdInk))
+                LCDLink("Add audio files", m.lcd(15 * m.unit), accent) { model.send(NavCommand.OpenImport) }
+            }
+            return
+        }
+        val chosen = min(max(index, 0), albums.size - 1)
+        val side = min(m.body.height * 0.56f, m.body.width * 0.40f)
+        Column(
+            Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) { detectTapGestures { model.send(NavCommand.Select) } }
+                .clearAndSetSemantics {
+                    contentDescription = albums[chosen].title
+                    role = Role.Button
+                },
+        ) {
+            Box(
+                Modifier.padding(top = (8 * m.unit).toDp()).size(m.body.width.toDp(), (side * 1.24f).toDp()),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                // Covers within three places of the chosen one. The rest are off the shelf's edge, and
+                // building them meant reading every cover in the library.
+                for ((slot, album) in albums.withIndex()) {
+                    val offset = shelfOffset(slot, chosen, albums.size)
+                    if (abs(offset) > 3) continue
+                    key(album.key) {
+                        ShelfCover(model, album, if (reduceMotion) (if (slot == chosen) 0 else 99) else offset, side, reduceMotion)
+                    }
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            Row(
+                Modifier.fillMaxWidth().padding(start = (12 * m.unit).toDp(), end = (12 * m.unit).toDp(), bottom = (9 * m.unit).toDp()),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy((2 * m.unit).toDp())) {
+                    SlidingText(shownTitle(albums[chosen].title), m.lcd(16 * m.unit).copy(color = Theme.lcdInk), active = true, unit = m.unit)
+                    BasicText(
+                        shownArtist(albums[chosen].artist),
+                        style = m.lcd(12.5f * m.unit, strong = false).copy(color = Theme.lcdSecondary),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BasicText(
+                    String.format(Locale.ROOT, "%02d / %02d", chosen + 1, albums.size),
+                    style = TextStyle(
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = pixelsToSp(11.5f * m.unit, m.density),
+                        color = Theme.lcdSecondary,
+                    ),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Where a cover stands from the chosen one. Going round is hidden only where the shelf is longer
+ * than what shows. On a short shelf a cover would fly across the front to get to the other end.
+ */
+internal fun shelfOffset(slot: Int, chosen: Int, count: Int): Int {
+    if (count <= 7) return slot - chosen
+    var delta = (slot - chosen) % count
+    if (delta > count / 2) delta -= count
+    if (delta < -(count - 1) / 2) delta += count
+    return delta
+}
+
+/** `.timingCurve(0.2, 0.7, 0.2, 1)`, the shelf's turn. */
+private val shelfEasing = CubicBezierEasing(0.2f, 0.7f, 0.2f, 1f)
+
+@Composable
+private fun ShelfCover(model: AppModel, album: Album, offset: Int, side: Float, reduceMotion: Boolean) {
+    val picture = model.cover(album.tracks.firstOrNull())
+    // Each cover moves from where it was to where it goes, as SwiftUI moves it: its place, its turn,
+    // its size and its fade all follow the one number, which slides.
+    val place by animateFloatAsState(
+        offset.toFloat(),
+        if (reduceMotion) snap() else tween(300, easing = shelfEasing),
+        label = "shelf",
+    )
+    val away = abs(place)
+    val direction = if (place < 0) -1f else 1f
+    val x = if (away <= 1) place * side * 0.66f else direction * (side * 0.66f + (away - 1) * side * 0.30f)
+    val turn = if (away <= 1) -place * 62f else -direction * 62f
+    val scale = 1f - 0.2f * min(1f, away)
+    val seen = min(1f, max(0f, 3f - away))
+    val missing = !knownSleeve(album.title)
+    with(LocalDensity.current) {
+        Column(
+            Modifier
+                .zIndex(10f - away)
+                // SwiftUI turns the cover about its middle, then scales it from the top and moves it.
+                .graphicsLayer {
+                    translationX = x
+                    transformOrigin = TransformOrigin(0.5f, 0f)
+                    scaleX = scale
+                    scaleY = scale
+                    alpha = seen
+                }
+                .graphicsLayer {
+                    rotationY = turn
+                    cameraDistance = max(side, side * 1.22f) / 0.62f / 72f
+                }
+                .width(side.toDp()),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            SleeveArt(
+                album = album.title,
+                missing = missing,
+                image = picture,
+                modifier = Modifier.size(side.toDp()).dropShadow(Theme.lcdInk.copy(alpha = if (offset == 0) 0.30f else 0.16f), 3 * density, 2 * density),
+            )
+            // The reflection: the cover upside down, fading to nothing by its middle.
+            Box(
+                Modifier
+                    .size(side.toDp(), (side * 0.22f).toDp())
+                    .clipToBounds()
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(
+                            Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.34f), 1f to Color.Transparent, startY = 0f, endY = side / 2),
+                            blendMode = BlendMode.DstIn,
+                        )
+                    }
+                    .clearAndSetSemantics {},
+            ) {
+                SleeveArt(
+                    album = album.title,
+                    missing = missing,
+                    image = picture,
+                    modifier = Modifier
+                        .requiredSize(side.toDp())
+                        .align(Alignment.TopCenter)
+                        .offset { IntOffset(0, (side * 0.5f - side * 0.11f).roundToInt()) }
+                        .graphicsLayer { scaleY = -1f },
+                )
+            }
+        }
+    }
+}
