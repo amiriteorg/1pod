@@ -10,7 +10,7 @@ Last updated 4 December 2026.
 - Your settings, play counts, ratings, audiobook bookmarks and the place you stopped in a track.
 - Photos you take with the Camera under Extras. They are saved inside 1Pod, not to your photo library.
 - The podcasts you follow and the episodes you download.
-- If you connect a Nextcloud server: its address, your user name and an app password, kept in the iPhone's keychain. The app password comes from your server's own sign-in page. 1Pod never sees your real password, and you can revoke the app password on your server at any time.
+- If you connect a Nextcloud server: its address, your user name, your account's id on it and an app password, kept in the iPhone's keychain. The app password comes from your server's own sign-in page. 1Pod never sees your real password, and you can revoke the app password on your server at any time.
 - If you connect a music server such as Navidrome: its address, your user name, and the key the server accepts in place of your password, kept in the iPhone's keychain. 1Pod does not store your password. Songs you play from the server are not kept on the iPhone unless you choose Keep on this iPhone.
 - If you turn on Lyrics under Settings › Labs: the address of your Lyrica server, kept with your settings, and the lyrics it sends back, kept in 1Pod's caches. Turning Lyrics off forgets both.
 
@@ -25,7 +25,7 @@ Only when you use one of these features. The request goes straight from your iPh
 | Podcast search | The words you search for | Apple's iTunes Search service |
 | Opening a podcast, downloading an episode | A request for the feed, the cover and the audio file | The podcast's own host |
 | Online lookup, which is off until you turn it on in Settings | The artist and album names of music that has no cover, or the artist you ask about | MusicBrainz, Wikidata and the Cover Art Archive |
-| Nextcloud, if you connect one | Requests for your folders and files, with your app password | Your own Nextcloud server, over HTTPS only |
+| Nextcloud, if you connect one | Once after you sign in, a request for your account's id on the server. Then requests for your folders and files. Each carries your app password | Your own Nextcloud server, over HTTPS only |
 | Music server, if you connect one | Requests for your artists, albums, playlists, covers and songs, with your user name and that key. When a song counts as played, a note saying so. | Your own server, over HTTPS only |
 | A radio station on your music server's list, if you play one | A request for its stream. Nothing about your account. | The station's own host, over HTTPS only |
 | Lyrics, which is off until you turn it on in Settings › Labs | When you turn it on, a check that the address is a Lyrica server. When you open a song's lyrics, that song's artist and title as 1Pod shows them, and the next song's in the list. Nothing else. For a file with no title tag, the title 1Pod shows is the file's name. | Your own Lyrica server, over HTTPS only. 1Pod comes with no lyrics and no lyrics server of its own. |
