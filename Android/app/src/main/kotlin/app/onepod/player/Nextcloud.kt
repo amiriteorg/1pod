@@ -137,6 +137,14 @@ class CloudLibrary internal constructor(
     private val cache = File(cacheRoot, "1Pod-nextcloud")
 
     /**
+     * Where a file is written while it comes, apart from the account's files. It is moved in among
+     * them on the main thread, only if the listener is still signed in as when it was asked for: a
+     * download that is stopped can still finish on its own thread, and must not land among them.
+     * Emptied when the app starts and at every sign-out.
+     */
+    private val arriving = File(cacheRoot, "1Pod-nextcloud-arriving")
+
+    /**
      * Covers found for folders before, kept on the phone, so the app opening again does not
      * fetch them again.
      */
@@ -173,6 +181,8 @@ class CloudLibrary internal constructor(
 
     init {
         cache.mkdirs()
+        arriving.deleteRecursively()
+        arriving.mkdirs()
         account = keychain.load()
     }
 
@@ -259,6 +269,8 @@ class CloudLibrary internal constructor(
         failed = emptySet()
         cache.deleteRecursively()
         cache.mkdirs()
+        arriving.deleteRecursively()
+        arriving.mkdirs()
     }
 
     // MARK: Browsing
@@ -501,28 +513,26 @@ class CloudLibrary internal constructor(
         if (destination.exists()) return destination
         fetching[item.path]?.let { return it.await() }
         val fetch = session.async(start = CoroutineStart.LAZY) {
+            val arrival = File(arriving, java.util.UUID.randomUUID().toString())
             try {
                 val status = Requests.download(
                     cloudFilesURL(account, item.path),
-                    destination,
+                    arrival,
                     headers = listOf(userAgent, "Authorization" to account.authorization),
                     timeout = 60.0,
                 )
                 // Signed out while it came: it is not kept, for this account or the next.
-                if (signedIn != started) {
+                if (signedIn != started) throw IOException("Signed out of Nextcloud.")
+                if (status != 200) throw IOException("The server answered $status.")
+                destination.parentFile?.mkdirs()
+                if (!arrival.renameTo(destination)) {
                     destination.delete()
-                    throw IOException("Signed out of Nextcloud.")
-                }
-                if (status != 200) {
-                    destination.delete()
-                    throw IOException("The server answered $status.")
+                    if (!arrival.renameTo(destination)) throw IOException("Could not keep ${item.name}.")
                 }
                 destination
-            } catch (error: Throwable) {
-                // Stopped part way, by signing out: what came of it is not left behind.
-                if (signedIn != started) destination.delete()
-                throw error
             } finally {
+                // Gone already when it was kept.
+                arrival.delete()
                 if (signedIn == started) fetching.remove(item.path)
             }
         }
