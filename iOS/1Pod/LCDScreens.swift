@@ -175,7 +175,7 @@ struct LCDScreens: View {
             // The title moves with its page, as far and as fast, and is seen between the play mark
             // and the battery only. Two titles are a screen apart, so they never meet.
             ZStack {
-                SlidingText(text: shownTitle(model.rating ? "Rating" : model.title(for: page)), font: .lcd(15 * m.unit), active: true, unit: m.unit, alignment: .center)
+                SlidingText(text: shownTitle(model.rating ? "Rating" : model.showsLyrics ? "Lyrics" : model.title(for: page)), font: .lcd(15 * m.unit), active: true, unit: m.unit, alignment: .center)
                     .foregroundStyle(Theme.lcdInk)
                     .id(page.screen)
                     .transition(PageSlide(model: model, width: size.width))
@@ -356,7 +356,9 @@ struct LCDScreens: View {
         // The master cover is 105 on a 242-tall screen. A taller glass gives it the same share.
         let side = max(CGFloat(Measured.coverSide) * m.unit, m.size.height * CGFloat(Measured.coverSide / Measured.lcdH) * 1.06)
         return Group {
-            if let track {
+            if let track, model.showsLyrics {
+                LyricsScreen(model: model, track: track, metrics: m)
+            } else if let track {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: 5 * m.unit) {
                         Text("\(position(of: track)) of \(model.playingList.count)")
@@ -765,6 +767,120 @@ private struct ScrollGauge: View {
             }
         }
         .accessibilityHidden(true)
+    }
+}
+
+/// Now Playing's lyrics, the step after the stars when Labs › Lyrics is on. Timed lines follow the
+/// song, the line being sung highlighted as a menu row is. Plain lines are scrolled by the wheel,
+/// and so are timed ones, which go back to following the song when the wheel stops.
+private struct LyricsScreen: View {
+    let model: AppModel
+    let track: Track
+    let metrics: LCDMetrics
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let m = metrics
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6 * m.unit) {
+                SlidingText(text: "\(shownTitle(track.title)) · \(shownArtist(track.artist))", font: .lcd(11.5 * m.unit), active: true, unit: m.unit)
+                Text(clock(model.playback.track?.id == track.id ? model.elapsed : 0))
+                    .font(.lcd(11.5 * m.unit).monospacedDigit())
+                    .fixedSize()
+            }
+            .foregroundStyle(Theme.lcdSecondary)
+            .padding(.horizontal, 13 * m.unit)
+            .padding(.top, 8 * m.unit)
+            .padding(.bottom, 5 * m.unit)
+            Group {
+                switch model.lyricsState(for: track) {
+                case .found(let lyrics):
+                    lines(lyrics)
+                case .notFound:
+                    note("No lyrics found")
+                case .failed:
+                    note("Could not get lyrics from \(model.navigation.settings.lyricsServer?.host ?? "the server").")
+                case .loading, nil:
+                    note("Looking for lyrics…")
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        // Asked for when the screen shows a song, and again when the song changes under it.
+        .task(id: track.id) { model.wantLyrics(for: track) }
+    }
+
+    private func note(_ line: String) -> some View {
+        Text(line)
+            .font(.lcd(15 * metrics.unit, strong: false))
+            .foregroundStyle(Theme.lcdInk)
+            .padding(.horizontal, 13 * metrics.unit)
+            .padding(.top, 6 * metrics.unit)
+    }
+
+    private func lines(_ lyrics: Lyrics) -> some View {
+        let m = metrics
+        let accent = model.navigation.settings.lcd
+        let sung = lyrics.isTimed ? currentLyricLine(lyrics, atMillis: model.playingMillis(of: track)) : nil
+        let turned = model.lyricsLine(for: track)
+        // The line the list is kept at: the one the wheel moved to, else the one being sung.
+        let focus = turned ?? sung ?? 0
+        return HStack(spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 2 * m.unit) {
+                        ForEach(Array(lyrics.lines.enumerated()), id: \.offset) { index, line in
+                            let current = index == sung
+                            Text(line.text.isEmpty ? " " : line.text)
+                                .font(.lcd(14.5 * m.unit, strong: current))
+                                .foregroundStyle(current ? Color.white : lyrics.isTimed && sung.map { index < $0 } == true ? Theme.lcdSecondary : Theme.lcdInk)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 13 * m.unit)
+                                .padding(.vertical, 2 * m.unit)
+                                .background {
+                                    if current {
+                                        Theme.selection(accent)
+                                            .overlay(LinearGradient(
+                                                stops: [
+                                                    .init(color: .white.opacity(0.34), location: 0),
+                                                    .init(color: .white.opacity(0.08), location: 0.5),
+                                                    .init(color: .black.opacity(0.14), location: 1),
+                                                ],
+                                                startPoint: .top,
+                                                endPoint: .bottom
+                                            ))
+                                    }
+                                }
+                                .id(index)
+                        }
+                    }
+                    .padding(.bottom, 8 * m.unit)
+                }
+                // The wheel moves the words, not a finger: a drag would fight the song it follows.
+                .scrollDisabled(true)
+                .onAppear { proxy.scrollTo(focus, anchor: anchor(lyrics)) }
+                .onChange(of: focus) { _, line in
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) {
+                        proxy.scrollTo(line, anchor: anchor(lyrics))
+                    }
+                }
+                .onChange(of: track.id) { _, _ in proxy.scrollTo(0, anchor: .top) }
+            }
+            if lyrics.lines.count > m.rows {
+                ScrollGauge(top: max(0, focus - (lyrics.isTimed ? m.rows / 3 : 0)), visible: m.rows, count: lyrics.lines.count, accent: accent)
+                    .frame(width: 9 * m.unit)
+                    .padding(.vertical, 3 * m.unit)
+                    .padding(.trailing, 2 * m.unit)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Lyrics")
+    }
+
+    /// Timed lines keep the one being sung a third of the way down, with what comes next below it.
+    /// Plain lines scroll from the top.
+    private func anchor(_ lyrics: Lyrics) -> UnitPoint {
+        lyrics.isTimed ? UnitPoint(x: 0, y: 0.33) : .top
     }
 }
 

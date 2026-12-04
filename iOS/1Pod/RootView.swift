@@ -50,6 +50,7 @@ struct RootView: View {
         .persistentSystemOverlays(.hidden)
         .sheet(isPresented: $model.showCloudSetup) { CloudSetupSheet(model: model) }
         .sheet(isPresented: $model.showServerSetup) { ServerSetupSheet(model: model) }
+        .sheet(isPresented: $model.showLyricsSetup) { LyricsSetupSheet(model: model) }
         // Naming a playlist with a click wheel would be unkind, so the keyboard does it.
         .alert("Rename Playlist", isPresented: Binding(get: { model.renamingPlaylist != nil }, set: { if !$0 { model.renamingPlaylist = nil } })) {
             TextField("Name", text: $model.renameText)

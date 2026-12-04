@@ -497,3 +497,211 @@ struct ServerSetupSheet: View {
         model.server.connect(address: address, user: user, password: password)
     }
 }
+
+// MARK: Lyrics
+
+/// Lyrics from a Lyrica server the listener runs: Settings › Labs › Lyrics. A song's artist and
+/// title go to that one server over HTTPS, and nothing else does: only when the listener opens
+/// the song's lyrics, and for the song after it in the list, so a change of song finds its words
+/// ready. Answers are kept in the app's caches by track id; "none" is believed for a day.
+@MainActor
+@Observable
+final class LyricsServer {
+    /// What the LCD shows for a song.
+    enum State: Equatable {
+        case loading
+        case found(Lyrics)
+        case notFound
+        case failed
+    }
+
+    private(set) var checking = false
+    /// What the sheet says under its button.
+    private(set) var note = ""
+    /// Answers for this session, by track and the names it was asked with.
+    private(set) var states: [String: Remembered] = [:]
+    /// Called with the address once it has answered as a Lyrica server.
+    @ObservationIgnored var onConnect: ((URL) -> Void)?
+
+    struct Remembered: Equatable {
+        var state: State
+        /// The kept answer behind a found or none, to know when a none has run out.
+        var entry: LyricsCacheEntry?
+    }
+
+    @ObservationIgnored private let cache: URL
+    @ObservationIgnored private let session: URLSession
+    @ObservationIgnored private var check: Task<Void, Never>?
+    @ObservationIgnored private var asking: [String: Task<Void, Never>] = [:]
+
+    init() {
+        cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("1Pod-lyrics", isDirectory: true)
+        try? FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+        // The answers are kept here, by track. Nothing is left in a shared cache or a cookie jar.
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        // The server asks its sources one after another, and gives up on them after a minute.
+        configuration.timeoutIntervalForRequest = 65
+        configuration.httpAdditionalHeaders = ["User-Agent": "1Pod"]
+        session = URLSession(configuration: configuration)
+    }
+
+    // MARK: Turning it on
+
+    func connect(_ typed: String) {
+        guard let server = lyricaServerURL(typed) else {
+            note = typed.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("http://")
+                ? "The address has to start with https."
+                : "That does not look like a server address."
+            return
+        }
+        check?.cancel()
+        checking = true
+        let name = server.host ?? "the server"
+        note = "Contacting \(name)…"
+        check = Task {
+            defer { checking = false }
+            guard let url = lyricaHealthURL(server: server),
+                  let (data, response) = try? await session.data(from: url)
+            else {
+                if !Task.isCancelled { note = "Could not reach \(name)." }
+                return
+            }
+            guard !Task.isCancelled else { return }
+            guard isLyricaHealthy(data, status: (response as? HTTPURLResponse)?.statusCode ?? 0) else {
+                note = "That address answered, but not as a Lyrica server."
+                return
+            }
+            note = ""
+            onConnect?(server)
+        }
+    }
+
+    func cancelCheck() {
+        check?.cancel()
+        checking = false
+        note = ""
+    }
+
+    /// Lyrics was turned off: every answer is let go, and nothing more is asked.
+    func forget() {
+        cancelCheck()
+        for task in asking.values { task.cancel() }
+        asking = [:]
+        states = [:]
+        try? FileManager.default.removeItem(at: cache)
+        try? FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+    }
+
+    // MARK: Asking
+
+    private func key(_ track: Track) -> String? {
+        lyricsQuery(for: track).map { "\(track.id.rawValue)\n\($0.artist)\n\($0.title)" }
+    }
+
+    /// What is known about a song's lyrics, or nil when nothing has been asked yet.
+    func state(for track: Track) -> State? {
+        guard let key = key(track), let known = states[key] else { return nil }
+        if let entry = known.entry, !lyricsCacheEntryIsFresh(entry, for: track, nowMillis: Self.now) { return nil }
+        return known.state
+    }
+
+    /// Finds a song's lyrics: in memory, then in the caches, then on the server. A failure is asked
+    /// again only when `again` is set, which is when the listener opens the lyrics.
+    func load(_ track: Track, from server: URL, again: Bool = false) {
+        guard let key = key(track), let query = lyricsQuery(for: track), asking[key] == nil else { return }
+        switch state(for: track) {
+        case .found, .notFound, .loading: return
+        case .failed: if !again { return }
+        case nil: break
+        }
+        states[key] = Remembered(state: .loading)
+        let file = cache.appendingPathComponent(lyricsCacheFileName(for: track.id))
+        let session = session
+        asking[key] = Task {
+            defer { asking[key] = nil }
+            let kept = await Task.detached(priority: .userInitiated) { () -> LyricsCacheEntry? in
+                guard let data = try? Data(contentsOf: file) else { return nil }
+                return try? JSONDecoder().decode(LyricsCacheEntry.self, from: data)
+            }.value
+            // Lyrics may have been turned off while the file was read.
+            guard !Task.isCancelled else { return }
+            if let kept, lyricsCacheEntryIsFresh(kept, for: track, nowMillis: Self.now) {
+                states[key] = Remembered(state: kept.lyrics.map { .found($0) } ?? .notFound, entry: kept)
+                return
+            }
+            guard let url = lyricaRequestURL(server: server, artist: query.artist, title: query.title),
+                  let (data, _) = try? await session.data(from: url)
+            else {
+                if !Task.isCancelled { states[key] = Remembered(state: .failed) }
+                return
+            }
+            guard !Task.isCancelled else { return }
+            let entry: LyricsCacheEntry
+            switch parseLyricaReply(data) {
+            case .found(let lyrics):
+                entry = LyricsCacheEntry(track: track.id.rawValue, artist: query.artist, title: query.title, savedAt: Self.now, lyrics: lyrics)
+            case .notFound:
+                entry = LyricsCacheEntry(track: track.id.rawValue, artist: query.artist, title: query.title, savedAt: Self.now, lyrics: nil)
+            case .failed:
+                states[key] = Remembered(state: .failed)
+                return
+            }
+            states[key] = Remembered(state: entry.lyrics.map { .found($0) } ?? .notFound, entry: entry)
+            if let encoded = try? JSONEncoder().encode(entry), !Task.isCancelled {
+                await Task.detached(priority: .utility) { try? encoded.write(to: file, options: .atomic) }.value
+            }
+        }
+    }
+
+    private static var now: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+}
+
+/// Typing an address with a click wheel would be unkind, so turning Lyrics on is not on the LCD.
+struct LyricsSetupSheet: View {
+    @Bindable var model: AppModel
+    @State private var address = ""
+    @FocusState private var typing: Bool
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("lyrics.example.org", text: $address)
+                        .keyboardType(.URL)
+                        .textContentType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .focused($typing)
+                        .submitLabel(.go)
+                        .onSubmit { model.lyrics.connect(address) }
+                } header: {
+                    Text("Your Lyrica server")
+                } footer: {
+                    Text("Lyrica is a lyrics server you run yourself. When you open the lyrics for a song, 1Pod sends this server the song's artist and title, and nothing else. The address has to start with https.")
+                }
+                Section {
+                    Button(model.lyrics.checking ? "Checking…" : "Turn on Lyrics") {
+                        model.lyrics.connect(address)
+                    }
+                    .disabled(model.lyrics.checking || address.trimmingCharacters(in: .whitespaces).isEmpty)
+                } footer: {
+                    Text(model.lyrics.note)
+                }
+            }
+            .navigationTitle("Lyrics")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        model.lyrics.cancelCheck()
+                        model.showLyricsSetup = false
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .onAppear { typing = true }
+    }
+}
