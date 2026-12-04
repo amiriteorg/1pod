@@ -83,7 +83,10 @@ class MediaEngine(context: Context) : PlaybackEngine {
 
     private val listener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
-            if (playbackState == Player.STATE_ENDED) {
+            // Only an item that played to its end has ended, as AVPlayer says. ExoPlayer is ENDED too
+            // when the playhead is put at the end while paused: scrubbed there, or opened again where
+            // the last song stopped. Play there starts the song again from 0:00 (AppModel.remotePlay).
+            if (playbackState == Player.STATE_ENDED && player?.playWhenReady == true) {
                 val ended = generation
                 main.post { if (ended == generation) onEnded?.invoke() }
             }
