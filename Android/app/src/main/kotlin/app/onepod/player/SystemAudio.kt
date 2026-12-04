@@ -53,9 +53,10 @@ class SystemAudio(context: Context) {
     }
 
     /**
-     * Sends the system's requests to `onCommand` on the main thread: play, pause, next, previous
-     * and seek from the notification, the lock screen, a headset or Bluetooth; the loss and return
-     * of the audio focus as interruptions; and changes of where the sound goes.
+     * Sends the system's requests to `onCommand` on a main-thread turn of their own, never inside
+     * the system's call, so `onCommand` acts at once: play, pause, next, previous and seek from the
+     * notification, the lock screen, a headset or Bluetooth; the loss and return of the audio focus
+     * as interruptions; and changes of where the sound goes.
      */
     fun install(onCommand: (SessionCommand) -> Unit) {
         if (installed) return

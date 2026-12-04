@@ -173,8 +173,8 @@ internal class RemotePlayer(player: Player) : ForwardingSimpleBasePlayer(player)
 
     /**
      * Hands a command to the app on the main thread's next turn, as the iPhone's command center
-     * does, so the app never acts inside the session's own call. Until it has acted, the session
-     * shows what it asked for.
+     * does, so the app never acts inside the session's own call. The app acts inside that turn, so
+     * the request is complete only once it has. Until then the session shows what it asked for.
      */
     private fun ask(command: SessionCommand, fallback: () -> ListenableFuture<*>): ListenableFuture<*> {
         if (PlaybackHub.onCommand == null) return fallback()

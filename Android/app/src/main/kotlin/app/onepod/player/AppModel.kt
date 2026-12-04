@@ -584,7 +584,9 @@ class AppModel(context: Context) {
         readBattery(ContextCompat.registerReceiver(app, object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) = readBattery(intent)
         }, IntentFilter(Intent.ACTION_BATTERY_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED))
-        system.install { command -> task { handleSession(command) } }
+        // Already on a main-thread turn of its own. Acting here, not a turn later, means the
+        // session's request is complete only once the app has acted on it.
+        system.install { command -> handleSession(command) }
         publishNowPlaying()
         refreshLinks()
         refreshPlayback()
