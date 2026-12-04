@@ -2507,23 +2507,33 @@ class AppModel(context: Context) {
                 radioChoices.clear()
                 tuning?.cancel()
                 // A song or a station from the server that is still loaded is put away, so nothing
-                // streams after signing out. The player is left paused on the first song on the phone.
-                if (playback.track?.id?.isFromServer == true || playback.track?.id?.isRadio == true) {
-                    playback.pause()
-                    queue = null
-                    val first = tracks.firstOrNull()
-                    val url = first?.let { fileURL(it) }
-                    if (first != null && url != null) {
-                        attempt { playback.restore(PlaybackCheckpoint(first.collection, first.id, 0.0, wasPlaying = false), first, url) }
-                    }
-                    navigation = navigation.copy(selectedTrackID = tracks.firstOrNull()?.id)
-                    persistPlayback()
-                    publishNowPlaying()
-                }
+                // streams after signing out.
+                if (playback.track?.id?.isFromServer == true || playback.track?.id?.isRadio == true) putAwaySignedOutTrack()
                 setPage(Page.Server(ServerPlace.root, index = 0))
             }
             ServerAction.Nothing -> {}
         }
+    }
+
+    /**
+     * After signing out of a server, nothing from it plays on. Its song is put away with the list it
+     * played from, and the player is left paused on the first song on the phone, or on nothing.
+     */
+    private fun putAwaySignedOutTrack() {
+        playback.pause()
+        queue = null
+        queueSource = null
+        val first = tracks.firstOrNull()
+        val url = first?.let { fileURL(it) }
+        if (first != null && url != null) {
+            attempt { playback.restore(PlaybackCheckpoint(first.collection, first.id, 0.0, wasPlaying = false), first, url) }
+        } else {
+            playback.clear()
+            engine.unload()
+        }
+        navigation = navigation.copy(selectedTrackID = tracks.firstOrNull()?.id)
+        persistPlayback()
+        publishNowPlaying()
     }
 
     /**
@@ -2814,7 +2824,12 @@ class AppModel(context: Context) {
                 folderLine = folderLine.clear().first
                 cloudJob?.cancel()
                 cloudJob = null
+                // A file from Nextcloud that is still loaded is put away, as a song from the music
+                // server is: its copy on the phone went with the account.
+                val fromCloud = playback.track?.let { cloudTracks[it.id.rawValue] != null } ?: false
                 cloudTracks = emptyMap()
+                cloudSiblings = emptyList()
+                if (fromCloud) putAwaySignedOutTrack()
                 setPage(Page.Cloud("", index = 0))
             }
             CloudAction.Nothing -> {}

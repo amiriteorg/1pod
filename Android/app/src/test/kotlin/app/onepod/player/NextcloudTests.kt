@@ -285,6 +285,49 @@ class NextcloudTests {
     }
 
     @Test
+    fun whatArrivesAfterSigningOutIsLetGo() {
+        val standIn = server as? KotlinNextcloud ?: return
+        val cloud = signedIn()
+        val song = CloudItem(path = "Album/01 First.mp3", isFolder = false)
+        main.run { cloud.list("") }
+        main.until(what = "the top folder") { cloud.listings[""] != null }
+        // A listing and a file on their way when the listener signs out.
+        val held = java.util.concurrent.CountDownLatch(1)
+        standIn.hold = held
+        main.run { cloud.list("Album") }
+        val fetched = main.run { main.scope.async { runCatching { cloud.file(song) } } }
+        main.until(what = "both asked") { standIn.waiting.get() == 2 }
+        main.run { cloud.disconnect() }
+        held.countDown()
+        main.until(what = "the fetch to end") { fetched.isCompleted }
+        Thread.sleep(300)
+        assertNull("the listing that came late is not shown", main.run { cloud.listings["Album"] })
+        assertTrue(main.run { cloud.loading.isEmpty() })
+        assertTrue(fetched.getCompleted().isFailure)
+        val left = File(cache, "1Pod-nextcloud").walkTopDown().filter { it.isFile }.toList()
+        assertTrue("nothing written for the old account: $left", left.isEmpty())
+        // Signed in again as the same account, the file is not taken as fetched already.
+        CloudKeychain(keychain).save(CloudAccount(server = server.base, user = "tester", appPassword = "app-pass", userID = "tester"))
+        assertFalse(library().isLocal(song))
+    }
+
+    @Test
+    fun aFileFetchedForOneAccountIsNotAnothers() {
+        val cloud = signedIn()
+        val song = CloudItem(path = "Album/01 First.mp3", isFolder = false)
+        main.run { cloud.file(song) }
+        assertTrue(cloud.isLocal(song))
+        // Another account on the same server, with the same path, without signing out in between.
+        CloudKeychain(keychain).save(CloudAccount(server = server.base, user = "someone", appPassword = "other-pass"))
+        val other = library()
+        assertFalse(other.isLocal(song))
+        assertTrue(other.local(song) != cloud.local(song))
+        // The same account, opened again, still has it.
+        CloudKeychain(keychain).save(CloudAccount(server = server.base, user = "tester", appPassword = "app-pass", userID = "tester"))
+        assertTrue(library().isLocal(song))
+    }
+
+    @Test
     fun cancellingTheSignInStopsAsking() {
         val cloud = library()
         main.run { cloud.connect("localhost:${server.port}") }
@@ -324,6 +367,12 @@ class KotlinNextcloud(private val root: File, private val loginName: String = "t
 
     /** Whether it says who is signed in. A server that does not answers 404. */
     @Volatile var answersWho = true
+
+    /** When set, listings of the album and files wait for it before they are answered. */
+    @Volatile var hold: java.util.concurrent.CountDownLatch? = null
+
+    /** How many requests are waiting for [hold]. */
+    val waiting = AtomicInteger()
     private val server = StandIn { exchange ->
         val path = exchange.requestURI.path
         val body = exchange.requestBody.readBytes()
@@ -358,6 +407,10 @@ class KotlinNextcloud(private val root: File, private val loginName: String = "t
                 if (exchange.requestHeaders.getFirst("Authorization") != password) return@StandIn reply(exchange, 401)
                 val file = File(root, "files/" + path.removePrefix(dav)).canonicalFile
                 if (!file.path.startsWith(File(root, "files").canonicalPath) || !file.exists()) return@StandIn reply(exchange, 404)
+                hold?.takeIf { path.contains("/Album") }?.let { latch ->
+                    waiting.incrementAndGet()
+                    latch.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                }
                 when (exchange.requestMethod) {
                     "PROPFIND" -> {
                         if (exchange.requestHeaders.getFirst("Depth") != "1") return@StandIn reply(exchange, 400)

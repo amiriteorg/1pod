@@ -2432,21 +2432,29 @@ final class AppModel {
             radioChoices = [:]
             tuning?.cancel()
             // A song or a station from the server that is still loaded is put away, so nothing
-            // streams after signing out. The player is left paused on the first song on the phone.
-            if playback.track?.id.isFromServer == true || playback.track?.id.isRadio == true {
-                playback.pause()
-                queue = nil
-                if let first = tracks.first, let url = fileURL(first) {
-                    try? playback.restore(PlaybackCheckpoint(collection: first.collection, trackID: first.id, position: 0, wasPlaying: false), track: first, url: url)
-                }
-                navigation.selectedTrackID = tracks.first?.id
-                persistPlayback()
-                publishNowPlaying()
-            }
+            // streams after signing out.
+            if playback.track?.id.isFromServer == true || playback.track?.id.isRadio == true { putAwaySignedOutTrack() }
             navigation.page = .server(.root, index: 0)
         case .nothing:
             break
         }
+    }
+
+    /// After signing out of a server, nothing from it plays on. Its song is put away with the list it
+    /// played from, and the player is left paused on the first song on the phone, or on nothing.
+    private func putAwaySignedOutTrack() {
+        playback.pause()
+        queue = nil
+        queueSource = nil
+        if let first = tracks.first, let url = fileURL(first) {
+            try? playback.restore(PlaybackCheckpoint(collection: first.collection, trackID: first.id, position: 0, wasPlaying: false), track: first, url: url)
+        } else {
+            playback.clear()
+            engine.unload()
+        }
+        navigation.selectedTrackID = tracks.first?.id
+        persistPlayback()
+        publishNowPlaying()
     }
 
     /// Plays a song from the server, and the rest of its album or playlist after it. They stream:
@@ -2703,7 +2711,12 @@ final class AppModel {
             folderLine.clear()
             cloudJob?.cancel()
             cloudJob = nil
+            // A file from Nextcloud that is still loaded is put away, as a song from the music
+            // server is: its copy on the phone went with the account.
+            let fromCloud = playback.track.map { cloudTracks[$0.id.rawValue] != nil } ?? false
             cloudTracks = [:]
+            cloudSiblings = []
+            if fromCloud { putAwaySignedOutTrack() }
             navigation.page = .cloud("", index: 0)
         case .nothing:
             break

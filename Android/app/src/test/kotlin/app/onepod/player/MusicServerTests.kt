@@ -25,6 +25,8 @@ class MusicServerTests {
     private val keychain = testKeychain()
     private val coversNow = AtomicInteger()
     private val coversMost = AtomicInteger()
+    private val slowCover = java.util.concurrent.CountDownLatch(1)
+    private val slowAsked = java.util.concurrent.atomic.AtomicBoolean()
     private val server = StandIn { exchange -> subsonic(this, exchange) }
 
     @Before
@@ -209,6 +211,18 @@ class MusicServerTests {
         assertNull(music.streamURL(ServerSong("x", "t", "a", "b", "", 1, 1, 1, "mp3", 1)))
     }
 
+    @Test
+    fun aCoverThatComesAfterSigningOutIsNotKept() {
+        val music = signedIn()
+        main.run { music.cover("slow") }
+        main.until(what = "the cover to be asked") { slowAsked.get() }
+        main.run { music.disconnect() }
+        slowCover.countDown()
+        Thread.sleep(500)
+        assertTrue("nothing written for the old account", File(cache, "1Pod-server/covers").list()!!.isEmpty())
+        assertEquals(CoverState.None, main.run { music.cover("slow") })
+    }
+
     /** Every request went to the server, with the name the app goes by, and none from a cache. */
     private fun everyRequestWasPlain() {
         assertTrue(TestWeb.sent.isNotEmpty())
@@ -270,6 +284,10 @@ class MusicServerTests {
             "getCoverArt" -> {
                 check(raw)
                 val id = query["id"]!!
+                if (id == "slow") {
+                    slowAsked.set(true)
+                    slowCover.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                }
                 val now = coversNow.incrementAndGet()
                 coversMost.accumulateAndGet(now) { a, b -> maxOf(a, b) }
                 Thread.sleep(150)

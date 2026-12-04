@@ -41,6 +41,10 @@ final class MusicServer {
     /// Covers waiting for the server, the newest last. The newest is what is on screen now, so it goes first.
     @ObservationIgnored private var coverQueue: [String] = []
     @ObservationIgnored private var coverFetching = 0
+    /// Covers being fetched now. Signing out stops them.
+    @ObservationIgnored private var coverJobs: [String: Task<Void, Never>] = [:]
+    /// Goes up at every sign-out, so a cover asked for before it is let go when it comes.
+    @ObservationIgnored private var signedOut = 0
     /// Covers the server did not give: how many times, and when last. Asked again later, each time later.
     @ObservationIgnored private var coverFailures: [String: (count: Int, at: Date)] = [:]
     /// How many covers are asked of the server at once. More would only wait in line there.
@@ -115,6 +119,12 @@ final class MusicServer {
         coverAsked = []
         coverQueue = []
         coverFailures = [:]
+        // What is on its way stops, and whatever still arrives is not kept: it was the old account's,
+        // and the folder it would be written to is the one made afresh below.
+        signedOut += 1
+        for job in coverJobs.values { job.cancel() }
+        coverJobs = [:]
+        coverFetching = 0
         try? FileManager.default.removeItem(at: cache)
         try? FileManager.default.createDirectory(at: cache.appendingPathComponent("covers", isDirectory: true), withIntermediateDirectories: true)
         onAccountChange?()
@@ -292,11 +302,13 @@ final class MusicServer {
         }
         coverAsked.insert(id)
         let file = coverFile(id)
+        let started = signedOut
         Task {
             // One kept on the phone is read at once, without waiting for the server's turn.
             let kept = await Task.detached(priority: .userInitiated) { () -> UIImage? in
                 (try? Data(contentsOf: file)).flatMap { Lookup.picture($0) }
             }.value
+            guard signedOut == started else { return }
             if let kept {
                 finishCover(id, kept)
             } else {
@@ -323,19 +335,24 @@ final class MusicServer {
             let account = account
             let file = coverFile(id)
             let session = session
-            Task {
-                let image = await Task.detached(priority: .userInitiated) { () -> UIImage? in
-                    guard let account, let url = serverCoverURL(account, cover: id, size: 600),
-                          let (data, response) = try? await session.data(from: url),
-                          (response as? HTTPURLResponse)?.statusCode == 200,
-                          let image = Lookup.picture(data)
-                    else { return nil }
-                    try? data.write(to: file, options: .atomic)
-                    return image
-                }.value
+            let started = signedOut
+            coverJobs[id] = Task {
+                var answer: (data: Data, image: UIImage)?
+                if let account, let url = serverCoverURL(account, cover: id, size: 600),
+                   let (data, response) = try? await session.data(from: url),
+                   (response as? HTTPURLResponse)?.statusCode == 200 {
+                    answer = await Task.detached(priority: .userInitiated) { () -> (data: Data, image: UIImage)? in
+                        Lookup.picture(data).map { (data, $0) }
+                    }.value
+                }
+                // Signed out while it came: it belongs to the old account and is not kept.
+                guard signedOut == started else { return }
+                coverJobs[id] = nil
                 coverFetching -= 1
-                if let image { await PageClock.settled() }
-                finishCover(id, image)
+                if let answer { try? answer.data.write(to: file, options: .atomic) }
+                if answer != nil { await PageClock.settled() }
+                guard signedOut == started else { return }
+                finishCover(id, answer?.image)
                 pumpCovers()
             }
         }

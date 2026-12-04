@@ -125,6 +125,12 @@ class MusicServer internal constructor(
     private val coverQueue = ArrayList<String>()
     private var coverFetching = 0
 
+    /** Covers being fetched now. Signing out stops them. */
+    private val coverJobs = HashMap<String, Job>()
+
+    /** Goes up at every sign-out, so a cover asked for before it is let go when it comes. */
+    private var signedOut = 0
+
     private class CoverFailure(val count: Int, val at: Long)
 
     /** Covers the server did not give: how many times, and when last. Asked again later, each time later. */
@@ -200,6 +206,12 @@ class MusicServer internal constructor(
         coverAsked.clear()
         coverQueue.clear()
         coverFailures.clear()
+        // What is on its way stops, and whatever still arrives is not kept: it was the old account's,
+        // and the folder it would be written to is the one made afresh below.
+        signedOut += 1
+        coverJobs.values.forEach { it.cancel() }
+        coverJobs.clear()
+        coverFetching = 0
         cache.deleteRecursively()
         File(cache, "covers").mkdirs()
         onAccountChange?.invoke()
@@ -376,9 +388,11 @@ class MusicServer internal constructor(
         }
         coverAsked.add(id)
         val file = coverFile(id)
+        val started = signedOut
         scope.launch {
             // One kept on the phone is read at once, without waiting for the server's turn.
             val kept = withContext(Dispatchers.IO) { readOrNull(file)?.let { Lookup.picture(it) } }
+            if (signedOut != started) return@launch
             if (kept != null) {
                 finishCover(id, kept)
             } else {
@@ -398,18 +412,24 @@ class MusicServer internal constructor(
             coverFetching += 1
             val account = account
             val file = coverFile(id)
-            scope.launch {
-                val image = withContext(Dispatchers.IO) {
+            val started = signedOut
+            coverJobs[id] = scope.launch {
+                val answer = withContext(Dispatchers.IO) {
                     val url = account?.let { serverCoverURL(it, id, size = 600) } ?: return@withContext null
                     val reply = tryOrNull { send(url) } ?: return@withContext null
                     if (reply.status != 200) return@withContext null
                     val image = Lookup.picture(reply.body) ?: return@withContext null
-                    writeAtomically(file, reply.body)
-                    image
+                    Pair(reply.body, image)
                 }
+                // Signed out while it came: it belongs to the old account and is not kept.
+                if (signedOut != started) return@launch
+                coverJobs.remove(id)
                 coverFetching -= 1
-                if (image != null) PageClock.settled()
-                finishCover(id, image)
+                // Written here, with no wait between the check and the write. A cover is small.
+                answer?.let { writeAtomically(file, it.first) }
+                if (answer != null) PageClock.settled()
+                if (signedOut != started) return@launch
+                finishCover(id, answer?.second)
                 pumpCovers()
             }
         }
