@@ -102,6 +102,26 @@ class PodcastTests {
     }
 
     @Test
+    fun aCoverThatFailsIsNotAskedForOnEveryRedraw() {
+        TestWeb.canned["itunes.apple.com"] = {
+            val body = """{"resultCount":1,"results":[{"collectionName":"Relay Talk","artistName":"Relay Desk","feedUrl":"$feedAddress","artworkUrl600":"${server.base}/missing.jpg"}]}"""
+            TestWeb.Canned(200, body.toByteArray(), "application/json")
+        }
+        val podcasts = podcasts()
+        main.run { podcasts.query = "relay" }
+        main.until(what = "the results") { !podcasts.searching && podcasts.results.isNotEmpty() }
+        fun asked() = server.requests.count { it.endsWith("/missing.jpg") }
+        assertNull(main.run { podcasts.cover(feedAddress) })
+        main.until(what = "the first try") { asked() == 1 }
+        // The rows are drawn again and again while it fails: it is not asked for again at once.
+        repeat(40) {
+            Thread.sleep(25)
+            assertNull(main.run { podcasts.cover(feedAddress) })
+        }
+        assertEquals(1, asked())
+    }
+
+    @Test
     fun aFeedIsReadSubscribedToAndKept() {
         val podcasts = podcasts()
         val show = PodcastRef(feed = feedAddress, title = "")
