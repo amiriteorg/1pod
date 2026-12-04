@@ -1,5 +1,7 @@
 package app.onepod.player
 
+import app.onepod.core.CloudAccount
+import app.onepod.core.ServerAccount
 import app.onepod.core.stableName
 import java.io.File
 import org.junit.Assert.assertArrayEquals
@@ -51,5 +53,25 @@ class KeychainTests {
         bytes[bytes.size - 1] = (bytes[bytes.size - 1].toInt() xor 1).toByte()
         one.writeBytes(bytes)
         assertNull(keychain.load("one", "account"))
+    }
+
+    @Test
+    fun theTwoAccountsAreKeptApart() {
+        val keychain = testKeychain()
+        val cloud = CloudKeychain(keychain)
+        val server = ServerKeychain(keychain)
+        val account = CloudAccount(server = "https://cloud.example.org", user = "ann", appPassword = "xyz")
+        val made = ServerAccount.of("https://music.example.org", "ann", "secret", "abcdef123456")!!
+        cloud.save(account)
+        server.save(made)
+        assertEquals(account, cloud.load())
+        assertEquals(made, server.load())
+        // The password itself is never what is kept.
+        assertFalse(String(keychain.load("app.1pod.player.musicserver", "account")!!).contains("secret"))
+        cloud.delete()
+        assertNull(cloud.load())
+        assertEquals(made, server.load())
+        server.delete()
+        assertNull(server.load())
     }
 }
