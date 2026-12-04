@@ -155,7 +155,12 @@ final class Lookup {
     @ObservationIgnored private var databaseClosures = 0
     /// How many times in a row nothing could be reached.
     @ObservationIgnored private var closures = 0
-    @ObservationIgnored private var nextSlot = Date.distantPast
+    /// When the last request to the database was answered, or gave up. See `turn`.
+    @ObservationIgnored private var lastAnswer = Date.distantPast
+    /// True while a request to the database has its turn.
+    @ObservationIgnored private var asking = false
+    /// Requests waiting for their turn, first come first served.
+    @ObservationIgnored private var inLine: [CheckedContinuation<Void, Never>] = []
     /// Called when a cover has arrived, for whoever shows covers outside the views.
     @ObservationIgnored var onArrival: (() -> Void)?
 
@@ -463,8 +468,13 @@ final class Lookup {
     private func ask(_ url: URL) async -> Data? {
         for attempt in 1...3 {
             await turn()
-            guard !halted || artists.values.contains(.searching) else { return nil }
-            if let (data, response) = try? await URLSession.shared.data(for: Self.request(url, timeout: 12)),
+            guard !halted || artists.values.contains(.searching) else {
+                answered()
+                return nil
+            }
+            let reply = try? await URLSession.shared.data(for: Self.request(url, timeout: 12))
+            answered()
+            if let (data, response) = reply,
                let status = (response as? HTTPURLResponse)?.statusCode {
                 if status == 200 { return data }
                 // A refused question has no answer to wait for. It counts as no match.
@@ -476,12 +486,24 @@ final class Lookup {
     }
 
     /// Waits for this request's place in line: one a second to the database, whoever is asking.
+    /// One request is out at a time, and the next goes 1.1 s after the one before was answered.
+    /// Counting from when a request set off was not enough: a first request spends part of its
+    /// second opening the connection, and the next, which reuses it, reached the server as little
+    /// as 1.01 s after it. Found by the Android port's test. Every turn ends with `answered()`.
     private func turn() async {
-        let now = Date.now
-        let slot = max(now, nextSlot)
-        nextSlot = slot.addingTimeInterval(1.1)
-        let wait = slot.timeIntervalSince(now)
+        while asking {
+            await withCheckedContinuation { inLine.append($0) }
+        }
+        asking = true
+        let wait = lastAnswer.addingTimeInterval(1.1).timeIntervalSinceNow
         if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+    }
+
+    /// The request that had its turn was answered, or gave up. The next in line may go.
+    private func answered() {
+        lastAnswer = .now
+        asking = false
+        if !inLine.isEmpty { inLine.removeFirst().resume() }
     }
 
     func findArtist(_ name: String, again: Bool = false) {
