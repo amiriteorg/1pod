@@ -408,6 +408,66 @@ class MixTests {
         assertEquals(Page.Playlists(index = 3), reduce(back, NavCommand.Menu, tracks).state.page)
     }
 
+    @Test fun testPlaysAndStarsOnACopyCountForTheListedOne() {
+        val flac = TrackID.of("flac")!!
+        val mp3 = TrackID.of("mp3")!!
+        val m4a = TrackID.of("m4a")!!
+        val history: PlayHistory = mapOf(
+            "mp3" to PlayRecord(plays = 3, lastPlayedMillis = 500, rating = 2),
+            "m4a" to PlayRecord(plays = 1, lastPlayedMillis = 900, rating = 5),
+            "flac" to PlayRecord(plays = 2, lastPlayedMillis = 700, rating = 3),
+            "other" to PlayRecord(plays = 9, lastPlayedMillis = 1, rating = 1),
+        )
+        val counted = countingCopies(history, mapOf(mp3 to flac, m4a to flac))
+        assertEquals(PlayRecord(plays = 6, lastPlayedMillis = 900, rating = 5), counted["flac"], "plays added, the latest play, the most stars")
+        assertEquals(history["mp3"], counted["mp3"], "a copy keeps its own record")
+        assertEquals(history["other"], counted["other"])
+        // A listed song never played itself takes its copy's record.
+        assertEquals(PlayRecord(plays = 1, lastPlayedMillis = 5), countingCopies(mapOf("mp3" to PlayRecord(plays = 1, lastPlayedMillis = 5)), mapOf(mp3 to flac))["flac"])
+        // Nothing played on a copy: the history as it was.
+        val untouched = mapOf("flac" to PlayRecord(plays = 1))
+        assertTrue(countingCopies(untouched, mapOf(mp3 to flac)) === untouched)
+        // Plays do not wrap round.
+        assertEquals(
+            Int.MAX_VALUE,
+            countingCopies(mapOf("mp3" to PlayRecord(plays = Int.MAX_VALUE), "flac" to PlayRecord(plays = 5)), mapOf(mp3 to flac))["flac"]?.plays,
+        )
+    }
+
+    @Test fun testTheListsAndMixesCountPlaysOnACopy() {
+        // The menus list the FLAC. The MP3 copy, from before the FLAC was added, is the one played and rated.
+        val day = dayNumber(2026, 12, 4)
+        val mp3 = sampleTrack(id = "mp3", title = "Shout", album = "Big Chair", artist = "Tears for Fears").copy(format = AudioFormat.mp3)
+        val flac = sampleTrack(id = "flac", title = "Shout", album = "Big Chair", artist = "Tears for Fears").copy(format = AudioFormat.flac)
+        val all = listOf(mp3, flac) + library(30)
+        val copies = SongCopies(all)
+        val tracks = copies.listed
+        assertFalse(mp3 in tracks)
+        var history: PlayHistory = emptyMap()
+        repeat(3) { history = recordPlay(history, mp3.id, (day - 70) * 86_400_000) }
+        history = setRating(history, mp3.id, 5).first
+
+        val cache = MadePlaylistsCache()
+        var kept = DailyMixes()
+        val (made, afterMade) = cache.playlists(tracks, history, day, "owned", kept, copies = copies.listedAs)
+        kept = afterMade
+        assertEquals(listOf(flac), made.tracks(SmartPlaylist.topRated))
+        assertEquals(listOf(flac), made.tracks(SmartPlaylist.mostPlayed))
+        assertEquals(listOf(flac), made.tracks(SmartPlaylist.forgottenFavorites))
+        assertFalse(flac in made.tracks(SmartPlaylist.unplayed))
+
+        // A play on the copy is counted at once: the lists are made again.
+        history = recordPlay(history, mp3.id, day * 86_400_000 + 3_600_000)
+        val after = cache.playlists(tracks, history, day, "owned", kept, copies = copies.listedAs).first
+        assertEquals(flac, after.tracks(SmartPlaylist.recentlyPlayed).first())
+        assertTrue(after.tracks(SmartPlaylist.forgottenFavorites).isEmpty(), "heard today, it is not forgotten")
+
+        // Without the copies, the listed song looked unplayed and unrated.
+        val plain = MadePlaylistsCache().playlists(tracks, history, day, "owned", DailyMixes()).first
+        assertTrue(plain.tracks(SmartPlaylist.topRated).isEmpty())
+        assertTrue(flac in plain.tracks(SmartPlaylist.unplayed))
+    }
+
     @Test fun testMadePlaylistsForTenThousandSongsAreBuiltOnce() {
         val genres = listOf(
             "Rock", "Pop", "Hip-Hop", "Jazz", "Classical", "Ambient", "Techno", "Soul", "Folk", "Metal",

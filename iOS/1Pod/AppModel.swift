@@ -779,7 +779,8 @@ final class AppModel {
     /// is drawn on a day, so it is the same list until midnight, whatever is played.
     private var made: MadePlaylists {
         let before = keptMixes
-        let value = madeCache.playlists(tracks: tracks, history: history, day: today, scope: navigation.collection.rawValue, kept: &keptMixes)
+        // What was played and rated on a copy the menus leave out counts for the one they list.
+        let value = madeCache.playlists(tracks: tracks, history: history, copies: songCopies.listedAs, day: today, scope: navigation.collection.rawValue, kept: &keptMixes)
         if keptMixes != before, let data = keptMixes.encoded() { try? data.write(to: mixesFile, options: .atomic) }
         return value
     }
@@ -887,8 +888,10 @@ final class AppModel {
 
     // MARK: Rating
 
+    /// A song held more than once shows the most stars any copy of it was given.
     func stars(for track: Track?) -> Int {
-        track.flatMap { history[$0.id.rawValue]?.rating } ?? 0
+        guard let track else { return 0 }
+        return songCopies.copies(of: track).map { history[$0.id.rawValue]?.rating ?? 0 }.max() ?? 0
     }
 
     /// On Now Playing the center steps through three states: progress, seek, then stars.
@@ -921,6 +924,8 @@ final class AppModel {
                 guard let track = currentTrack else { return true }
                 let before = stars(for: track)
                 let after = setRating(&history, track: track.id, stars: before + steps)
+                // Every copy of the song is given the same stars, so fewer can be set as well as more.
+                for copy in songCopies.copies(of: track) where copy.id != track.id { setRating(&history, track: copy.id, stars: after) }
                 if after != before {
                     saveHistory()
                     tickFeedback()

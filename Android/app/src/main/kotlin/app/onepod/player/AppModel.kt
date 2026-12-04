@@ -984,7 +984,8 @@ class AppModel(context: Context) {
      */
     private val made: MadePlaylists
         get() {
-            val (value, kept) = madeCache.playlists(tracks, history, today, navigation.collection.name, keptMixes)
+            // What was played and rated on a copy the menus leave out counts for the one they list.
+            val (value, kept) = madeCache.playlists(tracks, history, today, navigation.collection.name, keptMixes, copies = songCopies.listedAs)
             if (kept != keptMixes) {
                 keptMixes = kept
                 writeJson(mixesFile) { kept.encoded() }
@@ -1088,7 +1089,8 @@ class AppModel(context: Context) {
 
     // MARK: Rating
 
-    fun stars(track: Track?): Int = track?.let { history[it.id.rawValue]?.rating } ?: 0
+    /** A song held more than once shows the most stars any copy of it was given. */
+    fun stars(track: Track?): Int = track?.let { held -> songCopies.copies(held).maxOfOrNull { history[it.id.rawValue]?.rating ?: 0 } } ?: 0
 
     /**
      * On Now Playing the center steps through three states: progress, seek, then stars. While stars
@@ -1119,7 +1121,9 @@ class AppModel(context: Context) {
                 is NavCommand.Wheel, NavCommand.Previous, NavCommand.Next -> {
                     val track = currentTrack ?: return true
                     val before = stars(track)
-                    val (changed, after) = setRating(history, track.id, before + steps)
+                    var (changed, after) = setRating(history, track.id, before + steps)
+                    // Every copy of the song is given the same stars, so fewer can be set as well as more.
+                    for (copy in songCopies.copies(track)) if (copy.id != track.id) changed = setRating(changed, copy.id, after).first
                     if (after != before) {
                         history = changed
                         saveHistory()

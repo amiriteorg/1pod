@@ -323,19 +323,45 @@ private fun keptKey(key: String, scope: String): String = if (scope.isEmpty()) k
  * each change, never changes in place, so the same history is the same map.
  */
 class MadePlaylistsCache {
-    private class Built(val tracks: List<Track>, val history: PlayHistory, val day: Long, val scope: String, val value: MadePlaylists)
+    private class Built(
+        val tracks: List<Track>,
+        val history: PlayHistory,
+        val copies: Map<TrackID, TrackID>,
+        val day: Long,
+        val scope: String,
+        val value: MadePlaylists,
+    )
 
     private var pools: Pair<List<Track>, MixPools>? = null
     private var built: Built? = null
 
-    /** Swift's `playlists(…, kept: &kept)`: the playlists, and the kept mixes after them. */
+    /**
+     * Swift's `playlists(…, kept: &kept)`: the playlists, and the kept mixes after them. `copies` is
+     * `SongCopies.listedAs` for the list the tracks were made from: what was played and rated on a
+     * copy the menus leave out counts for the copy in `tracks`. The history is kept as it is given,
+     * so a play on a copy makes the lists again.
+     */
     @Synchronized
-    fun playlists(tracks: List<Track>, history: PlayHistory, day: Long, scope: String = "", kept: DailyMixes): Pair<MadePlaylists, DailyMixes> {
-        built?.let { if (it.day == day && it.scope == scope && (it.history === history || it.history == history) && it.tracks == tracks) return Pair(it.value, kept) }
+    fun playlists(
+        tracks: List<Track>,
+        history: PlayHistory,
+        day: Long,
+        scope: String = "",
+        kept: DailyMixes,
+        copies: Map<TrackID, TrackID> = emptyMap(),
+    ): Pair<MadePlaylists, DailyMixes> {
+        built?.let {
+            if (it.day == day && it.scope == scope && (it.history === history || it.history == history) &&
+                (it.copies === copies || it.copies == copies) && it.tracks == tracks
+            ) {
+                return Pair(it.value, kept)
+            }
+        }
         val known = pools
         val pool = if (known != null && known.first == tracks) known.second else MixPools(tracks).also { pools = Pair(tracks.toList(), it) }
-        val (value, after) = madePlaylists(pool, history, day, scope, kept)
-        built = Built(tracks.toList(), history, day, scope, value)
+        val counted = if (copies.isEmpty()) history else countingCopies(history, copies)
+        val (value, after) = madePlaylists(pool, counted, day, scope, kept)
+        built = Built(tracks.toList(), history, copies, day, scope, value)
         return Pair(value, after)
     }
 }

@@ -381,6 +381,64 @@ final class MixTests: XCTestCase {
         XCTAssertEqual(reduce(back, .menu, tracks: tracks).state.page, .playlists(index: 3))
     }
 
+    func testPlaysAndStarsOnACopyCountForTheListedOne() throws {
+        let flac = try XCTUnwrap(TrackID(rawValue: "flac")), mp3 = try XCTUnwrap(TrackID(rawValue: "mp3")), m4a = try XCTUnwrap(TrackID(rawValue: "m4a"))
+        let history: PlayHistory = [
+            "mp3": PlayRecord(plays: 3, lastPlayedMillis: 500, rating: 2),
+            "m4a": PlayRecord(plays: 1, lastPlayedMillis: 900, rating: 5),
+            "flac": PlayRecord(plays: 2, lastPlayedMillis: 700, rating: 3),
+            "other": PlayRecord(plays: 9, lastPlayedMillis: 1, rating: 1),
+        ]
+        let counted = countingCopies(history, listedAs: [mp3: flac, m4a: flac])
+        XCTAssertEqual(counted["flac"], PlayRecord(plays: 6, lastPlayedMillis: 900, rating: 5), "plays added, the latest play, the most stars")
+        XCTAssertEqual(counted["mp3"], history["mp3"], "a copy keeps its own record")
+        XCTAssertEqual(counted["other"], history["other"])
+        // A listed song never played itself takes its copy's record.
+        XCTAssertEqual(countingCopies(["mp3": PlayRecord(plays: 1, lastPlayedMillis: 5)], listedAs: [mp3: flac])["flac"], PlayRecord(plays: 1, lastPlayedMillis: 5))
+        // Nothing played on a copy: the history as it was.
+        XCTAssertEqual(countingCopies(["flac": PlayRecord(plays: 1)], listedAs: [mp3: flac]), ["flac": PlayRecord(plays: 1)])
+        // Plays do not wrap round.
+        XCTAssertEqual(countingCopies(["mp3": PlayRecord(plays: Int.max), "flac": PlayRecord(plays: 5)], listedAs: [mp3: flac])["flac"]?.plays, Int.max)
+    }
+
+    func testTheListsAndMixesCountPlaysOnACopy() throws {
+        // The menus list the FLAC. The MP3 copy, from before the FLAC was added, is the one played and rated.
+        let day = dayNumber(2026, 12, 4)
+        var mp3 = sampleTrack(id: "mp3", title: "Shout", album: "Big Chair", artist: "Tears for Fears")
+        mp3.format = .mp3
+        var flac = sampleTrack(id: "flac", title: "Shout", album: "Big Chair", artist: "Tears for Fears")
+        flac.format = .flac
+        let all = [mp3, flac] + library(30)
+        let copies = SongCopies(all)
+        let tracks = copies.listed
+        XCTAssertFalse(tracks.contains(mp3))
+        var history: PlayHistory = [:]
+        recordPlay(&history, track: mp3.id, atMillis: Int64(day - 70) * 86_400_000)
+        recordPlay(&history, track: mp3.id, atMillis: Int64(day - 70) * 86_400_000)
+        recordPlay(&history, track: mp3.id, atMillis: Int64(day - 70) * 86_400_000)
+        setRating(&history, track: mp3.id, stars: 5)
+
+        let cache = MadePlaylistsCache()
+        var kept = DailyMixes()
+        let made = cache.playlists(tracks: tracks, history: history, copies: copies.listedAs, day: day, scope: "owned", kept: &kept)
+        XCTAssertEqual(made.tracks(.topRated), [flac])
+        XCTAssertEqual(made.tracks(.mostPlayed), [flac])
+        XCTAssertEqual(made.tracks(.forgottenFavorites), [flac])
+        XCTAssertFalse(made.tracks(.unplayed).contains(flac))
+
+        // A play on the copy is counted at once: the lists are made again.
+        recordPlay(&history, track: mp3.id, atMillis: Int64(day) * 86_400_000 + 3_600_000)
+        let after = cache.playlists(tracks: tracks, history: history, copies: copies.listedAs, day: day, scope: "owned", kept: &kept)
+        XCTAssertEqual(after.tracks(.recentlyPlayed).first, flac)
+        XCTAssertTrue(after.tracks(.forgottenFavorites).isEmpty, "heard today, it is not forgotten")
+
+        // Without the copies, the listed song looked unplayed and unrated.
+        var plainKept = DailyMixes()
+        let plain = MadePlaylistsCache().playlists(tracks: tracks, history: history, day: day, scope: "owned", kept: &plainKept)
+        XCTAssertTrue(plain.tracks(.topRated).isEmpty)
+        XCTAssertTrue(plain.tracks(.unplayed).contains(flac))
+    }
+
     func testMadePlaylistsForTenThousandSongsAreBuiltOnce() {
         let genres = ["Rock", "Pop", "Hip-Hop", "Jazz", "Classical", "Ambient", "Techno", "Soul", "Folk", "Metal",
                       "Reggae", "Latin", "Punk", "Disco", "Soundtrack", "Blues", "Country", "House", "Funk", "Lo-Fi"]

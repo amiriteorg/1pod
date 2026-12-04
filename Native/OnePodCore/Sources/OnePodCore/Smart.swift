@@ -181,6 +181,24 @@ public func setRating(_ history: inout PlayHistory, track: TrackID, stars: Int) 
 /// Listening history, keyed by track id.
 public typealias PlayHistory = [String: PlayRecord]
 
+/// The history as the lists count it: what was played and rated on a copy the music menus leave
+/// out counts for the copy they list (`SongCopies.listedAs`). Plays are added, the latest play is
+/// kept, and the most stars. The copies' own records stay as they are. When no copy has a record,
+/// the history comes back as it was.
+public func countingCopies(_ history: PlayHistory, listedAs: [TrackID: TrackID]) -> PlayHistory {
+    var counted = history
+    for (copy, listed) in listedAs {
+        guard let record = history[copy.rawValue] else { continue }
+        var into = counted[listed.rawValue] ?? PlayRecord()
+        let (plays, over) = into.plays.addingReportingOverflow(record.plays)
+        into.plays = over ? Int.max : plays
+        into.lastPlayedMillis = max(into.lastPlayedMillis, record.lastPlayedMillis)
+        into.rating = max(into.rating, record.rating)
+        counted[listed.rawValue] = into
+    }
+    return counted
+}
+
 /// Counts one listen. A track counts once it has been heard to the end or for half its length.
 public func recordPlay(_ history: inout PlayHistory, track: TrackID, atMillis: Int64) {
     var record = history[track.rawValue] ?? PlayRecord()

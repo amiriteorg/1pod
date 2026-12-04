@@ -323,14 +323,17 @@ private func keptKey(_ key: String, scope: String) -> String {
 public final class MadePlaylistsCache: @unchecked Sendable {
     private let lock = NSLock()
     private var pools: (tracks: [Track], value: MixPools)?
-    private var built: (tracks: [Track], history: PlayHistory, day: Int, scope: String, value: MadePlaylists)?
+    private var built: (tracks: [Track], history: PlayHistory, copies: [TrackID: TrackID], day: Int, scope: String, value: MadePlaylists)?
 
     public init() {}
 
-    public func playlists(tracks: [Track], history: PlayHistory, day: Int, scope: String = "", kept: inout DailyMixes) -> MadePlaylists {
+    /// `copies` is `SongCopies.listedAs` for the list the tracks were made from: what was played
+    /// and rated on a copy the menus leave out counts for the copy in `tracks`. The history is kept
+    /// as it is given, so a play on a copy makes the lists again.
+    public func playlists(tracks: [Track], history: PlayHistory, copies: [TrackID: TrackID] = [:], day: Int, scope: String = "", kept: inout DailyMixes) -> MadePlaylists {
         lock.lock()
         defer { lock.unlock() }
-        if let built, built.day == day, built.scope == scope, built.tracks == tracks, built.history == history {
+        if let built, built.day == day, built.scope == scope, built.tracks == tracks, built.history == history, built.copies == copies {
             return built.value
         }
         let pools: MixPools
@@ -340,8 +343,9 @@ public final class MadePlaylistsCache: @unchecked Sendable {
             pools = MixPools(tracks)
             self.pools = (tracks, pools)
         }
-        let value = madePlaylists(tracks: tracks, pools: pools, history: history, day: day, scope: scope, kept: &kept)
-        built = (tracks, history, day, scope, value)
+        let counted = copies.isEmpty ? history : countingCopies(history, listedAs: copies)
+        let value = madePlaylists(tracks: tracks, pools: pools, history: counted, day: day, scope: scope, kept: &kept)
+        built = (tracks, history, copies, day, scope, value)
         return value
     }
 }
