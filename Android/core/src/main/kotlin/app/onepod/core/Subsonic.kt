@@ -376,9 +376,31 @@ fun parseServerAlbums(data: ByteArray): ServerResult<List<ServerAlbum>> = open(d
     (body.requiredObject("albumList2").optionalArray("album")?.map(::albumBody) ?: emptyList()).mapNotNull { it.value }
 }
 
-/** An album's songs, in disc and track order. */
+/** An album's songs, in disc and track order, each song once. */
 fun parseServerAlbum(data: ByteArray): ServerResult<List<ServerSong>> = open(data) { body ->
-    (albumBody(body.required("album")).song ?: emptyList()).mapNotNull { it.value }.sortedWith(compareBy({ it.disc }, { it.track }))
+    distinctAlbumSongs((albumBody(body.required("album")).song ?: emptyList()).mapNotNull { it.value }).sortedWith(compareBy({ it.disc }, { it.track }))
+}
+
+/**
+ * An album's songs with each song listed once. Navidrome makes one album of every copy of it it
+ * finds, so an album kept in two folders, or as MP3 and as FLAC, lists each song once a copy.
+ * Two entries are copies of one song when their disc, number, title and artist are the same,
+ * leaving aside case and spaces at either end, and their lengths are within two seconds of each
+ * other. The copy the server lists first is the one kept. A playlist does not go through this:
+ * a song that is in one twice was put there twice.
+ */
+fun distinctAlbumSongs(songs: List<ServerSong>): List<ServerSong> {
+    data class Song(val disc: Int, val track: Int, val title: String, val artist: String)
+    fun plain(text: String) = trimmingWhitespacesAndNewlines(text).lowercase()
+    val lengths = HashMap<Song, MutableList<Int>>()
+    val kept = ArrayList<ServerSong>()
+    for (song in songs) {
+        val key = Song(song.disc, song.track, plain(song.title), plain(song.artist))
+        if (lengths[key]?.any { kotlin.math.abs(it - song.seconds) <= 2 } == true) continue
+        lengths.getOrPut(key) { mutableListOf() }.add(song.seconds)
+        kept.add(song)
+    }
+    return kept
 }
 
 fun parseServerPlaylists(data: ByteArray): ServerResult<List<ServerPlaylist>> = open(data) { body ->
@@ -443,7 +465,11 @@ fun stationAddresses(text: String): List<String> {
     val host = parts.host ?: return emptyList()
     if (host.isEmpty()) return emptyList()
     parts.fragment = null
-    if (scheme == "https") return listOfNotNull(parts.url)
+    // Written as "https" whatever case it was typed in: the app reads a station's list only at an https address.
+    if (scheme == "https") {
+        parts.setScheme("https")
+        return listOfNotNull(parts.url)
+    }
     if (scheme != "http" && scheme != "icy") return emptyList()
     parts.setScheme("https")
     val found = mutableListOf<String>()

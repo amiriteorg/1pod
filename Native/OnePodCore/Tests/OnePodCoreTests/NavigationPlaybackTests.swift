@@ -16,7 +16,7 @@ final class NavigationPlaybackTests: XCTestCase {
         XCTAssertEqual(present.effect.feedback.haptic, .centerPress)
 
         let owned = sampleTrack(id: "owned-1", title: "glass", album: "Rips", folder: "Rips")
-        state = reduce(present.state, .importFinished(added: 1), tracks: [owned]).state
+        state = reduce(present.state, .importFinished(added: 1, loaded: nil), tracks: [owned]).state
         XCTAssertEqual(state.collection, .owned)
         XCTAssertEqual(state.page, .songs(index: 0))
         state = reduce(state, .showLibrary, tracks: [owned]).state
@@ -30,6 +30,25 @@ final class NavigationPlaybackTests: XCTestCase {
         XCTAssertEqual(playing.state.page, .nowPlaying(seekMode: false))
         XCTAssertEqual(playing.effect.transport, .play(owned.id))
         XCTAssertEqual(playing.state.surface, .player)
+    }
+
+    func testAnImportLeavesNowPlayingOnWhatIsLoaded() {
+        let older = sampleTrack(id: "older", title: "Aardvark")
+        let playing = sampleTrack(id: "playing", title: "Shout")
+        let tracks = [older, playing]
+        let state = NavigationState(surface: .player, page: .nowPlaying(seekMode: false), collection: .owned, selectedTrackID: playing.id)
+        // A song plays while an import finishes: the display stays on it, so Play goes on with it.
+        let kept = reduce(state, .importFinished(added: 1, loaded: playing.id), tracks: tracks).state
+        XCTAssertEqual(kept.page, .songs(index: 0))
+        XCTAssertEqual(kept.selectedTrackID, playing.id)
+        // A demo song stays named too, though the collection is now the owned one.
+        let demo = NavigationState(surface: .player, page: .home(index: 0), collection: .demo, selectedTrackID: TrackID(rawValue: "orbit"))
+        let fromDemo = reduce(demo, .importFinished(added: 2, loaded: TrackID(rawValue: "orbit")), tracks: tracks).state
+        XCTAssertEqual(fromDemo.collection, .owned)
+        XCTAssertEqual(fromDemo.selectedTrackID?.rawValue, "orbit")
+        // With nothing loaded, the first song is the one Play starts.
+        let idle = NavigationState(surface: .player, page: .home(index: 0), collection: .demo, selectedTrackID: TrackID(rawValue: "orbit"))
+        XCTAssertEqual(reduce(idle, .importFinished(added: 2, loaded: nil), tracks: tracks).state.selectedTrackID, older.id)
     }
 
     func testWheelBoundaryDoesNotTickAndDisabledHapticsStayQuiet() {
@@ -284,7 +303,7 @@ final class NavigationPlaybackTests: XCTestCase {
         let artists = smartPlaylist(.todaysMix, tracks: tracks, history: history, day: 20_000).map(\.artist)
         XCTAssertFalse(zip(artists, artists.dropFirst()).contains { $0 == $1 }, "no artist twice in a row: \(artists)")
         XCTAssertTrue(smartPlaylist(.todaysMix, tracks: [], history: [:], day: 1).isEmpty)
-        XCTAssertEqual(SmartPlaylist.allCases.map(\.title), ["Today's Mix", "Recently Added", "Most Played", "Recently Played", "Unplayed", "Lossless", "Top Rated"])
+        XCTAssertEqual(SmartPlaylist.allCases.map(\.title), ["Today's Mix", "Recently Added", "Most Played", "Recently Played", "Unplayed", "Lossless", "Top Rated", "Forgotten Favorites"])
     }
 
     func testCoverAndArtistLookupUseOnlyConfidentMatches() throws {
@@ -314,6 +333,43 @@ final class NavigationPlaybackTests: XCTestCase {
 
         XCTAssertEqual(coverCacheKey(artist: "Señor Ámbar", album: "Low  Tide!"), coverCacheKey(artist: "senor ambar", album: "low tide"))
         XCTAssertNotEqual(coverCacheKey(artist: "a b", album: "c"), coverCacheKey(artist: "a", album: "b c"))
+    }
+
+    func testNextcloudFilesAreNamedByTheAccountsIDNotTheNameSignedInWith() throws {
+        let server = try XCTUnwrap(cloudServerURL("example.org/nextcloud"))
+        XCTAssertEqual(cloudUserURL(server: server).absoluteString, "https://example.org/nextcloud/ocs/v1.php/cloud/user?format=json")
+
+        // Signed in with an email address, the account's id is something else.
+        let reply = Data(#"{"ocs":{"meta":{"status":"ok","statuscode":100,"message":"OK"},"data":{"id":"mira","display-name":"Mira","email":"mira@example.org"}}}"#.utf8)
+        XCTAssertEqual(parseCloudUserID(reply), "mira")
+        var account = CloudAccount(server: server, user: "mira@example.org", appPassword: "abc-def")
+        XCTAssertEqual(cloudFilesURL(account: account, path: "Music").absoluteString,
+                       "https://example.org/nextcloud/remote.php/dav/files/mira@example.org/Music", "the name signed in with stands in until the id is known")
+        account.userID = parseCloudUserID(reply)
+        XCTAssertEqual(cloudFilesURL(account: account, path: "Music").absoluteString, "https://example.org/nextcloud/remote.php/dav/files/mira/Music")
+        XCTAssertEqual(account.authorization, "Basic " + Data("mira@example.org:abc-def".utf8).base64EncodedString(), "requests still sign in with the name the listener used")
+
+        // An id with a space is encoded in the address like any other part.
+        let spaced = CloudAccount(server: server, user: "cn=Mira Lund", appPassword: "x", userID: "Mira Lund")
+        XCTAssertEqual(cloudFilesURL(account: spaced, path: "").absoluteString, "https://example.org/nextcloud/remote.php/dav/files/Mira%20Lund")
+
+        // Answers that are not an account, or an id that could leave the folder, are not used.
+        XCTAssertNil(parseCloudUserID(Data(#"{"ocs":{"meta":{"status":"failure","statuscode":997},"data":[]}}"#.utf8)))
+        XCTAssertNil(parseCloudUserID(Data(#"{"ocs":{"meta":{"status":"failure"},"data":{"id":"mira"}}}"#.utf8)))
+        XCTAssertNil(parseCloudUserID(Data(#"{"ocs":{"data":{"id":""}}}"#.utf8)))
+        XCTAssertNil(parseCloudUserID(Data(#"{"ocs":{"data":{"id":"../admin"}}}"#.utf8)))
+        XCTAssertNil(parseCloudUserID(Data(#"{"ocs":{"data":{"id":".."}}}"#.utf8)))
+        XCTAssertNil(parseCloudUserID(Data(#"{"ocs":{"data":{"id":7}}}"#.utf8)))
+        XCTAssertNil(parseCloudUserID(Data("<html>sign in</html>".utf8)))
+        XCTAssertEqual(parseCloudUserID(Data(#"{"ocs":{"data":{"id":"mira"}}}"#.utf8)), "mira", "an answer without its status still names the account")
+
+        // An account kept before the id was asked for still opens, with no id.
+        let kept = Data(#"{"server":"https://example.org/nextcloud","user":"mira@example.org","appPassword":"abc-def"}"#.utf8)
+        let opened = try JSONDecoder().decode(CloudAccount.self, from: kept)
+        XCTAssertNil(opened.userID)
+        XCTAssertEqual(opened.filesUser, "mira@example.org")
+        let again = try JSONDecoder().decode(CloudAccount.self, from: JSONEncoder().encode(account))
+        XCTAssertEqual(again, account)
     }
 
     func testNextcloudAddressesSignInAndListing() throws {
@@ -465,8 +521,8 @@ final class NavigationPlaybackTests: XCTestCase {
             collection: .owned,
             settings: opened.state.settings
         )
-        XCTAssertEqual(rows.map(\.title), ["Shuffle", "Repeat", "Shell", "Shell material", "LCD accent", "Wheel tint", "Night dim", "Position", "Click sound", "Haptics", "Haptic strength", "Online lookup", "App icon", "About"])
-        XCTAssertEqual(rows.map(\.hint), ["Off", "Off", "Atomic violet", "Transparent", "Blue", "Original black", "Off", "Centered", "Off", "On", "Medium", "Off", "›", "›"])
+        XCTAssertEqual(rows.map(\.title), ["Shuffle", "Repeat", "Shell", "Shell material", "LCD accent", "Wheel tint", "Night dim", "Position", "Click sound", "Haptics", "Haptic strength", "Online lookup", "App icon", "About", "Labs"])
+        XCTAssertEqual(rows.map(\.hint), ["Off", "Off", "Atomic violet", "Transparent", "Blue", "Original black", "Off", "Centered", "Off", "On", "Medium", "Off", "›", "›", "›"])
 
         var wheelRow = opened.state
         wheelRow.page = .settings(index: 5)
@@ -534,6 +590,15 @@ final class NavigationPlaybackTests: XCTestCase {
         XCTAssertEqual(icons.page.title, "App icon")
         XCTAssertEqual(Page.icons(index: 0).replacingIndex(4), .icons(index: 4))
         XCTAssertEqual(reduce(icons, .menu, tracks: [first, second]).state.page, .settings(index: 12))
+
+        var labsRow = carbon.state
+        labsRow.page = .settings(index: 14)
+        let labs = reduce(labsRow, .select, tracks: [first, second]).state
+        XCTAssertEqual(labs.page, .labs(index: 0))
+        XCTAssertEqual(labs.page.title, "Labs")
+        XCTAssertEqual(Page.labs(index: 0).replacingIndex(2), .labs(index: 2))
+        XCTAssertEqual(Page.labs(index: 2).index, 2)
+        XCTAssertEqual(reduce(labs, .menu, tracks: [first, second]).state.page, .settings(index: 14))
 
         var strengthRow = carbon.state
         strengthRow.page = .settings(index: 10)

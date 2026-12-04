@@ -68,11 +68,60 @@ class LibraryStoreTests {
         val second = store.import(listOf(file))
         assertEquals(first.added, second.duplicates)
         assertEquals(1, store.ownedTracks().size)
+        // A new modification time on the same bytes is still the same file.
         val renamedTime = ImportSource(relativePath = "glass.mp3", modifiedAtMillis = 99, file = file.file)
         val third = store.import(listOf(renamedTime))
-        assertEquals(1, third.added.size)
+        assertEquals(first.added, third.duplicates)
+        // Another file at that path is another track.
+        val replaced = ImportSource(relativePath = "glass.mp3", modifiedAtMillis = 120, file = File(Fixture.audio, "orbit.flac"))
+        val fourth = store.import(listOf(replaced))
+        assertEquals(1, fourth.added.size)
         assertEquals(2, store.ownedTracks().size)
-        assertNotEquals(first.added[0], third.added[0])
+        assertNotEquals(first.added[0], fourth.added[0])
+    }
+
+    @Test fun testTheSameFileUnderAnotherPathIsAlreadyInTheLibrary() {
+        val root = Fixture.makeRoot()
+        val store = LibraryStore(root)
+        // A folder added from Nextcloud, then the folder above it: the same file, one level deeper.
+        val first = store.import(listOf(source("Rips/glass.mp3", file = "glass.mp3", modified = 10)))
+        val second = store.import(listOf(source("Music/Rips/glass.mp3", file = "glass.mp3", modified = 20)))
+        assertEquals(first.added, second.duplicates)
+        assertEquals("1 already in your collection", importNotice(second))
+        assertEquals(first.added, store.ownedTracks().map { it.id })
+
+        // A song from Nextcloud, and the same song kept from the music server, filed by its names.
+        val shout = AudioTags(title = "Shout", artist = "Tears for Fears", album = "Songs from the Big Chair", disc = 1, trackNumber = 1)
+        val flac = File(Fixture.audio, "orbit.flac")
+        val cloud = store.import(listOf(ImportSource(relativePath = "Big Chair/01 Shout.flac", modifiedAtMillis = 5, file = flac, tags = shout)))
+        assertEquals(1, cloud.added.size)
+        val kept = store.import(listOf(ImportSource(relativePath = "Tears for Fears/Songs from the Big Chair/01 Shout.flac", modifiedAtMillis = 0, file = flac, tags = shout)))
+        assertEquals(cloud.added, kept.duplicates)
+        // Other bytes with the same names are another file, and so are the same bytes named otherwise.
+        val mp3 = File(Fixture.audio, "glass.mp3")
+        assertEquals(1, store.import(listOf(ImportSource(relativePath = "Big Chair/01 Shout.mp3", modifiedAtMillis = 5, file = mp3, tags = shout))).added.size)
+        val live = shout.copy(title = "Shout (Live)")
+        assertEquals(1, store.import(listOf(ImportSource(relativePath = "Live/01 Shout.flac", modifiedAtMillis = 5, file = flac, tags = live))).added.size)
+        assertEquals(4, store.ownedTracks().size)
+
+        // When the library's own file is gone, the new one is not turned away.
+        assertTrue(store.fileURL(first.added[0]).delete())
+        val again = store.import(listOf(source("Elsewhere/Rips/glass.mp3", file = "glass.mp3", modified = 30)))
+        assertEquals(1, again.added.size)
+        assertEquals(again.added, store.ownedTracks().filter { it.title == "glass" && it.available }.map { it.id })
+    }
+
+    @Test fun testAFileAlreadyInTheLibraryTakesTheCoverItCameWith() {
+        val root = Fixture.makeRoot()
+        val store = LibraryStore(root)
+        val first = assertNotNull(store.import(listOf(source("Rips/glass.mp3", file = "glass.mp3", modified = 10))).added.firstOrNull())
+        assertEquals(false, store.hasArtwork(first))
+        // Picked again from the folder above, where a cover lies beside it.
+        val picture = assertNotNull(EmbeddedArtwork.of("", byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3)))
+        val tags = readTags(file = File(Fixture.audio, "glass.mp3")).copy(artwork = picture)
+        val again = store.import(listOf(ImportSource(relativePath = "Music/Rips/glass.mp3", modifiedAtMillis = 10, file = File(Fixture.audio, "glass.mp3"), tags = tags)))
+        assertEquals(listOf(first), again.duplicates)
+        assertEquals(true, store.hasArtwork(first))
     }
 
     @Test fun testInterruptedImportRecoversOrDisappears() {
@@ -144,6 +193,27 @@ class LibraryStoreTests {
         assertEquals(id, track.id)
         assertFalse(track.available)
         assertFailsWith<Throwable> { reopened.fileURL(id) }
+    }
+
+    @Test fun testAnEmptyLibraryInMemoryStandsInForOneThatCannotOpen() {
+        // Where the library's folder should be there is a file: the library on disk cannot open.
+        val parent = Fixture.makeRoot()
+        val blocked = File(parent, "1Pod")
+        blocked.writeText("not a folder")
+        assertFailsWith<Throwable> { LibraryStore(blocked) }
+
+        val spare = File(System.getProperty("java.io.tmpdir"), "1Pod-unopened")
+        spare.deleteRecursively()
+        val stand = LibraryStore.inMemory()
+        assertEquals(emptyList(), stand.ownedTracks())
+        assertNull(stand.loadCheckpoint())
+        assertEquals(PlayerSettings(), stand.loadSettings())
+        // What is set while the app runs is held, in memory only.
+        stand.saveSettings(PlayerSettings().copy(shuffle = ShuffleMode.songs))
+        assertEquals(ShuffleMode.songs, stand.loadSettings().shuffle)
+        assertFalse(spare.exists(), "nothing is written to disk")
+        assertEquals("not a folder", blocked.readText(), "what stood in the way is left as it was")
+        assertEquals(emptyList(), LibraryStore.inMemory().ownedTracks(), "each is empty, whatever another held")
     }
 
     @Test fun testUnsupportedFileAndFolderListing() {

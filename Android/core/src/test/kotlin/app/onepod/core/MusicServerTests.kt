@@ -44,6 +44,19 @@ class MusicServerTests {
         assertNull(musicServerURL("https://"))
     }
 
+    @Test fun testARedirectIsFollowedOnlyToTheSameServer() {
+        val asked = "https://music.example.org/rest/ping.view?u=me&t=token"
+        fun follows(text: String) = sameServer(text, asked)
+        assertTrue(follows("https://music.example.org/rest/ping"))
+        assertTrue(follows("https://MUSIC.example.org/navidrome/rest/ping"), "the host in any case")
+        assertFalse(follows("http://music.example.org/rest/ping"), "not over plain HTTP")
+        assertFalse(follows("https://elsewhere.example.net/collect"))
+        assertFalse(follows("https://example.org/rest/ping"), "not the domain above it")
+        assertFalse(follows("https://music.example.org.elsewhere.net/rest/ping"))
+        assertFalse(follows("https://me:token@elsewhere.example.net/"))
+        assertFalse(follows("ftp://music.example.org/rest/ping"))
+    }
+
     @Test fun testThePasswordIsTurnedIntoATokenAndNotKept() {
         // The example from the API's own documentation: password "sesame", salt "c19b2d".
         val made = assertNotNull(ServerAccount.of(server = account.server, user = " ana ", password = "sesame", salt = "c19b2d"))
@@ -164,6 +177,44 @@ class MusicServerTests {
         assertFails { parseServerAlbum("""{"subsonic-response":{"status":"ok"}}""".toByteArray()).get() }
     }
 
+    @Test fun testAnAlbumKeptInSeveralCopiesListsEachSongOnce() {
+        // What Navidrome 0.64.2 answers for one album of two songs that sits on the server as two
+        // MP3 copies in different folders and one FLAC copy: one album, each song three times.
+        val album = """
+        {"subsonic-response":{"status":"ok","album":{"id":"al-1","name":"Two Songs","artist":"Band","songCount":6,"song":[
+          {"id":"a-1","title":"First","artist":"Band","album":"Two Songs","track":1,"discNumber":1,"duration":181,"suffix":"mp3","size":4344000},
+          {"id":"b-1","title":"First","artist":"Band","album":"Two Songs","track":1,"discNumber":1,"duration":181,"suffix":"mp3","size":4344000},
+          {"id":"f-1","title":"first","artist":"BAND","album":"Two Songs","track":1,"discNumber":1,"duration":182,"suffix":"flac","size":21000000},
+          {"id":"a-2","title":"Second","artist":"Band","album":"Two Songs","track":2,"discNumber":1,"duration":240,"suffix":"mp3","size":5760000},
+          {"id":"b-2","title":"Second","artist":"Band","album":"Two Songs","track":2,"discNumber":1,"duration":240,"suffix":"mp3","size":5760000},
+          {"id":"f-2","title":"Second","artist":"Band","album":"Two Songs","track":2,"discNumber":1,"duration":239,"suffix":"flac","size":27000000}
+        ]}}}
+        """.trimIndent().toByteArray()
+        // The album page, playing from it and Keep on this phone all read this list.
+        assertEquals(listOf("a-1", "a-2"), parseServerAlbum(album).get().map { it.id }, "each song once, as the copy the server lists first")
+
+        fun song(id: String, title: String = "Shout", artist: String = "Tears for Fears", track: Int = 1, disc: Int = 1, seconds: Int = 393) =
+            ServerSong(id = id, title = title, artist = artist, album = "Big Chair", albumArtist = "", track = track, disc = disc, seconds = seconds, suffix = "mp3", byteLength = 1, cover = null)
+        val listed = listOf(
+            song("1"),
+            song("2", " shout ", artist = "tears for fears ", seconds = 395),
+            song("3", seconds = 396),
+            song("4", disc = 2),
+            song("5", track = 2),
+            song("6", "Shout (Live)"),
+            song("7", artist = "Someone else"),
+            song("8", seconds = 391),
+        )
+        // 2 is a copy of 1: case and spaces aside, and two seconds longer. 3 is three seconds
+        // longer, so another recording. 8 is two seconds shorter than 1.
+        assertEquals(listOf("1", "3", "4", "5", "6", "7"), distinctAlbumSongs(listed).map { it.id })
+        assertEquals(emptyList(), distinctAlbumSongs(emptyList()))
+
+        // A playlist is left as the server keeps it: a song twice in one is there twice on purpose.
+        val twice = """{"subsonic-response":{"status":"ok","playlist":{"id":"pl-2","entry":[{"id":"s-1","title":"Shout","track":1,"duration":393},{"id":"s-2","title":"Mad World","track":2},{"id":"s-1","title":"Shout","track":1,"duration":393}]}}}""".toByteArray()
+        assertEquals(listOf("s-1", "s-2", "s-1"), parseServerPlaylist(twice).get().map { it.id })
+    }
+
     @Test fun testASongFromTheServerBecomesATrackAndAFiledPath() {
         val song = ServerSong(id = "s/../3", title = "Shout: 12\" Version / Edit", artist = "Tears for Fears", album = "..", albumArtist = "", track = 3, disc = 2, seconds = 393, suffix = "flac", byteLength = 49, cover = null)
         val track = assertNotNull(serverTrack(song))
@@ -249,10 +300,13 @@ class MusicServerTests {
         assertEquals(listOf("https://radio.example.org/live"), tried("http://radio.example.org:80/live"))
         assertEquals(listOf("https://radio.example.org:8000/;stream.mp3", "https://radio.example.org/;stream.mp3"), tried("http://radio.example.org:8000/;stream.mp3"))
         assertEquals("https://radio.example.org:8000/live", tried("icy://radio.example.org:8000/live").firstOrNull())
+        // Typed in capitals, as a scheme may be. The app reads a station's list only at an https address.
+        assertEquals(listOf("https://radio.example.org/live.pls"), tried("HTTPS://radio.example.org/live.pls"))
+        assertEquals(listOf("https://radio.example.org/live"), tried("HTTP://radio.example.org/live"))
         for (odd in listOf("", "radio.example.org/live", "file:///etc/passwd", "ftp://a.example/x", "rtmp://a.example/x", "https://", "javascript:alert(1)")) {
             assertEquals(emptyList(), tried(odd), odd)
         }
-        for (address in listOf("http://a.example:8000/x", "https://b.example/y")) {
+        for (address in listOf("http://a.example:8000/x", "https://b.example/y", "HTTPS://c.example/z", "Http://d.example:8000/w")) {
             assertTrue(stationAddresses(address).all { URI(it).scheme == "https" })
         }
         assertTrue(ServerStation(id = "a", name = "A", address = "http://a.example/x").isPlain)

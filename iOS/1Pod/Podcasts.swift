@@ -44,6 +44,10 @@ final class PodcastLibrary {
     @ObservationIgnored private let scratch: URL
     @ObservationIgnored private let coverFolder: URL
     @ObservationIgnored private var coverAsked: Set<String> = []
+    /// Show covers that could not be fetched: how many times, and when last. Asked again later, each time later.
+    @ObservationIgnored private var coverFailures: [String: (count: Int, at: Date)] = [:]
+    /// Goes up when a cover that failed may be asked for again, so whatever shows it draws again and asks.
+    private var coverRetries = 0
     /// Covers read back from the phone. Not observed: they are found while a view is being drawn.
     @ObservationIgnored private var kept: [String: UIImage] = [:]
     @ObservationIgnored private var searchTask: Task<Void, Never>?
@@ -51,7 +55,10 @@ final class PodcastLibrary {
     @ObservationIgnored private lazy var downloader = Downloader { [weak self] event in
         MainActor.assumeIsolated { self?.handle(event) }
     }
-    @ObservationIgnored private var active: [String: (episode: PodcastEpisode, show: PodcastRef)] = [:]
+    /// Episodes chosen for download, in the order chosen. Three download at once and the rest wait
+    /// their turn: the system lets four connections to one server run at once, and a download kept
+    /// waiting behind them for longer than its timeout failed without having started.
+    private var line = DownloadLine<(episode: PodcastEpisode, show: PodcastRef)>(lanes: 3)
 
     private struct Saved: Codable {
         var subscriptions: [PodcastShow] = []
@@ -91,7 +98,11 @@ final class PodcastLibrary {
 
     /// The show's cover, or nil while it is being fetched. It is kept on disk after the first fetch.
     func cover(for feed: String) -> UIImage? {
+        _ = coverRetries
         if let image = covers[feed] ?? kept[feed] { return image }
+        if let failed = coverFailures[feed], failed.count >= 4 || Date.now < failed.at.addingTimeInterval(Self.retryDelay(failed.count)) {
+            return nil
+        }
         guard coverAsked.insert(feed).inserted else { return nil }
         let local = coverFolder.appendingPathComponent(coverCacheKey(artist: "podcast", album: feed) + ".jpg")
         // One fetched before is on the phone. It is read here and now, so it is in place when the page slides in.
@@ -99,17 +110,17 @@ final class PodcastLibrary {
             kept[feed] = image
             return image
         }
-        let address = coverAddress[feed]
+        // No address yet, so nothing to ask. Learning one asks again.
+        guard let address = coverAddress[feed], let url = URL(string: address) else { return nil }
         Task {
-            guard let address, let url = URL(string: address),
-                  let (bytes, response) = try? await URLSession.shared.data(for: Self.request(secureURL(url))),
+            guard let (bytes, response) = try? await URLSession.shared.data(for: Self.request(secureURL(url))),
                   (response as? HTTPURLResponse)?.statusCode == 200,
                   let image = Lookup.picture(bytes)
             else {
-                // No address yet, or the fetch failed. Let a later request try again.
-                coverAsked.remove(feed)
+                coverFailed(feed)
                 return
             }
+            coverFailures[feed] = nil
             try? bytes.write(to: local, options: .atomic)
             await PageClock.settled()
             covers[feed] = image
@@ -153,10 +164,29 @@ final class PodcastLibrary {
         showOfTrack[id.rawValue].flatMap { cover(for: $0) }
     }
 
+    /// A cover that did not come is asked for again by itself after a while, each time later, as
+    /// the music server's are: after 15 seconds, a minute and four minutes, then not while the app is open.
+    private func coverFailed(_ feed: String) {
+        coverAsked.remove(feed)
+        let failures = (coverFailures[feed]?.count ?? 0) + 1
+        coverFailures[feed] = (failures, .now)
+        guard failures < 4 else { return }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.retryDelay(failures) + 0.5))
+            self?.coverRetries += 1
+        }
+    }
+
+    private static func retryDelay(_ failures: Int) -> TimeInterval {
+        [0, 15, 60, 240][min(max(failures, 0), 3)]
+    }
+
     private func learnCover(_ address: String?, for feed: String) {
         guard let address, coverAddress[feed] != address else { return }
         coverAddress[feed] = address
         coverAsked.remove(feed)
+        // Another address is asked at once.
+        coverFailures[feed] = nil
     }
 
     // MARK: Shows
@@ -235,12 +265,29 @@ final class PodcastLibrary {
         save()
     }
 
+    /// Downloads an episode, or puts it in line when three are downloading. One already on its way
+    /// or in line is not asked for again.
     func download(_ episode: PodcastEpisode, from show: PodcastRef) {
-        guard progress[episode.id] == nil else { return }
+        if case .started(let entry) = line.add(episode.id, (episode, show)) { start(entry) }
+    }
+
+    /// Whether an episode is waiting for its turn to download.
+    func isWaiting(_ episode: PodcastEpisode) -> Bool {
+        line.isWaiting(episode.id)
+    }
+
+    private func start(_ entry: DownloadLine<(episode: PodcastEpisode, show: PodcastRef)>.Entry) {
+        let episode = entry.job.episode
         progress[episode.id] = 0
-        active[episode.id] = (episode, show)
         let name = UUID().uuidString + "-" + episodeFileName(title: episode.title, audio: episode.audio)
         downloader.start(id: episode.id, request: Self.request(secureURL(episode.audio)), destination: scratch.appendingPathComponent(name))
+    }
+
+    /// Takes a download that ended out of the line, and starts the next in its place.
+    private func ended(_ id: String) -> (episode: PodcastEpisode, show: PodcastRef)? {
+        guard let entry = line.running.first(where: { $0.key == id }) else { return nil }
+        for next in line.finish(entry.ticket) { start(next) }
+        return entry.job
     }
 
     private func handle(_ event: Downloader.Event) {
@@ -249,12 +296,12 @@ final class PodcastLibrary {
             if let current = progress[id], fraction - current >= 0.01 { progress[id] = fraction }
         case .finished(let id, let url):
             progress[id] = nil
-            guard let item = active.removeValue(forKey: id) else { return }
+            guard let item = ended(id) else { return }
             onDownloaded?(item.episode, item.show, url)
             try? FileManager.default.removeItem(at: url)
         case .failed(let id):
             progress[id] = nil
-            if let item = active.removeValue(forKey: id) { onFailed?(item.episode) }
+            if let item = ended(id) { onFailed?(item.episode) }
         }
     }
 

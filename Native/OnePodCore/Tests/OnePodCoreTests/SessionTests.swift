@@ -146,6 +146,28 @@ final class SessionTests: XCTestCase {
         gate.reset()
         XCTAssertTrue(gate.pass(info("The Working Hour", duration: 390, elapsed: 201, rate: 0), extra: "c", now: 902))
     }
+
+    func testTheLockScreenIsToldTheSpeedABookPlaysAt() {
+        let book = sampleTrack(id: "book", title: "Chapter One")
+        var gate = NowPlayingGate()
+        let start = nowPlayingInfo(track: book, position: 0, duration: 3600, playing: true, speed: 1.5)
+        XCTAssertEqual(start.rate, 1.5)
+        XCTAssertEqual(start.defaultRate, 1.5)
+        XCTAssertTrue(gate.pass(start, extra: "a", now: 100))
+        // At 1.5×, the playhead the system moves by itself keeps up with the sound: nothing to tell.
+        for second in 1...60 {
+            let now = 100 + Double(second)
+            let info = nowPlayingInfo(track: book, position: Double(second) * 1.5, duration: 3600, playing: true, speed: 1.5)
+            XCTAssertFalse(gate.pass(info, extra: "a", now: now), "told again at \(second) s")
+        }
+        // Paused, it stands still, and still says the speed it plays at.
+        let paused = nowPlayingInfo(track: book, position: 90, duration: 3600, playing: false, speed: 1.5)
+        XCTAssertEqual(paused.rate, 0)
+        XCTAssertEqual(paused.defaultRate, 1.5)
+        XCTAssertTrue(gate.pass(paused, extra: "a", now: 161))
+        // Another speed while paused is told too.
+        XCTAssertTrue(gate.pass(nowPlayingInfo(track: book, position: 90, duration: 3600, playing: false, speed: 2), extra: "a", now: 162))
+    }
 }
 
 private final class LoadLog: PlaybackEngine {

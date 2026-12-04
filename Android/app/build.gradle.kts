@@ -205,6 +205,8 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.media3:media3-exoplayer:1.11.1")
+    // Radio stations that stream as HLS (.m3u8), as AVPlayer plays them on the iPhone.
+    implementation("androidx.media3:media3-exoplayer-hls:1.11.1")
     implementation("androidx.media3:media3-session:1.11.1")
     // Camera under Extras. Frames stay on the device.
     implementation("androidx.camera:camera-camera2:1.7.0")

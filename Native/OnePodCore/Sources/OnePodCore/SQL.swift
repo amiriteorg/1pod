@@ -15,6 +15,17 @@ final class SQL {
         sqlite3_busy_timeout(opened, 2000)
     }
 
+    /// SQLite in memory, which touches no disk. If even that cannot be had, every statement fails.
+    init(memory: Void) {
+        var opened: OpaquePointer?
+        if sqlite3_open_v2(":memory:", &opened, SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK {
+            db = opened
+            try? execute("PRAGMA foreign_keys = ON")
+        } else {
+            sqlite3_close(opened)
+        }
+    }
+
     func close() {
         if let db {
             sqlite3_close(db)

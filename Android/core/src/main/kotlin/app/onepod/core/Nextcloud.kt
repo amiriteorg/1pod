@@ -20,10 +20,24 @@ import org.xml.sax.helpers.DefaultHandler
  * listener's real one, which can be revoked from the server at any time.
  */
 @Serializable
-data class CloudAccount(val server: String, val user: String, val appPassword: String) {
+data class CloudAccount(
+    val server: String,
+    /** The name the listener signed in with. Every request is authorized with it. */
+    val user: String,
+    val appPassword: String,
+    /**
+     * The account's id on the server, which names its folder of files. It is not always the name
+     * signed in with: an email address or a directory's name signs in to an account with an id of
+     * its own. Null until the server has been asked, and then the name signed in with stands in.
+     */
+    val userID: String? = null,
+) {
     /** The header that goes with every request to the server. */
     val authorization: String
         get() = "Basic " + Base64.getEncoder().encodeToString("$user:$appPassword".toByteArray(Charsets.UTF_8))
+
+    /** The name in the address of the account's files. */
+    val filesUser: String get() = userID ?: user
 }
 
 /** A folder or an audio file on the server. `path` is relative to the account's files, with no slash at either end. */
@@ -126,12 +140,49 @@ fun parseCloudLoginResult(data: ByteArray, server: String): CloudAccount? {
     return CloudAccount(server = home, user = loginName, appPassword = appPassword)
 }
 
+/**
+ * Where the server says which account is signed in. Asked once after signing in, with the header
+ * `OCS-APIRequest: true`, which the server wants on every request to this interface.
+ */
+fun cloudUserURL(server: String): String = appendingPathComponent(server, "ocs/v1.php/cloud/user") + "?format=json"
+
+/**
+ * The account's id, from the server's answer about the signed-in account. Null when the answer is
+ * not that, or names no id that can stand in an address: empty, "." or "..", or with a slash.
+ */
+fun parseCloudUserID(data: ByteArray): String? {
+    val status: String?
+    val id: String
+    try {
+        with(ReplyJSON) {
+            val ocs = parse(data).asObject().requiredObject("ocs")
+            status = ocs.optionalObject("meta")?.optionalString("status")
+            id = ocs.requiredObject("data").requiredString("id")
+        }
+    } catch (e: ReplyJSON.Mismatch) {
+        return null
+    }
+    if (status != null && status.lowercase() != "ok") return null
+    if (id.isEmpty() || id == "." || id == ".." || id.contains('/')) return null
+    return id
+}
+
 private fun sameServer(url: WebAddress, server: String): Boolean =
     url.scheme?.lowercase() == "https" && url.urlHost?.lowercase() == WebAddress.url(server)?.urlHost?.lowercase()
 
-/** The WebDAV address of a folder or file in the account. */
+/**
+ * True when `url` is HTTPS on the host `server` names. A request to the listener's Nextcloud or
+ * music server follows a redirect only when this holds, so the password or token it carries
+ * goes to that server and nowhere else.
+ */
+fun sameServer(url: String, server: String): Boolean = WebAddress.url(url)?.let { sameServer(it, server) } == true
+
+/**
+ * The WebDAV address of a folder or file in the account. The folder is named by the account's id,
+ * and by the name signed in with until the id is known.
+ */
 fun cloudFilesURL(account: CloudAccount, path: String): String {
-    var url = appendingPathComponent(appendingPathComponent(account.server, "remote.php/dav/files"), account.user)
+    var url = appendingPathComponent(appendingPathComponent(account.server, "remote.php/dav/files"), account.filesUser)
     for (part in SwiftText.split(path, "/")) {
         if (part != "." && part != "..") url = appendingPathComponent(url, part)
     }

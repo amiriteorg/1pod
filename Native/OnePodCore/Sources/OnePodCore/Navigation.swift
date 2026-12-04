@@ -56,10 +56,17 @@ public enum Page: Equatable, Codable, Sendable {
     case search(index: Int)
     case playlists(index: Int)
     case playlist(SmartPlaylist, index: Int)
+    /// Genre Mixes and Mood Mixes, which list the mixes 1Pod draws each day, and one mix's songs.
+    /// The app supplies the rows.
+    case genreMixes(index: Int)
+    case moodMixes(index: Int)
+    case mix(DailyMix, index: Int)
     case artistInfo(String)
     case about
     /// The app icons to choose from. The app supplies the rows.
     case icons(index: Int)
+    /// Settings › Labs: features that are not finished, each off until turned on. The app supplies the rows.
+    case labs(index: Int)
     /// A folder on the listener's Nextcloud. The empty path is the top of their files.
     case cloud(String, index: Int)
     /// A place on the listener's own music server. The app supplies the rows.
@@ -85,7 +92,9 @@ public enum Page: Equatable, Codable, Sendable {
             return index
         case .genre(_, let index), .genreSongs(_, let index):
             return index
-        case .home(let index), .music(let index), .shelf(let index), .songs(let index), .artists(let index), .folders(let index), .audiobooks(let index), .settings(let index), .importMusic(let index), .extras(let index), .podcasts(let index), .podcastSearch(let index), .search(let index), .playlists(let index), .icons(let index), .mediaLibrary(let index):
+        case .home(let index), .music(let index), .shelf(let index), .songs(let index), .artists(let index), .folders(let index), .audiobooks(let index), .settings(let index), .importMusic(let index), .extras(let index), .podcasts(let index), .podcastSearch(let index), .search(let index), .playlists(let index), .icons(let index), .labs(let index), .mediaLibrary(let index):
+            return index
+        case .genreMixes(let index), .moodMixes(let index), .mix(_, let index):
             return index
         case .album(_, let index), .artist(_, let index), .artistSongs(_, let index), .folder(_, let index), .audiobook(_, let index), .podcastShow(_, let index), .playlist(_, let index), .cloud(_, let index), .server(_, let index), .mediaPlaylist(_, let index):
             return index
@@ -127,9 +136,13 @@ public enum Page: Equatable, Codable, Sendable {
         case .search: return .search(index: index)
         case .playlists: return .playlists(index: index)
         case .playlist(let kind, _): return .playlist(kind, index: index)
+        case .genreMixes: return .genreMixes(index: index)
+        case .moodMixes: return .moodMixes(index: index)
+        case .mix(let mix, _): return .mix(mix, index: index)
         case .artistInfo(let name): return .artistInfo(name)
         case .about: return .about
         case .icons: return .icons(index: index)
+        case .labs: return .labs(index: index)
         case .cloud(let path, _): return .cloud(path, index: index)
         case .server(let place, _): return .server(place, index: index)
         case .mediaLibrary: return .mediaLibrary(index: index)
@@ -173,9 +186,13 @@ public enum Page: Equatable, Codable, Sendable {
         case .search: return "Search"
         case .playlists: return "Playlists"
         case .playlist(let kind, _): return kind.title
+        case .genreMixes: return "Genre Mixes"
+        case .moodMixes: return "Mood Mixes"
+        case .mix(let mix, _): return mix.title
         case .artistInfo(let name): return name
         case .about: return "About"
         case .icons: return "App icon"
+        case .labs: return "Labs"
         case .cloud(let path, _): return path.isEmpty ? "Nextcloud" : (path as NSString).lastPathComponent
         case .server(let place, _): return place.title
         case .mediaLibrary: return "iTunes library"
@@ -282,7 +299,9 @@ public enum NavCommand: Equatable, Sendable {
     case openSettings
     case openAlbum(AlbumKey)
     case play(TrackID)
-    case importFinished(added: Int)
+    /// An import added `added` songs. `loaded` is the track the player has loaded, playing or
+    /// paused, if any: Now Playing stays on it.
+    case importFinished(added: Int, loaded: TrackID?)
     case toggleCollection
     /// The center held down: what can be done with the song or album under the highlight.
     case hold
@@ -316,6 +335,7 @@ public enum MenuAction: Equatable, Sendable {
     case openServer
     case openMediaLibrary
     case openIcons
+    case openLabs
     case cycleHapticStrength
     case openExtras
     case openExtra(ExtraApp)
@@ -431,6 +451,7 @@ public func menuRows(page: Page, tracks: [Track], collection: CollectionKind, se
             MenuRow(title: "Online lookup", hint: settings.lookup ? "On" : "Off", action: .toggleLookup),
             MenuRow(title: "App icon", hint: "›", action: .openIcons),
             MenuRow(title: "About", hint: "›", action: .openAbout),
+            MenuRow(title: "Labs", hint: "›", action: .openLabs),
         ]
     case .importMusic:
         let toggle = collection == .owned ? "Open demo collection" : "Open my collection"
@@ -449,7 +470,9 @@ public func menuRows(page: Page, tracks: [Track], collection: CollectionKind, se
         return ExtraApp.allCases.map { MenuRow(title: $0.title, hint: "›", action: .openExtra($0)) }
     case .songMenu, .albumMenu, .onTheGo, .userPlaylist, .addToPlaylist, .confirmDelete:
         return []
-    case .shelf, .nowPlaying, .extra, .audiobooks, .audiobook, .podcasts, .podcastSearch, .podcastShow, .search, .playlists, .playlist, .artistInfo, .about, .cloud, .server, .icons, .mediaLibrary, .mediaPlaylist:
+    case .shelf, .nowPlaying, .extra, .audiobooks, .audiobook, .podcasts, .podcastSearch, .podcastShow, .search, .playlists, .playlist, .artistInfo, .about, .cloud, .server, .icons, .labs, .mediaLibrary, .mediaPlaylist:
+        return []
+    case .genreMixes, .moodMixes, .mix:
         return []
     }
 }
@@ -519,14 +542,16 @@ public func reduce(_ state: NavigationState, _ command: NavCommand, tracks: [Tra
             state.backStack = []
         }
         return NavStep(state: state, effect: NavEffect(feedback: cue(.centerPress, state.settings), transport: nil, present: nil))
-    case .importFinished(let added):
+    case .importFinished(let added, let loaded):
         if added > 0 {
             state.collection = .owned
             let music = menuRows(page: .music(index: 0), tracks: tracks, collection: .owned, settings: state.settings)
             state.backStack = [.home(index: 1), .music(index: music.firstIndex { $0.action == .openSongs } ?? 0)]
             state.page = .songs(index: 0)
             state.surface = .player
-            state.selectedTrackID = tracks.first?.id
+            // What is loaded stays on Now Playing, so Play goes on with it. With nothing loaded,
+            // the first song is the one Play starts.
+            state.selectedTrackID = loaded ?? tracks.first?.id
         }
         return NavStep(state: state, effect: .none)
     }
@@ -711,6 +736,9 @@ private func perform(_ state: inout NavigationState, _ action: MenuAction, track
         return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
     case .openIcons:
         push(&state, .icons(index: 0))
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
+    case .openLabs:
+        push(&state, .labs(index: 0))
         return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
     case .cycleHapticStrength:
         let all = HapticStrength.allCases

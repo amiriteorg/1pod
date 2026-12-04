@@ -17,8 +17,6 @@ final class CloudLibrary {
     private(set) var signingIn = false
     /// What the sign-in sheet says under its button.
     private(set) var note = ""
-    /// Progress of a folder being added, for the row that started it.
-    var work = ""
 
     @ObservationIgnored private var signIn: Task<Void, Never>?
     /// The pictures each listed folder holds, which only serve as covers.
@@ -33,7 +31,18 @@ final class CloudLibrary {
     @ObservationIgnored private var keptRead: [String: EmbeddedArtwork?] = [:]
     /// Files being fetched now, by their path on the server.
     @ObservationIgnored private var fetching: [String: Task<URL, Error>] = [:]
+    /// The server being asked for the account's id, for an account kept before the id was asked for.
+    @ObservationIgnored private var identifying: Task<(id: String?, answered: Bool), Never>?
+    /// Set once the server has answered that question while the app is open, so it is asked once.
+    @ObservationIgnored private var identityAnswered = false
+    /// Listings on their way, by folder.
+    @ObservationIgnored private var listingJobs: [String: Task<Void, Never>] = [:]
+    /// Goes up at every sign-in and sign-out. Whatever was asked before it changed is let go when
+    /// its answer comes, so nothing from an account signed out of lands in the lists or on the phone.
+    @ObservationIgnored private var signedIn = 0
     @ObservationIgnored private let cache: URL
+    /// Every request goes through this, so a redirect is followed only on the same server.
+    @ObservationIgnored private let session = URLSession(configuration: .default, delegate: SameServerRedirects(), delegateQueue: nil)
 
     init() {
         cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("1Pod-nextcloud", isDirectory: true)
@@ -61,7 +70,7 @@ final class CloudLibrary {
             begin.httpMethod = "POST"
             // Nextcloud lists this under Devices & sessions, so the listener can recognise and revoke it.
             begin.setValue("1Pod (\(UIDevice.current.model))", forHTTPHeaderField: "User-Agent")
-            guard let (data, _) = try? await URLSession.shared.data(for: begin), let flow = parseCloudLoginStart(data, server: server) else {
+            guard let (data, _) = try? await session.data(for: begin), let flow = parseCloudLoginStart(data, server: server) else {
                 note = "Could not reach a Nextcloud server at that address."
                 return
             }
@@ -75,11 +84,18 @@ final class CloudLibrary {
             for _ in 0..<600 {
                 try? await Task.sleep(for: .seconds(2))
                 if Task.isCancelled { return }
-                guard let (reply, response) = try? await URLSession.shared.data(for: poll),
+                guard let (reply, response) = try? await session.data(for: poll),
                       (response as? HTTPURLResponse)?.statusCode == 200,
-                      let found = parseCloudLoginResult(reply, server: server)
+                      var found = parseCloudLoginResult(reply, server: server)
                 else { continue }
+                // The folder of files is named by the account's id, which the name signed in with
+                // may not be. When the server does not say, it is asked again at the next listing.
+                let named = await Self.userID(of: found, in: session)
+                if Task.isCancelled { return }
+                found.userID = named.id
+                identityAnswered = named.answered
                 CloudKeychain.save(found)
+                signedIn += 1
                 account = found
                 note = ""
                 listings = [:]
@@ -96,8 +112,19 @@ final class CloudLibrary {
         note = ""
     }
 
+    /// Signs out. What is on its way from the server is stopped, and whatever still arrives is let
+    /// go: the lists, the files and the covers kept on the phone all go with the account.
     func disconnect() {
         signIn?.cancel()
+        identifying?.cancel()
+        identifying = nil
+        identityAnswered = false
+        signedIn += 1
+        for job in listingJobs.values { job.cancel() }
+        listingJobs = [:]
+        for fetch in fetching.values { fetch.cancel() }
+        fetching = [:]
+        loading = []
         CloudKeychain.delete()
         account = nil
         listings = [:]
@@ -115,10 +142,14 @@ final class CloudLibrary {
         guard account != nil, !loading.contains(path), force || listings[path] == nil else { return }
         loading.insert(path)
         failed.remove(path)
-        Task {
-            defer { loading.remove(path) }
+        let started = signedIn
+        listingJobs[path] = Task {
             let answer = await fetchListing(path)
             await PageClock.settled()
+            // Signed out meanwhile: the answer is not shown, and the listing is not kept.
+            guard signedIn == started else { return }
+            loading.remove(path)
+            listingJobs[path] = nil
             if let items = answer {
                 listings[path] = items
             } else {
@@ -127,16 +158,57 @@ final class CloudLibrary {
         }
     }
 
-    private func fetchListing(_ path: String) async -> [CloudItem]? {
+    /// The account's id, from the server it is signed in to. Nothing else is asked or sent.
+    nonisolated private static func userID(of account: CloudAccount, in session: URLSession) async -> (id: String?, answered: Bool) {
+        var request = URLRequest(url: cloudUserURL(server: account.server), timeoutInterval: 20)
+        request.setValue(account.authorization, forHTTPHeaderField: "Authorization")
+        request.setValue("true", forHTTPHeaderField: "OCS-APIRequest")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        guard let (data, response) = try? await session.data(for: request) else { return (nil, false) }
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { return (nil, true) }
+        return (parseCloudUserID(data), true)
+    }
+
+    /// The account to ask with. One kept from before the id was asked for asks the server for it
+    /// once; until it is known, the name signed in with stands in.
+    private func identified() async -> CloudAccount? {
         guard let account else { return nil }
+        guard account.userID == nil, !identityAnswered else { return account }
+        let asking: Task<(id: String?, answered: Bool), Never>
+        if let identifying {
+            asking = identifying
+        } else {
+            asking = Task { [session] in await Self.userID(of: account, in: session) }
+            identifying = asking
+        }
+        let named = await asking.value
+        if identifying == asking { identifying = nil }
+        // Signed out, or in again, while the server was asked: that answer is not about this account.
+        guard let current = self.account, current.server == account.server, current.user == account.user,
+              current.appPassword == account.appPassword
+        else { return nil }
+        if named.answered { identityAnswered = true }
+        if current.userID == nil, let id = named.id {
+            var known = current
+            known.userID = id
+            CloudKeychain.save(known)
+            self.account = known
+        }
+        return self.account
+    }
+
+    private func fetchListing(_ path: String) async -> [CloudItem]? {
+        let started = signedIn
+        guard let account = await identified(), signedIn == started else { return nil }
         var request = URLRequest(url: cloudFilesURL(account: account, path: path), timeoutInterval: 30)
         request.httpMethod = "PROPFIND"
         request.setValue("1", forHTTPHeaderField: "Depth")
         request.setValue("application/xml", forHTTPHeaderField: "Content-Type")
         request.setValue(account.authorization, forHTTPHeaderField: "Authorization")
         request.httpBody = cloudListingBody
-        guard let (data, response) = try? await URLSession.shared.data(for: request), (response as? HTTPURLResponse)?.statusCode == 207 else { return nil }
+        guard let (data, response) = try? await session.data(for: request), (response as? HTTPURLResponse)?.statusCode == 207 else { return nil }
         let folder = await Task.detached { parseCloudFolder(data, account: account, path: path) }.value
+        guard signedIn == started else { return nil }
         pictures[path] = folder.pictures
         return folder.items
     }
@@ -148,12 +220,14 @@ final class CloudLibrary {
     /// in the album's folder too, never above `root`. Each folder is asked about once while the app
     /// is open, and its picture is fetched only when it is not the one kept on the phone.
     func folderCover(for item: CloudItem, within root: String) async -> EmbeddedArtwork? {
+        let started = signedIn
         for folder in coverFolders(forFile: item.path, within: root) {
             if let known = folderCovers[folder] {
                 if let known { return known }
                 continue
             }
             let found = await fetchCover(in: folder)
+            guard signedIn == started else { return nil }
             // When the server could not answer, the cover kept from before stands in, and the
             // folder is asked about again the next time.
             if found.answered { folderCovers[folder] = .some(found.art) }
@@ -178,7 +252,7 @@ final class CloudLibrary {
     /// The cover kept on the phone for a folder. Read from the phone once, then from memory.
     private func keptCover(_ folder: String) -> EmbeddedArtwork? {
         if let read = keptRead[folder] { return read }
-        let art = kept.picture(folder)
+        let art = kept.picture(keptName(folder))
         keptRead[folder] = .some(art)
         return art
     }
@@ -186,13 +260,16 @@ final class CloudLibrary {
     /// The cover in a folder, or in a folder of scans inside it, and whether the server answered.
     /// A picture is fetched only when it is not the one kept: a different file, size or date.
     private func fetchCover(in folder: String) async -> (art: EmbeddedArtwork?, answered: Bool) {
+        let started = signedIn
         if pictures[folder] == nil, let items = await fetchListing(folder) { listings[folder] = items }
+        guard signedIn == started else { return (nil, false) }
         guard pictures[folder] != nil else { return (keptCover(folder), false) }
         var unsure = false
         var candidates: [(folder: String, pictures: [CloudItem])] = [(folder, pictures[folder] ?? [])]
         // A folder of scans inside the album's folder.
         for sub in listings[folder] ?? [] where sub.isFolder && scanFolderNames.contains(sub.name.lowercased()) {
             if pictures[sub.path] == nil, let items = await fetchListing(sub.path) { listings[sub.path] = items }
+            guard signedIn == started else { return (nil, false) }
             if pictures[sub.path] == nil { unsure = true }
             candidates.append((sub.path, pictures[sub.path] ?? []))
         }
@@ -202,35 +279,35 @@ final class CloudLibrary {
                   (picture.byteLength ?? 0) < Int64(EmbeddedArtwork.maxBytes)
             else { continue }
             let mark = "\(picture.path)\n\(picture.byteLength ?? -1)\n\(picture.modifiedAtMillis)"
-            if kept.mark(folder) == mark, let art = keptCover(folder) { return (art, true) }
-            guard let bytes = await download(picture) else {
+            if kept.mark(keptName(folder)) == mark, let art = keptCover(folder) { return (art, true) }
+            let bytes = await download(picture)
+            guard signedIn == started else { return (nil, false) }
+            guard let bytes else {
                 unsure = true
                 continue
             }
-            let store = kept
-            let shrunk = await Task.detached { () -> EmbeddedArtwork? in
-                guard let art = EmbeddedArtwork(mime: "", bytes: bytes).map({ shrunkCover($0) }) else { return nil }
-                store.keep(art, mark: mark, as: folder)
-                return art
-            }.value
+            let shrunk = await Task.detached { EmbeddedArtwork(mime: "", bytes: bytes).map { shrunkCover($0) } }.value
+            // Kept only for the account it was fetched for.
+            guard signedIn == started else { return (nil, false) }
             if let shrunk {
+                kept.keep(shrunk, mark: mark, as: keptName(folder))
                 keptRead[folder] = .some(shrunk)
                 return (shrunk, true)
             }
         }
         if unsure { return (keptCover(folder), false) }
         // The folder has no cover now, so one kept from before is not shown any more.
-        kept.forget(folder)
+        kept.forget(keptName(folder))
         keptRead[folder] = .some(nil)
         return (nil, true)
     }
 
     /// A picture from the server. Nil for anything that is not a picture.
     private func download(_ picture: CloudItem) async -> Data? {
-        guard let account else { return nil }
+        guard let account = await identified() else { return nil }
         var request = URLRequest(url: cloudFilesURL(account: account, path: picture.path), timeoutInterval: 30)
         request.setValue(account.authorization, forHTTPHeaderField: "Authorization")
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await session.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               data.count < EmbeddedArtwork.maxBytes
         else { return nil }
@@ -239,11 +316,15 @@ final class CloudLibrary {
 
     /// Every audio file under a folder, including the folders inside it, in the order they are listed.
     func everything(under path: String, limit: Int = 2000) async -> [CloudItem] {
+        let started = signedIn
         var files: [CloudItem] = []
         var waiting = [path]
         while !waiting.isEmpty, files.count < limit {
             let folder = waiting.removeFirst()
-            guard let items = await fetchListing(folder) else { continue }
+            let found = await fetchListing(folder)
+            // Signed out, or in as someone else: nothing more is asked, and nothing found is added.
+            guard signedIn == started else { return [] }
+            guard let items = found else { continue }
             listings[folder] = items
             files += items.filter { !$0.isFolder }
             waiting += items.filter(\.isFolder).map(\.path)
@@ -253,37 +334,60 @@ final class CloudLibrary {
 
     // MARK: Files
 
-    /// Where a file from the server is kept on the phone while it is being played.
+    /// Where a file from the server is kept on the phone while it is being played. The name comes
+    /// from the account as well as the path, so a file fetched for one account is never taken for
+    /// another's at the same path.
     func local(_ item: CloudItem) -> URL {
-        cache.appendingPathComponent(stableName(item.path) + "." + (item.path as NSString).pathExtension.lowercased())
+        cache.appendingPathComponent(stableName(accountKey + "\n" + item.path) + "." + (item.path as NSString).pathExtension.lowercased())
+    }
+
+    /// The server and the name signed in with, which say whose files these are.
+    private var accountKey: String {
+        account.map { $0.server.absoluteString + "\n" + $0.user } ?? ""
+    }
+
+    /// The name a folder's cover is kept under on the phone, for this account only.
+    private func keptName(_ folder: String) -> String {
+        accountKey + "\n" + folder
     }
 
     func isLocal(_ item: CloudItem) -> Bool {
         FileManager.default.fileExists(atPath: local(item).path)
     }
 
+    /// Whether the file is on its way from the server, asked for by someone.
+    func isFetching(_ item: CloudItem) -> Bool {
+        fetching[item.path] != nil
+    }
+
     /// Fetches a file from the server unless it is already on the phone, and returns where it is.
     /// A file asked for again while it is on its way is fetched once: playing a song asks for the
     /// next one, and so does the song starting.
     func file(for item: CloudItem) async throws -> URL {
+        let started = signedIn
+        if FileManager.default.fileExists(atPath: local(item).path) { return local(item) }
+        if let running = fetching[item.path] { return try await running.value }
+        guard let account = await identified(), signedIn == started else { throw URLError(.userAuthenticationRequired) }
         let destination = local(item)
+        // Asked for again while the account's id was being asked for.
         if FileManager.default.fileExists(atPath: destination.path) { return destination }
         if let running = fetching[item.path] { return try await running.value }
-        guard let account else { throw URLError(.userAuthenticationRequired) }
+        let session = session
         let fetch = Task { () throws -> URL in
             var request = URLRequest(url: cloudFilesURL(account: account, path: item.path), timeoutInterval: 60)
             request.setValue(account.authorization, forHTTPHeaderField: "Authorization")
-            let (temporary, response) = try await URLSession.shared.download(for: request)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            let (temporary, response) = try await session.download(for: request)
+            // Signed out while it came: it is not kept, for this account or the next.
+            guard (response as? HTTPURLResponse)?.statusCode == 200, signedIn == started, !Task.isCancelled else {
                 try? FileManager.default.removeItem(at: temporary)
-                throw URLError(.badServerResponse)
+                throw signedIn == started ? URLError(.badServerResponse) : URLError(.cancelled)
             }
             try? FileManager.default.removeItem(at: destination)
             try FileManager.default.moveItem(at: temporary, to: destination)
             return destination
         }
         fetching[item.path] = fetch
-        defer { fetching[item.path] = nil }
+        defer { if fetching[item.path] == fetch { fetching[item.path] = nil } }
         return try await fetch.value
     }
 
@@ -303,6 +407,19 @@ final class CloudLibrary {
 }
 
 /// The account lives in the keychain, on this device only, and is not part of any backup that leaves it.
+/// Follows a redirect only to HTTPS on the host the request was sent to. Anywhere else the
+/// redirect itself is the answer, which every caller takes as a failure, so the password or token a
+/// request carries for the listener's server is never sent to another.
+final class SameServerRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        guard let next = request.url, let asked = task.originalRequest?.url, sameServer(next, asked) else {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
+    }
+}
+
 private enum CloudKeychain {
     private static let query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,

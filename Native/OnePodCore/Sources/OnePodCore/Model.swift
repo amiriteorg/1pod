@@ -222,6 +222,9 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
     public var audiobookSpeed: AudiobookSpeed
     public var shuffle: ShuffleMode
     public var repeatMode: RepeatMode
+    /// Labs › Lyrics. Nil, and off, until the listener turns it on and gives the address of a
+    /// Lyrica server they run. Turning it off forgets the address.
+    public var lyricsServer: URL?
 
     public init(
         shell: ShellFinish = .violet,
@@ -239,7 +242,8 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         appleMusicCloud: Bool = false,
         audiobookSpeed: AudiobookSpeed = .x1_0,
         shuffle: ShuffleMode = .off,
-        repeatMode: RepeatMode = .off
+        repeatMode: RepeatMode = .off,
+        lyricsServer: URL? = nil
     ) {
         self.shell = shell
         self.wheel = wheel
@@ -257,10 +261,11 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         self.audiobookSpeed = audiobookSpeed
         self.shuffle = shuffle
         self.repeatMode = repeatMode
+        self.lyricsServer = lyricsServer
     }
 
     private enum CodingKeys: String, CodingKey {
-        case shell, wheel, lcd, haptics, clicks, material, lookup, dim, lowered, hapticStrength, server, mediaLibrary, appleMusicCloud, audiobookSpeed, shuffle
+        case shell, wheel, lcd, haptics, clicks, material, lookup, dim, lowered, hapticStrength, server, mediaLibrary, appleMusicCloud, audiobookSpeed, shuffle, lyricsServer
         case repeatMode = "repeat"
     }
 
@@ -282,6 +287,8 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         audiobookSpeed = try box.decodeIfPresent(AudiobookSpeed.self, forKey: .audiobookSpeed) ?? .x1_0
         shuffle = try box.decodeIfPresent(ShuffleMode.self, forKey: .shuffle) ?? .off
         repeatMode = try box.decodeIfPresent(RepeatMode.self, forKey: .repeatMode) ?? .off
+        // An address that cannot be read turns Lyrics off rather than losing every other setting.
+        lyricsServer = (try? box.decodeIfPresent(URL.self, forKey: .lyricsServer)) ?? nil
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -302,6 +309,7 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         try box.encode(audiobookSpeed, forKey: .audiobookSpeed)
         try box.encode(shuffle, forKey: .shuffle)
         try box.encode(repeatMode, forKey: .repeatMode)
+        try box.encodeIfPresent(lyricsServer, forKey: .lyricsServer)
     }
 }
 
@@ -420,15 +428,19 @@ public struct NowPlayingInfo: Equatable, Sendable {
     public var album: String
     public var duration: TimeInterval
     public var elapsed: TimeInterval
+    /// How fast the playhead moves now: 0 while paused.
     public var rate: Double
+    /// How fast it moves while the track plays: an audiobook's chosen speed, 1 otherwise.
+    public var defaultRate: Double
 
-    public init(title: String, artist: String, album: String, duration: TimeInterval, elapsed: TimeInterval, rate: Double) {
+    public init(title: String, artist: String, album: String, duration: TimeInterval, elapsed: TimeInterval, rate: Double, defaultRate: Double = 1) {
         self.title = title
         self.artist = artist
         self.album = album
         self.duration = duration
         self.elapsed = elapsed
         self.rate = rate
+        self.defaultRate = defaultRate
     }
 }
 
@@ -451,7 +463,8 @@ public struct NowPlayingGate: Equatable, Sendable {
     public func isStale(_ info: NowPlayingInfo, now: TimeInterval) -> Bool {
         guard let last, let shown = shown(at: now) else { return true }
         return info.title != last.title || info.artist != last.artist || info.album != last.album
-            || info.rate != last.rate || abs(info.duration - last.duration) > 0.5 || abs(info.elapsed - shown) > 1
+            || info.rate != last.rate || info.defaultRate != last.defaultRate
+            || abs(info.duration - last.duration) > 0.5 || abs(info.elapsed - shown) > 1
     }
 
     /// Records a telling and says whether it has to be made. `extra` is whatever else is shown:
@@ -468,14 +481,16 @@ public struct NowPlayingGate: Equatable, Sendable {
     public mutating func reset() { last = nil }
 }
 
-public func nowPlayingInfo(track: Track, position: TimeInterval, duration: TimeInterval, playing: Bool) -> NowPlayingInfo {
+/// `speed` is the rate the track plays at: an audiobook's chosen speed, 1 otherwise.
+public func nowPlayingInfo(track: Track, position: TimeInterval, duration: TimeInterval, playing: Bool, speed: Double = 1) -> NowPlayingInfo {
     NowPlayingInfo(
         title: track.title,
         artist: track.artist,
         album: track.album,
         duration: duration,
         elapsed: position,
-        rate: playing ? 1 : 0
+        rate: playing ? speed : 0,
+        defaultRate: speed
     )
 }
 

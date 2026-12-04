@@ -178,6 +178,7 @@ enum class SmartPlaylist(
     unplayed(Int.MAX_VALUE, "Unplayed"),
     lossless(Int.MAX_VALUE, "Lossless"),
     topRated(Int.MAX_VALUE, "Top Rated"),
+    forgottenFavorites(50, "Forgotten Favorites"),
 }
 
 /** Stars, play count and when a track was last heard. */
@@ -215,6 +216,28 @@ fun setRating(history: PlayHistory, track: TrackID, stars: Int): Pair<PlayHistor
     return Pair(history + (track.rawValue to record.copy(rating = clamped)), clamped)
 }
 
+/**
+ * The history as the lists count it: what was played and rated on a copy the music menus leave
+ * out counts for the copy they list (`SongCopies.listedAs`). Plays are added, the latest play is
+ * kept, and the most stars. The copies' own records stay as they are. When no copy has a record,
+ * the history comes back as it was.
+ */
+fun countingCopies(history: PlayHistory, listedAs: Map<TrackID, TrackID>): PlayHistory {
+    var counted: MutableMap<String, PlayRecord>? = null
+    for ((copy, listed) in listedAs) {
+        val record = history[copy.rawValue] ?: continue
+        val into = counted ?: history.toMutableMap().also { counted = it }
+        val held = into[listed.rawValue] ?: PlayRecord()
+        val plays = held.plays.toLong() + record.plays
+        into[listed.rawValue] = PlayRecord(
+            plays = if (plays > Int.MAX_VALUE) Int.MAX_VALUE else plays.toInt(),
+            lastPlayedMillis = maxOf(held.lastPlayedMillis, record.lastPlayedMillis),
+            rating = maxOf(held.rating, record.rating),
+        )
+    }
+    return counted ?: history
+}
+
 /** Counts one listen. A track counts once it has been heard to the end or for half its length. */
 fun recordPlay(history: PlayHistory, track: TrackID, atMillis: Long): PlayHistory {
     val record = history[track.rawValue] ?: PlayRecord()
@@ -223,47 +246,72 @@ fun recordPlay(history: PlayHistory, track: TrackID, atMillis: Long): PlayHistor
 
 /**
  * The tracks in a smart playlist. `tracks` is in the order it was added, oldest first.
- * `day` is days since 1970. Today's Mix is the same all day and different tomorrow.
- *
- * The iPhone counts the day in UTC, `Int(Date().timeIntervalSince1970 / 86_400)`, so the mix
- * changes at midnight UTC and not at local midnight. The same on Android is
- * `LocalDate.now(ZoneOffset.UTC).toEpochDay()`. A Long, as Swift's Int is 64 bits.
+ * `day` is days since 1970, counted from local midnight: see `localDay`. A Long, as Swift's Int
+ * is 64 bits. Today's Mix drawn here follows the history, so it changes after a play. The
+ * Playlists page shows it as `madePlaylists` keeps it, the same all day and different tomorrow.
  */
 fun smartPlaylist(kind: SmartPlaylist, tracks: List<Track>, history: PlayHistory, day: Long, limit: Int? = null): List<Track> {
-    val cap = limit ?: kind.cap
     val playable = tracks.filter { it.available }
-    fun record(track: Track): PlayRecord = history[track.id.rawValue] ?: PlayRecord()
+    if (kind == SmartPlaylist.todaysMix) return weightedDraw(playable, history, day, limit = minOf(limit ?: kind.cap, 25))
+    return smartPlaylist(kind, playable, playable.map { history[it.id.rawValue] ?: PlayRecord() }, day, limit)
+}
+
+/**
+ * A smart playlist from the tracks that can play and each one's record, in the same order. The
+ * records are looked up once, so the Playlists page makes every list from one pass over the
+ * history. Today's Mix is a draw from the history and is not made here.
+ */
+internal fun smartPlaylist(kind: SmartPlaylist, playable: List<Track>, records: List<PlayRecord>, day: Long, limit: Int? = null): List<Track> {
+    val cap = limit ?: kind.cap
     val result: List<Track> = when (kind) {
         SmartPlaylist.recentlyAdded -> playable.reversed()
-        SmartPlaylist.mostPlayed -> playable.withIndex().filter { record(it.value).plays > 0 }.sortedWith { lhs, rhs ->
-            val a = record(lhs.value)
-            val b = record(rhs.value)
+        SmartPlaylist.mostPlayed -> playable.indices.filter { records[it].plays > 0 }.sortedWith { lhs, rhs ->
+            val a = records[lhs]
+            val b = records[rhs]
             when {
                 a.plays != b.plays -> b.plays.compareTo(a.plays)
                 a.lastPlayedMillis != b.lastPlayedMillis -> b.lastPlayedMillis.compareTo(a.lastPlayedMillis)
-                else -> lhs.index.compareTo(rhs.index)
+                else -> lhs.compareTo(rhs)
             }
-        }.map { it.value }
-        SmartPlaylist.recentlyPlayed -> playable.withIndex().filter { record(it.value).lastPlayedMillis > 0 }.sortedWith { lhs, rhs ->
-            val a = record(lhs.value).lastPlayedMillis
-            val b = record(rhs.value).lastPlayedMillis
-            if (a != b) b.compareTo(a) else lhs.index.compareTo(rhs.index)
-        }.map { it.value }
-        SmartPlaylist.unplayed -> playable.filter { record(it).plays == 0 }
+        }.map { playable[it] }
+        SmartPlaylist.recentlyPlayed -> playable.indices.filter { records[it].lastPlayedMillis > 0 }.sortedWith { lhs, rhs ->
+            val a = records[lhs].lastPlayedMillis
+            val b = records[rhs].lastPlayedMillis
+            if (a != b) b.compareTo(a) else lhs.compareTo(rhs)
+        }.map { playable[it] }
+        SmartPlaylist.unplayed -> playable.indices.filter { records[it].plays == 0 }.map { playable[it] }
         SmartPlaylist.lossless -> {
             val lossless = setOf(AudioFormat.flac, AudioFormat.wav, AudioFormat.aiff, AudioFormat.aif, AudioFormat.alac)
             playable.filter { it.format in lossless }
         }
-        SmartPlaylist.topRated -> playable.withIndex().filter { record(it.value).rating >= 4 }.sortedWith { lhs, rhs ->
-            val a = record(lhs.value)
-            val b = record(rhs.value)
+        SmartPlaylist.topRated -> playable.indices.filter { records[it].rating >= 4 }.sortedWith { lhs, rhs ->
+            val a = records[lhs]
+            val b = records[rhs]
             when {
                 a.rating != b.rating -> b.rating.compareTo(a.rating)
                 a.plays != b.plays -> b.plays.compareTo(a.plays)
-                else -> lhs.index.compareTo(rhs.index)
+                else -> lhs.compareTo(rhs)
             }
-        }.map { it.value }
-        SmartPlaylist.todaysMix -> return todaysMix(playable, history, day, minOf(cap, 25))
+        }.map { playable[it] }
+        SmartPlaylist.forgottenFavorites -> {
+            // Played three times or more, or given four stars or more, and not heard in the sixty
+            // days before today began. Most played first, then more stars, then the one heard longest ago.
+            val cutoff = (day.toDouble() - 60) * 86_400_000
+            playable.indices.filter {
+                val played = records[it]
+                (played.plays >= 3 || played.rating >= 4) && played.lastPlayedMillis.toDouble() < cutoff
+            }.sortedWith { lhs, rhs ->
+                val a = records[lhs]
+                val b = records[rhs]
+                when {
+                    a.plays != b.plays -> b.plays.compareTo(a.plays)
+                    a.rating != b.rating -> b.rating.compareTo(a.rating)
+                    a.lastPlayedMillis != b.lastPlayedMillis -> a.lastPlayedMillis.compareTo(b.lastPlayedMillis)
+                    else -> lhs.compareTo(rhs)
+                }
+            }.map { playable[it] }
+        }
+        SmartPlaylist.todaysMix -> return emptyList()
     }
     return result.take(maxOf(0, cap))
 }
@@ -274,16 +322,20 @@ private class MixKey(val key: Double, val offset: Int, val track: Track)
  * A weighted draw that leans toward what has not been heard lately, then spaced so one
  * artist does not play twice in a row where that can be avoided.
  *
+ * The draw follows the history, so it is a different list after a play. A mix that must hold
+ * for the day is drawn once and kept: see `DailyMixes`. `salt` gives each mix a draw of its
+ * own on the same day; Today's Mix uses none.
+ *
  * The draw is the iPhone's, bit for bit: the same seed, the same generator in 64-bit wrapping
  * arithmetic, the same doubles. Only `pow` comes from another maths library, whose last bit can
  * differ; that changes the order only if two keys are within one unit in the last place.
  */
-private fun todaysMix(tracks: List<Track>, history: PlayHistory, day: Long, limit: Int): List<Track> {
+internal fun weightedDraw(tracks: List<Track>, history: PlayHistory, day: Long, salt: Long = 0L, limit: Int): List<Track> {
     if (tracks.isEmpty() || limit <= 0) return emptyList()
     // In floating point throughout: a damaged history file can hold any number, and whole-number
     // arithmetic on it would overflow and stop the app.
     val nowMillis = day.toDouble() * 86_400_000
-    var seed = day * 0x9E37_79B9_7F4A_7C15uL.toLong() or 1L
+    var seed = ((day * 0x9E37_79B9_7F4A_7C15uL.toLong()) xor salt) or 1L
     fun next(): Double {
         seed = seed * 6_364_136_223_846_793_005L + 1_442_695_040_888_963_407L
         return ((seed ushr 11).toDouble() + 1) / (1L shl 53).toDouble()

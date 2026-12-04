@@ -1,14 +1,77 @@
 package app.onepod.core
 
 import java.text.Normalizer
+import java.util.Locale
 
 // Ported from Native/OnePodCore/Sources/OnePodCore/Browse.swift.
 
-private val combiningMarks = Regex("\\p{Mn}+")
+/**
+ * Foundation's `folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)`, as far
+ * as the JVM's Unicode tables go. Checked against Foundation on macOS 27 for every character of the
+ * Basic Multilingual Plane and for letters with marks after them: 26 of 75,721 differ, all of them
+ * characters newer than JDK 17's tables. Foundation folds case fully ("ß" is "ss",
+ * "ﬁ" is "fi", "ς" is "σ"), and then takes accents off a letter only when the letter is below
+ * U+0510: "Ö" is "o", but "が" keeps its voicing mark and a Hangul syllable stays whole.
+ */
+internal fun folded(text: String): String {
+    if (text.all { it < '\u0080' }) return text.lowercase(Locale.ROOT)
+    return withoutAccents(foldedCase(text))
+}
 
-/** Foundation's `folding(options: [.caseInsensitive, .diacriticInsensitive])`. */
-internal fun folded(text: String): String =
-    combiningMarks.replace(Normalizer.normalize(text, Normalizer.Form.NFD), "").lowercase()
+private fun foldedCase(text: String): String {
+    val out = StringBuilder(text.length)
+    var index = 0
+    while (index < text.length) {
+        val point = text.codePointAt(index)
+        index += Character.charCount(point)
+        val one = String(Character.toChars(point))
+        when {
+            // The dotless i, and Cyrillic's rounded letter forms, stay as they are.
+            point == 0x131 || point in 0x1C80..0x1C88 -> out.append(one)
+            // A Greek letter with iota below folds to its small letter; the iota then goes with the accents.
+            point != 0x345 && Normalizer.normalize(one, Normalizer.Form.NFD).contains('\u0345') -> out.append(one.lowercase(Locale.ROOT))
+            // Through the capitals and back, which is full case folding: "ß" becomes "SS", then "ss".
+            else -> out.append(one.lowercase(Locale.ROOT).uppercase(Locale.ROOT).lowercase(Locale.ROOT))
+        }
+    }
+    return out.toString()
+}
+
+/** A combining mark, or a skin tone, which goes with the character before it. */
+private fun isMark(point: Int): Boolean {
+    val kind = Character.getType(point)
+    return kind == Character.NON_SPACING_MARK.toInt() || kind == Character.COMBINING_SPACING_MARK.toInt() ||
+        kind == Character.ENCLOSING_MARK.toInt() || point in 0x1F3FB..0x1F3FF
+}
+
+/**
+ * Each character with the marks after it: a letter below U+0510 loses all of them, decomposed if
+ * it has to be ("ạ" is "a"). Any other keeps them, as written, but for the first when that one is
+ * below U+0510, which is what Foundation does.
+ */
+private fun withoutAccents(text: String): String {
+    val out = StringBuilder(text.length)
+    var index = 0
+    while (index < text.length) {
+        val start = index
+        val first = text.codePointAt(index)
+        index += Character.charCount(first)
+        while (index < text.length) {
+            val mark = text.codePointAt(index)
+            if (!isMark(mark)) break
+            index += Character.charCount(mark)
+        }
+        val base = if (first < 0x80) first else Normalizer.normalize(text.substring(start, index), Normalizer.Form.NFD).codePointAt(0)
+        if (base < 0x510) {
+            out.appendCodePoint(base)
+            continue
+        }
+        var rest = start + Character.charCount(first)
+        if (rest < index && text.codePointAt(rest) < 0x510) rest += Character.charCount(text.codePointAt(rest))
+        out.appendCodePoint(first).append(text, rest, index)
+    }
+    return out.toString()
+}
 
 /**
  * How a name sorts: without "The", "A" or "An" in front, ignoring case and accents. Numbers in
@@ -46,12 +109,13 @@ fun sortName(name: String): String {
 /**
  * Items in A to Z order by a name. Items with the same name keep the order they came in. The keys
  * are made once, and compared plainly: a locale-aware comparison for every pair took seconds for
- * a library of thousands.
+ * a library of thousands. Plainly is as Swift compares Strings: by Unicode scalar, in one normal
+ * form.
  */
 internal fun <T> sortedByName(items: List<T>, name: (T) -> String): List<T> {
-    val keys = items.map { sortName(name(it)) }
-    // sortedBy is stable, so equal names keep their order.
-    return items.indices.sortedBy { keys[it] }.map { items[it] }
+    val keys = items.map { canonicalForm(sortName(name(it))) }
+    // sortedWith is stable, so equal names keep their order.
+    return items.indices.sortedWith { lhs, rhs -> scalarCompare(keys[lhs], keys[rhs]) }.map { items[it] }
 }
 
 /** Album artists that mean "several artists". */
@@ -94,8 +158,10 @@ class LibraryIndex(tracks: List<Track>) {
     private val songsByFolder: Map<String, List<Track>>
 
     init {
+        // Names are kept by canonical form, as a Swift Set or Dictionary of Strings keeps them: the
+        // same name in another Unicode form is the same name, under the first spelling met.
         val seenArtists = HashSet<String>()
-        artists = sortedByName(tracks.map { it.artist }.filter { seenArtists.add(it) }) { it }
+        artists = sortedByName(tracks.map { it.artist }.filter { seenArtists.add(canonicalForm(it)) }) { it }
         val grouped = groupAlbums(tracks)
         albums = sortedByName(grouped) { it.title }
         compilations = albums.filter { album ->
@@ -106,9 +172,10 @@ class LibraryIndex(tracks: List<Track>) {
         val byGenre = LinkedHashMap<String, MutableList<Track>>()
         for (track in songs) {
             if (track.genre.isEmpty()) continue
-            val key = track.genre.lowercase()
+            val key = genreKey(track.genre)
             val counts = spellings.getOrPut(key) { LinkedHashMap() }
-            counts[track.genre] = (counts[track.genre] ?: 0) + 1
+            val spelling = counts.keys.firstOrNull { sameText(it, track.genre) } ?: track.genre
+            counts[spelling] = (counts[spelling] ?: 0) + 1
             byGenre.getOrPut(key) { mutableListOf() } += track
         }
         // A genre goes by the spelling most of its songs use; on a tie, the one with a capital.
@@ -136,27 +203,35 @@ class LibraryIndex(tracks: List<Track>) {
         for (album in albums) {
             val keys = mutableListOf<String>()
             for (track in album.tracks) {
-                if (track.genre.isNotEmpty() && track.genre.lowercase() !in keys) keys += track.genre.lowercase()
+                if (track.genre.isNotEmpty() && genreKey(track.genre) !in keys) keys += genreKey(track.genre)
             }
             for (key in keys) albumsByGenre.getOrPut(key) { mutableListOf() } += album
         }
         this.albumsByGenre = albumsByGenre
 
         val byFolder = LinkedHashMap<String, MutableList<Track>>()
-        for (track in tracks) byFolder.getOrPut(track.folder) { mutableListOf() } += track
+        val folderNames = LinkedHashMap<String, String>()
+        for (track in tracks) {
+            val key = canonicalForm(track.folder)
+            folderNames.getOrPut(key) { track.folder }
+            byFolder.getOrPut(key) { mutableListOf() } += track
+        }
         // Within a folder, in the order of the files' names, with numbers by their value: 1, 2, 10.
         songsByFolder = byFolder.mapValues { (_, list) -> sortedByName(list) { it.relativePath } }
-        folders = sortedByName(byFolder.keys.toList()) { it }
+        folders = sortedByName(folderNames.values.toList()) { it }
     }
 
     /** Swift's `songs(inGenre:)`. */
-    fun songsInGenre(genre: String): List<Track> = songsByGenre[genre.lowercase()] ?: emptyList()
+    fun songsInGenre(genre: String): List<Track> = songsByGenre[genreKey(genre)] ?: emptyList()
 
     /** Swift's `albums(inGenre:)`. */
-    fun albumsInGenre(genre: String): List<Album> = albumsByGenre[genre.lowercase()] ?: emptyList()
+    fun albumsInGenre(genre: String): List<Album> = albumsByGenre[genreKey(genre)] ?: emptyList()
 
     /** Swift's `songs(inFolder:)`. */
-    fun songsInFolder(folder: String): List<Track> = songsByFolder[folder] ?: emptyList()
+    fun songsInFolder(folder: String): List<Track> = songsByFolder[canonicalForm(folder)] ?: emptyList()
+
+    /** Swift's `genre.lowercased()` as a dictionary key: spellings that differ in case or Unicode form are one. */
+    private fun genreKey(genre: String): String = canonicalForm(genre.lowercase())
 
     companion object {
         private var cachedTracks: List<Track>? = null
@@ -176,5 +251,126 @@ class LibraryIndex(tracks: List<Track>) {
             built = fresh
             return fresh
         }
+    }
+}
+
+// Songs held more than once
+
+/** Formats that keep the whole recording. Of two copies of a song, the lossless one is listed. */
+private val losslessFormats = setOf(AudioFormat.flac, AudioFormat.wav, AudioFormat.aiff, AudioFormat.aif, AudioFormat.alac)
+
+/**
+ * The music menus without the songs a library holds more than once. A song comes in twice when
+ * a folder is added and later the folder above it, when it comes from Nextcloud and is also kept
+ * from the music server, or when it is both a file of the app's own and in the phone's own
+ * library. Everything else keeps its place, and so does the copy that is listed. The copies left
+ * out are not deleted: they are still in the library, and a playlist, the history or the place to
+ * resume that names one still finds it.
+ */
+fun withoutCopies(tracks: List<Track>): List<Track> {
+    val hidden = copyPlaces(tracks)
+    if (hidden.isEmpty()) return tracks
+    return tracks.filterIndexed { place, _ -> place !in hidden }
+}
+
+/** The songs `withoutCopies` leaves out, in the order they come in. */
+fun songCopies(tracks: List<Track>): List<Track> {
+    val hidden = copyPlaces(tracks)
+    return tracks.filterIndexed { place, _ -> place in hidden }
+}
+
+/**
+ * The songs a library holds more than once, found once for a list: the list with each song once,
+ * and for each song held more than once, every copy of it. Deleting a song takes its copies too,
+ * and what was played or rated on a copy counts for the one listed.
+ */
+class SongCopies(tracks: List<Track>) {
+    /** Each song once, as `withoutCopies` lists it. */
+    val listed: List<Track>
+
+    /** The copy listed, by the id of each copy left out. */
+    val listedAs: Map<TrackID, TrackID>
+
+    /** Every copy of a song held more than once, the listed one first, by the id of each copy. */
+    private val groups: Map<TrackID, List<Track>>
+
+    init {
+        val found = copyGroups(tracks)
+        if (found.isEmpty()) {
+            listed = tracks
+            listedAs = emptyMap()
+            groups = emptyMap()
+        } else {
+            val hidden = HashSet<Int>()
+            val listedAs = HashMap<TrackID, TrackID>()
+            val groups = HashMap<TrackID, List<Track>>()
+            for (places in found) {
+                val copies = places.map { tracks[it] }
+                for ((rank, place) in places.withIndex()) {
+                    groups[tracks[place].id] = copies
+                    if (rank > 0) {
+                        hidden.add(place)
+                        listedAs[tracks[place].id] = copies[0].id
+                    }
+                }
+            }
+            listed = tracks.filterIndexed { place, _ -> place !in hidden }
+            this.listedAs = listedAs
+            this.groups = groups
+        }
+    }
+
+    /** Every copy of the song a track is, the listed one first. A song held once is itself alone. */
+    fun copies(of: Track): List<Track> = groups[of.id] ?: listOf(of)
+
+    companion object {
+        val none = SongCopies(emptyList())
+    }
+}
+
+/**
+ * Where the copies are in a list. Two tracks are one song when their artist (the album artist,
+ * where there is one), album, disc, number and title are the same, leaving case aside. A song
+ * with no number has to be the same size as well. Of the copies, the one listed is one that can
+ * play, then a file of the app's own before one from the phone's own library, then lossless
+ * before lossy, then the one that came first, which in the library is the one added first.
+ * Audiobooks are left as they are, as parts of a book can share a title.
+ */
+private fun copyPlaces(tracks: List<Track>): Set<Int> {
+    val hidden = HashSet<Int>()
+    for (places in copyGroups(tracks)) hidden.addAll(places.drop(1))
+    return hidden
+}
+
+/**
+ * Each song held more than once, as the places of its copies in the list: the one listed first,
+ * then the others in the order they come in. In the order the songs first come.
+ */
+private fun copyGroups(tracks: List<Track>): List<List<Int>> {
+    data class Song(val artist: String, val album: String, val title: String, val disc: Int, val number: Int, val size: Long)
+    fun rank(track: Track): Int =
+        (if (track.available) 0 else 4) + (if (track.id.isFromPhoneLibrary) 2 else 0) + (if (track.format in losslessFormats) 0 else 1)
+    // Where each song first comes, and where it comes again.
+    val first = HashMap<Song, Int>()
+    val again = HashMap<Int, MutableList<Int>>()
+    for ((place, track) in tracks.withIndex()) {
+        if (track.isAudiobook) continue
+        val song = Song(
+            artist = track.groupingArtist.lowercase(),
+            album = track.album.lowercase(),
+            title = track.title.lowercase(),
+            disc = track.disc,
+            number = track.trackNumber,
+            size = if (track.trackNumber == 0) track.byteLength else 0,
+        )
+        val at = first[song]
+        if (at != null) again.getOrPut(at) { mutableListOf() }.add(place) else first[song] = place
+    }
+    return again.keys.sorted().map { at ->
+        val places = listOf(at) + (again[at] ?: emptyList())
+        // The best, and of the best the one that came first, is listed.
+        var best = at
+        for (place in places.drop(1)) if (rank(tracks[place]) < rank(tracks[best])) best = place
+        listOf(best) + places.filter { it != best }
     }
 }

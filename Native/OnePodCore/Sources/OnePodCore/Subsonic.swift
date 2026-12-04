@@ -345,16 +345,41 @@ public func parseServerAlbums(_ data: Data) -> Result<[ServerAlbum], ServerFailu
     return open(data, as: Body.self).map { ($0.albumList2.album ?? []).compactMap(\.value) }
 }
 
-/// An album's songs, in disc and track order.
+/// An album's songs, in disc and track order, each song once.
 public func parseServerAlbum(_ data: Data) -> Result<[ServerSong], ServerFailure> {
     struct Body: Decodable { var album: AlbumBody }
     return open(data, as: Body.self).map { body in
-        (body.album.song ?? []).compactMap(\.value).enumerated().sorted { lhs, rhs in
+        distinctAlbumSongs((body.album.song ?? []).compactMap(\.value)).enumerated().sorted { lhs, rhs in
             if lhs.element.disc != rhs.element.disc { return lhs.element.disc < rhs.element.disc }
             if lhs.element.track != rhs.element.track { return lhs.element.track < rhs.element.track }
             return lhs.offset < rhs.offset
         }.map(\.element)
     }
+}
+
+/// An album's songs with each song listed once. Navidrome makes one album of every copy of it it
+/// finds, so an album kept in two folders, or as MP3 and as FLAC, lists each song once a copy.
+/// Two entries are copies of one song when their disc, number, title and artist are the same,
+/// leaving aside case and spaces at either end, and their lengths are within two seconds of each
+/// other. The copy the server lists first is the one kept. A playlist does not go through this:
+/// a song that is in one twice was put there twice.
+public func distinctAlbumSongs(_ songs: [ServerSong]) -> [ServerSong] {
+    struct Song: Hashable {
+        var disc: Int
+        var track: Int
+        var title: String
+        var artist: String
+    }
+    func plain(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+    var lengths: [Song: [Int]] = [:]
+    var kept: [ServerSong] = []
+    for song in songs {
+        let key = Song(disc: song.disc, track: song.track, title: plain(song.title), artist: plain(song.artist))
+        if lengths[key]?.contains(where: { abs($0 - song.seconds) <= 2 }) == true { continue }
+        lengths[key, default: []].append(song.seconds)
+        kept.append(song)
+    }
+    return kept
 }
 
 public func parseServerPlaylists(_ data: Data) -> Result<[ServerPlaylist], ServerFailure> {
@@ -439,7 +464,11 @@ public func stationAddresses(_ text: String) -> [URL] {
           let scheme = parts.scheme?.lowercased(), let host = parts.host, !host.isEmpty
     else { return [] }
     parts.fragment = nil
-    if scheme == "https" { return parts.url.map { [$0] } ?? [] }
+    // Written as "https" whatever case it was typed in: the app reads a station's list only at an https address.
+    if scheme == "https" {
+        parts.scheme = "https"
+        return parts.url.map { [$0] } ?? []
+    }
     guard scheme == "http" || scheme == "icy" else { return [] }
     parts.scheme = "https"
     var found: [URL] = []

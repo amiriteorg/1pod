@@ -58,6 +58,8 @@ import app.onepod.core.EmbeddedArtwork
 import app.onepod.core.Page
 import app.onepod.core.RecentItems
 import app.onepod.core.TrackID
+import app.onepod.core.nameKey
+import app.onepod.core.sameServer
 import app.onepod.core.artistLookupURL
 import app.onepod.core.catalogueEntriesURL
 import app.onepod.core.catalogueSearchURL
@@ -75,6 +77,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.MalformedURLException
 import java.net.ProtocolException
 import java.net.URL
 import java.nio.ByteBuffer
@@ -96,6 +99,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.serialization.Serializable
 
 // Ported from iOS/1Pod/Library.swift: the search keys, the cover cache, and Lookup. The screens in
@@ -773,14 +777,23 @@ internal class WebReply(val status: Int, val body: ByteArray, val url: String, v
 internal object Requests {
     private val io = Dispatchers.IO.asExecutor()
 
-    /** A connection set up but not opened. Anything but an HTTPS address is refused. */
-    fun open(address: String, method: String = "GET", headers: List<Pair<String, String>> = emptyList(), timeout: Double = 60.0): HttpURLConnection {
+    /**
+     * A connection set up but not opened. Anything but an HTTPS address is refused. With
+     * `sameServer` it follows no redirect by itself: `followOnServer` does, to the same server only.
+     */
+    fun open(
+        address: String,
+        method: String = "GET",
+        headers: List<Pair<String, String>> = emptyList(),
+        timeout: Double = 60.0,
+        sameServer: Boolean = false,
+    ): HttpURLConnection {
         val url = URL(address)
         // The address can carry a token, so it is not repeated in the error.
         if (!url.protocol.equals("https", ignoreCase = true)) throw IOException("Only HTTPS addresses are asked.")
         val connection = url.openConnection() as HttpURLConnection
         connection.useCaches = false
-        connection.instanceFollowRedirects = true
+        connection.instanceFollowRedirects = !sameServer
         val millis = (timeout * 1000).toInt()
         connection.connectTimeout = millis
         connection.readTimeout = millis
@@ -793,9 +806,12 @@ internal object Requests {
      * Runs the blocking part of a request on an I/O thread. Cancelling the coroutine closes the
      * connection, which ends whatever it was waiting for.
      */
-    suspend fun <T> blocking(connection: HttpURLConnection, work: () -> T): T =
+    suspend fun <T> blocking(connection: HttpURLConnection, work: () -> T): T = blocking(AtomicReference(connection), work)
+
+    /** As `blocking`, closing whichever connection `latest` holds when the coroutine is cancelled. */
+    private suspend fun <T> blocking(latest: AtomicReference<HttpURLConnection>, work: () -> T): T =
         suspendCancellableCoroutine { continuation ->
-            continuation.invokeOnCancellation { connection.disconnect() }
+            continuation.invokeOnCancellation { latest.get().disconnect() }
             io.execute { continuation.resumeWith(runCatching(work)) }
         }
 
@@ -811,27 +827,27 @@ internal object Requests {
         timeout: Double = 60.0,
         limit: Int = Int.MAX_VALUE,
         cut: Boolean = false,
+        /** For the listener's own server: a redirect is followed only on that server. */
+        sameServer: Boolean = false,
         /** Told, on the I/O thread, once the connection is open and the request is about to go out. */
         onSent: (() -> Unit)? = null,
     ): WebReply {
-        val connection = open(address, method, headers, timeout)
-        return blocking(connection) {
+        val first = open(address, method, headers, timeout, sameServer)
+        val latest = AtomicReference(first)
+        return blocking(latest) {
             try {
                 if (onSent != null) {
-                    connection.connect()
+                    first.connect()
                     onSent()
                 }
-                if (body != null) {
-                    connection.doOutput = true
-                    connection.setFixedLengthStreamingMode(body.size)
-                    connection.outputStream.use { it.write(body) }
-                }
+                if (body != null) write(first, body)
+                val connection = if (sameServer) followOnServer(first, latest, address, method, headers, body, timeout) else first
                 val status = connection.responseCode
                 val stream = if (status >= 400) connection.errorStream else connection.inputStream
                 val bytes = stream?.use { read(it, limit, cut) } ?: ByteArray(0)
                 WebReply(status, bytes, connection.url.toString(), connection.contentType)
             } catch (failure: Exception) {
-                connection.disconnect()
+                latest.get().disconnect()
                 throw failure
             }
         }
@@ -847,11 +863,15 @@ internal object Requests {
         to: File,
         headers: List<Pair<String, String>> = emptyList(),
         timeout: Double = 60.0,
+        /** For the listener's own server: a redirect is followed only on that server. */
+        sameServer: Boolean = false,
         progress: ((Long, Long) -> Unit)? = null,
     ): Int {
-        val connection = open(address, "GET", headers, timeout)
-        return blocking(connection) {
+        val first = open(address, "GET", headers, timeout, sameServer)
+        val latest = AtomicReference(first)
+        return blocking(latest) {
             try {
+                val connection = if (sameServer) followOnServer(first, latest, address, "GET", headers, null, timeout) else first
                 val status = connection.responseCode
                 if (status !in 200..299) {
                     connection.errorStream?.close()
@@ -881,10 +901,59 @@ internal object Requests {
                 }
                 status
             } catch (failure: Exception) {
-                connection.disconnect()
+                latest.get().disconnect()
                 throw failure
             }
         }
+    }
+
+    private val redirects = setOf(301, 302, 303, 307, 308)
+
+    /**
+     * Follows redirects by hand, and only to HTTPS on the host `address` names, as the iPhone's
+     * SameServerRedirects does; at most five, then the answer is what it is. A redirect anywhere
+     * else throws, so the password or token a request carries for the listener's server goes to
+     * that server and nowhere else.
+     */
+    private fun followOnServer(
+        first: HttpURLConnection,
+        latest: AtomicReference<HttpURLConnection>,
+        address: String,
+        method: String,
+        headers: List<Pair<String, String>>,
+        body: ByteArray?,
+        timeout: Double,
+    ): HttpURLConnection {
+        var connection = first
+        var verb = method
+        var payload = body
+        repeat(5) {
+            val status = connection.responseCode
+            if (status !in redirects) return connection
+            val location = connection.getHeaderField("Location") ?: return connection
+            val next = try {
+                URL(connection.url, location).toString()
+            } catch (_: MalformedURLException) {
+                null
+            }
+            connection.disconnect()
+            if (next == null || !sameServer(next, address)) throw IOException("The server sent the request to another address.")
+            // As HttpURLConnection does: after a 303, or a 301 or 302 answering a POST, the new address is asked with GET.
+            if (status == 303 || (status == 301 || status == 302) && verb == "POST") {
+                verb = "GET"
+                payload = null
+            }
+            connection = open(next, verb, headers, timeout, sameServer = true)
+            latest.set(connection)
+            if (payload != null) write(connection, payload)
+        }
+        return connection
+    }
+
+    private fun write(connection: HttpURLConnection, body: ByteArray) {
+        connection.doOutput = true
+        connection.setFixedLengthStreamingMode(body.size)
+        connection.outputStream.use { it.write(body) }
     }
 
     private fun read(stream: InputStream, limit: Int, cut: Boolean): ByteArray {
@@ -1178,8 +1247,9 @@ private fun DrawScope.drawMagnifier(color: Color, line: Float) {
 @Composable
 fun ArtistInfoScreen(model: AppModel, name: String, metrics: LCDMetrics) {
     val m = metrics
-    val songs = model.tracks.filter { it.artist == name }
-    val albums = songs.map { it.album }.filter { it.isNotEmpty() }.toSet().size
+    val key = nameKey(name)
+    val songs = model.tracks.filter { nameKey(it.artist) == key }
+    val albums = songs.map { it.album }.filter { it.isNotEmpty() }.map(::nameKey).toSet().size
     with(m.density) {
         Column(
             Modifier

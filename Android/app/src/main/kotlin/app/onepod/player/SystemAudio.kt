@@ -39,7 +39,8 @@ import kotlinx.coroutines.withContext
 // Adapted: the iPhone activates its audio session as the app starts, which stops other apps'
 // sound at once. Android asks for the audio focus only when sound is to play, as apps there do.
 // The playhead and rate that `update` is handed are not passed on: the session reads them from the
-// player itself, which is where they come from.
+// player itself, which is where they come from. RemotePlayer forwards ExoPlayer's playback
+// parameters, so an audiobook at 1.5× shows as 1.5× there too.
 
 /** What the system outside the app shows of playback, and what it asks of it. One per app. */
 class SystemAudio(context: Context) {
@@ -52,9 +53,10 @@ class SystemAudio(context: Context) {
     }
 
     /**
-     * Sends the system's requests to `onCommand` on the main thread: play, pause, next, previous
-     * and seek from the notification, the lock screen, a headset or Bluetooth; the loss and return
-     * of the audio focus as interruptions; and changes of where the sound goes.
+     * Sends the system's requests to `onCommand` on a main-thread turn of their own, never inside
+     * the system's call, so `onCommand` acts at once: play, pause, next, previous and seek from the
+     * notification, the lock screen, a headset or Bluetooth; the loss and return of the audio focus
+     * as interruptions; and changes of where the sound goes.
      */
     fun install(onCommand: (SessionCommand) -> Unit) {
         if (installed) return
@@ -201,6 +203,10 @@ class SystemAudio(context: Context) {
                     }
                 }
                 AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                    // A call, or another app's sound for a while. The request stays registered, so
+                    // the focus comes back by itself when it ends; until then Play asks again, and
+                    // during a call it is held, not played over the call.
+                    hasFocus = false
                     interrupted = true
                     send(SessionCommand.InterruptionBegan)
                 }

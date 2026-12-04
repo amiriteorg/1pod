@@ -203,8 +203,64 @@ class BrowseTests {
         assertEquals(listOf("Mad World", "Shout"), listedTracks(state.page, tracks).map { it.title })
 
         // After an import, MENU goes back to Music with Songs highlighted, wherever Songs now is.
-        val imported = reduce(NavigationState(surface = Surface.player, page = Page.ImportMusic(index = 0), collection = CollectionKind.demo, selectedTrackID = null), NavCommand.ImportFinished(added = 3), tracks)
+        val imported = reduce(NavigationState(surface = Surface.player, page = Page.ImportMusic(index = 0), collection = CollectionKind.demo, selectedTrackID = null), NavCommand.ImportFinished(added = 3, loaded = null), tracks)
         assertEquals(Page.Music(index = 5), imported.state.backStack.lastOrNull())
+    }
+
+    @Test fun testANameInAnotherUnicodeFormIsTheSameName() {
+        // "é" as one scalar, and as "e" followed by a combining accent: the same text to Swift.
+        val artist = "Beyonc\u00E9"
+        val decomposed = "Beyonce\u0301"
+        val album = "D\u00E9j\u00E0 Vu"
+        val albumDecomposed = "De\u0301ja\u0300 Vu"
+        val genre = "\u00C9lectro"
+        val genreDecomposed = "E\u0301lectro"
+        val folder = "\u00C9t\u00E9"
+        val folderDecomposed = "E\u0301te\u0301"
+        val tracks = listOf(
+            song("1", "Halo", album = album, artist = artist, genre = genre, folder = folder),
+            song("2", "Irreplaceable", album = albumDecomposed, artist = decomposed, genre = genreDecomposed, folder = folderDecomposed),
+            song("3", "Single Ladies", album = "Other", artist = decomposed, genre = genre, folder = folder),
+        )
+        val albums = groupAlbums(tracks)
+        assertEquals(listOf(album, "Other"), albums.map { it.title }, "one album, under the first spelling")
+        assertEquals(listOf("Halo", "Irreplaceable"), albums.first().tracks.map { it.title })
+        val index = LibraryIndex(tracks)
+        assertEquals(listOf(artist), index.artists)
+        assertEquals(listOf(genre), index.genres)
+        assertEquals(3, index.songsInGenre(genreDecomposed).size)
+        assertEquals(2, index.albumsInGenre(genreDecomposed).size)
+        assertEquals(listOf(folder), index.folders)
+        assertEquals(3, index.songsInFolder(folderDecomposed).size)
+        for (name in listOf(artist, decomposed)) {
+            val rows = menuRows(page = Page.Artist(name, index = 0), tracks = tracks, collection = CollectionKind.owned, settings = PlayerSettings())
+            assertEquals(listOf(album, "Other", "All songs", "About this artist"), rows.map { it.title })
+            assertEquals(3, listedTracks(Page.ArtistSongs(name, index = 0), tracks).size)
+        }
+        assertEquals(2, listedTracks(Page.Album(AlbumKey(artist = decomposed, title = albumDecomposed), index = 0), tracks).size)
+        // Shuffled by album, the album's songs stay together.
+        val order = playOrder(tracks, from = 0, shuffle = ShuffleMode.albums).tracks.map { it.title }
+        assertEquals(1, kotlin.math.abs(order.indexOf("Halo") - order.indexOf("Irreplaceable")))
+    }
+
+    @Test fun testNamesInOtherScriptsSortAsFoundationFoldsThem() {
+        // Accents come off Latin letters, but a voiced kana keeps its mark and a Hangul syllable
+        // stays whole. Case folds fully.
+        assertEquals("olfarben", sortName("The \u00D6lfarben"))
+        assertEquals("o", sortName("\u00D6"))
+        assertEquals("strasse", sortName("Stra\u00DFe"))
+        assertEquals("\u304C\u3063\u3053\u3046", sortName("\u304C\u3063\u3053\u3046"), "がっこう")
+        assertEquals("\u30D1\u30F3", sortName("\u30D1\u30F3"), "パン")
+        assertEquals("\uD55C\uAD6D", sortName("\uD55C\uAD6D"), "한국")
+        assertEquals("\uD83D\uDE00 smile", sortName("\uD83D\uDE00 Smile"))
+        // Keys compare by Unicode scalar: past U+FFFF, an emoji comes after a fullwidth letter.
+        val names = listOf("\uD83D\uDE00 Smile", "\uFF3A", "\u304C\u3063\u3053\u3046", "\u304B\u3063\u3053\u3046", "\u3071\u3093",
+            "\u306F\u306A", "\u3070\u3089", "\uD55C\uAE00", "\uAC00\uBC29", "\uD55C\uAD6D", "Oslo", "\u00D6lfarben", "Zebra", "\u00D6")
+        assertEquals(
+            listOf("\u00D6", "\u00D6lfarben", "Oslo", "Zebra", "\u304B\u3063\u3053\u3046", "\u304C\u3063\u3053\u3046",
+                "\u306F\u306A", "\u3070\u3089", "\u3071\u3093", "\uAC00\uBC29", "\uD55C\uAD6D", "\uD55C\uAE00", "\uFF3A", "\uD83D\uDE00 Smile"),
+            sortedByName(names) { it },
+        )
     }
 
     @Test fun testTheIndexIsKeptWhileTheSameListIsAskedAbout() {
@@ -240,5 +296,108 @@ class RecentItemsTests {
         recent.removeAll()
         assertEquals(0, recent.count)
         assertEquals(1, RecentItems<Int>(capacity = 0).capacity)
+    }
+}
+
+class SongCopiesTests {
+    private fun copy(
+        id: String, title: String = "Shout", number: Int = 1, format: AudioFormat = AudioFormat.mp3, bytes: Long = 10,
+        available: Boolean = true, album: String = "Big Chair", artist: String = "Tears for Fears", albumArtist: String = "",
+    ) = Track(
+        id = TrackID.of(id)!!, collection = CollectionKind.owned, relativePath = "$album/$id.${format.rawValue}", byteLength = bytes,
+        modifiedAtMillis = 1, title = title, artist = artist, album = album, albumArtist = albumArtist, disc = 1,
+        trackNumber = number, format = format, folder = album, available = available,
+    )
+
+    @Test fun testASongHeldMoreThanOnceIsListedOnce() {
+        // In the order the library added them, then the phone's own library.
+        val tracks = listOf(
+            copy("mp3"),
+            copy("mad", "Mad World", number = 2),
+            copy("flac", "SHOUT", format = AudioFormat.flac),
+            copy("mp3-again", "shout"),
+            copy("phone-1", "Shout", format = AudioFormat.m4a, bytes = 0),
+        )
+        assertEquals(listOf("mad", "flac"), withoutCopies(tracks).map { it.id.rawValue }, "the lossless file stays, where it was")
+        assertEquals(listOf("mp3", "mp3-again", "phone-1"), songCopies(tracks).map { it.id.rawValue })
+
+        // The app's own file before the phone's library; of two alike, the one added first.
+        assertEquals(listOf("a"), withoutCopies(listOf(copy("phone-2", bytes = 0), copy("a"), copy("b"))).map { it.id.rawValue })
+        assertEquals(listOf("phone-3"), withoutCopies(listOf(copy("phone-3", bytes = 0), copy("phone-4", "shout", bytes = 0))).map { it.id.rawValue })
+        // A copy that can play before one whose file is gone.
+        assertEquals(listOf("here"), withoutCopies(listOf(copy("gone", format = AudioFormat.flac, available = false), copy("here"))).map { it.id.rawValue })
+        for (lossless in listOf(AudioFormat.wav, AudioFormat.aiff, AudioFormat.aif, AudioFormat.alac)) {
+            assertEquals(listOf("whole"), withoutCopies(listOf(copy("lossy", format = AudioFormat.m4a), copy("whole", format = lossless))).map { it.id.rawValue }, lossless.rawValue)
+        }
+    }
+
+    @Test fun testOnlyTheSameSongOnTheSameAlbumIsACopy() {
+        val tracks = listOf(
+            copy("1"),
+            copy("2", number = 2),
+            copy("3", album = "Live"),
+            copy("4", "Shout (Live)"),
+            copy("5", albumArtist = "Various Artists"),
+            copy("6", artist = "Someone else"),
+        )
+        assertEquals(tracks, withoutCopies(tracks))
+        assertTrue(songCopies(tracks).isEmpty())
+        // With no number, the size has to match too.
+        val unnumbered = listOf(copy("x", number = 0, bytes = 10), copy("y", number = 0, bytes = 11), copy("z", number = 0, bytes = 10))
+        assertEquals(listOf("x", "y"), withoutCopies(unnumbered).map { it.id.rawValue })
+        // The album artist, where there is one, is the artist songs are grouped by.
+        assertEquals(listOf("p"), withoutCopies(listOf(copy("p", albumArtist = "Tears for Fears"), copy("q", artist = "TFF feat. Someone", albumArtist = "tears for fears"))).map { it.id.rawValue })
+        // Parts of an audiobook can share a title, so books are left as they are.
+        val book = listOf(copy("part-1", "Chapter", format = AudioFormat.m4b), copy("part-2", "Chapter", format = AudioFormat.m4b))
+        assertEquals(book, withoutCopies(book))
+    }
+
+    @Test fun testEveryCopyOfASongIsKnownWhicheverIsListed() {
+        val tracks = listOf(
+            copy("mp3"),
+            copy("mad", "Mad World", number = 2),
+            copy("flac", "SHOUT", format = AudioFormat.flac),
+            copy("gone", available = false),
+            copy("m4a", format = AudioFormat.m4a),
+            copy("part-1", "Chapter", format = AudioFormat.m4b),
+            copy("part-2", "Chapter", format = AudioFormat.m4b),
+        )
+        val copies = SongCopies(tracks)
+        assertEquals(withoutCopies(tracks), copies.listed)
+        assertEquals(listOf("mad", "flac", "part-1", "part-2"), copies.listed.map { it.id.rawValue })
+        // Whichever copy is held, all of them are the song, the listed one first.
+        for (held in listOf(tracks[0], tracks[2], tracks[3], tracks[4])) {
+            assertEquals(listOf("flac", "mp3", "gone", "m4a"), copies.copies(held).map { it.id.rawValue }, held.id.rawValue)
+        }
+        assertEquals(listOf(tracks[1]), copies.copies(tracks[1]), "a song held once is itself alone")
+        assertEquals(listOf(tracks[5]), copies.copies(tracks[5]), "parts of a book are not copies")
+        val flac = tracks[2].id
+        assertEquals(mapOf(tracks[0].id to flac, tracks[3].id to flac, tracks[4].id to flac), copies.listedAs)
+        assertEquals(listOf(tracks[0]), SongCopies.none.copies(tracks[0]))
+        assertTrue(SongCopies(listOf(tracks[1])).listedAs.isEmpty())
+    }
+
+    @Test fun testCopiesAreFoundQuicklyInALargeLibrary() {
+        val tracks = mutableListOf<Track>()
+        for (album in 0 until 1000) {
+            for (number in 1..10) tracks.add(copy("a$album-$number", "Song $number", number = number, album = "Album $album"))
+        }
+        for (album in 0 until 100) {
+            for (number in 1..10) tracks.add(copy("b$album-$number", "Song $number", number = number, format = AudioFormat.flac, album = "Album $album"))
+        }
+        val started = System.nanoTime()
+        val listed = withoutCopies(tracks)
+        val took = (System.nanoTime() - started) / 1e9
+        assertEquals(10_000, listed.size)
+        assertEquals(1_000, songCopies(tracks).size)
+        assertTrue(took < 0.5, "11,000 tracks took $took seconds")
+        println("withoutCopies: 11,000 tracks in ${"%.1f".format(took * 1000)} ms")
+        val grouped = System.nanoTime()
+        val copies = SongCopies(tracks)
+        val groupedTook = (System.nanoTime() - grouped) / 1e9
+        assertEquals(listed, copies.listed)
+        assertEquals(1_000, copies.listedAs.size)
+        assertTrue(groupedTook < 0.5, "SongCopies of 11,000 tracks took $groupedTook seconds")
+        println("SongCopies: 11,000 tracks in ${"%.1f".format(groupedTook * 1000)} ms")
     }
 }

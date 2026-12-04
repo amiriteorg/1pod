@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
+import app.onepod.core.DownloadLine
 import app.onepod.core.PodcastEpisode
 import app.onepod.core.PodcastRef
 import app.onepod.core.PodcastShow
@@ -103,6 +104,13 @@ class PodcastLibrary internal constructor(
     private val coverFolder = File(root, "PodcastCovers")
     private val coverAsked = HashSet<String>()
 
+    /** Show covers that could not be fetched: how many times, and when last. Asked again later, each time later. */
+    private val coverFailures = HashMap<String, CoverFailure>()
+    private class CoverFailure(val count: Int, val at: Long)
+
+    /** Goes up when a cover that failed may be asked for again, so whatever shows it draws again and asks. */
+    private var coverRetries by mutableIntStateOf(0)
+
     /** Covers read back from the phone. Not observed: they are found while a view is being drawn. */
     private val kept = HashMap<String, ImageBitmap>()
     private var searchTask: Job? = null
@@ -110,7 +118,13 @@ class PodcastLibrary internal constructor(
     /** When each feed was last read, in milliseconds since 1970. */
     private val refreshed = HashMap<String, Long>()
     private val downloader by lazy { Downloader(scope) { handle(it) } }
-    private val active = HashMap<String, Pair<PodcastEpisode, PodcastRef>>()
+
+    /**
+     * Episodes chosen for download, in the order chosen. Three download at once and the rest wait
+     * their turn, as on the iPhone, where the system lets four connections to one server run at
+     * once and a download kept waiting behind them for longer than its timeout failed unstarted.
+     */
+    private var line by mutableStateOf(DownloadLine<Pair<PodcastEpisode, PodcastRef>>(lanes = 3))
 
     @Serializable
     private data class Saved(
@@ -160,23 +174,28 @@ class PodcastLibrary internal constructor(
      * fetch, and one kept is read and decoded here and now, so it is in place when the page slides in.
      */
     fun cover(feed: String): ImageBitmap? {
+        observe(coverRetries)
         (covers[feed] ?: kept[feed])?.let { return it }
+        coverFailures[feed]?.let { failed ->
+            if (failed.count >= 4 || System.currentTimeMillis() < failed.at + seconds(retryDelay(failed.count))) return null
+        }
         if (!coverAsked.add(feed)) return null
         val local = File(coverFolder, coverCacheKey("podcast", feed) + ".jpg")
         readOrNull(local)?.let { Lookup.picture(it) }?.let { image ->
             kept[feed] = image
             return image
         }
-        val address = coverAddress[feed]
+        // No address yet, so nothing to ask. Learning one asks again.
+        val address = coverAddress[feed] ?: return null
         scope.launch {
-            val reply = address?.let { tryOrNull { Requests.data(secureURL(it), headers = headers, timeout = timeout) } }
+            val reply = tryOrNull { Requests.data(secureURL(address), headers = headers, timeout = timeout) }
             val bytes = reply?.takeIf { it.status == 200 }?.body
             val image = bytes?.let { withContext(Dispatchers.Default) { Lookup.picture(it) } }
             if (bytes == null || image == null) {
-                // No address yet, or the fetch failed. Let a later request try again.
-                coverAsked.remove(feed)
+                coverFailed(feed)
                 return@launch
             }
+            coverFailures.remove(feed)
             withContext(Dispatchers.IO) { writeAtomically(local, bytes) }
             PageClock.settled()
             covers = covers + (feed to image)
@@ -214,10 +233,27 @@ class PodcastLibrary internal constructor(
     /** The cover for a downloaded episode, found through the show it came from. */
     fun cover(forTrack: TrackID): ImageBitmap? = showOfTrack[forTrack.rawValue]?.let { cover(it) }
 
+    /**
+     * A cover that did not come is asked for again by itself after a while, each time later, as
+     * the music server's are: after 15 seconds, a minute and four minutes, then not while the app is open.
+     */
+    private fun coverFailed(feed: String) {
+        coverAsked.remove(feed)
+        val failures = (coverFailures[feed]?.count ?: 0) + 1
+        coverFailures[feed] = CoverFailure(failures, System.currentTimeMillis())
+        if (failures >= 4) return
+        scope.launch {
+            delay(seconds(retryDelay(failures) + 0.5))
+            coverRetries += 1
+        }
+    }
+
     private fun learnCover(address: String?, feed: String) {
         if (address == null || coverAddress[feed] == address) return
         coverAddress = coverAddress + (feed to address)
         coverAsked.remove(feed)
+        // Another address is asked at once.
+        coverFailures.remove(feed)
     }
 
     // MARK: Shows
@@ -299,12 +335,33 @@ class PodcastLibrary internal constructor(
         save()
     }
 
+    /**
+     * Downloads an episode, or puts it in line when three are downloading. One already on its way
+     * or in line is not asked for again.
+     */
     fun download(episode: PodcastEpisode, from: PodcastRef) {
-        if (progress[episode.id] != null) return
+        val (next, joined) = line.add(episode.id, episode to from)
+        line = next
+        if (joined is DownloadLine.Joined.Started) start(joined.entry)
+    }
+
+    /** Whether an episode is waiting for its turn to download. */
+    fun isWaiting(episode: PodcastEpisode): Boolean = line.isWaiting(episode.id)
+
+    private fun start(entry: DownloadLine.Entry<Pair<PodcastEpisode, PodcastRef>>) {
+        val episode = entry.job.first
         progress = progress + (episode.id to 0.0)
-        active[episode.id] = episode to from
         val name = UUID.randomUUID().toString().uppercase() + "-" + episodeFileName(episode.title, episode.audio)
         downloader.start(episode.id, secureURL(episode.audio), headers, File(scratch, name))
+    }
+
+    /** Takes a download that ended out of the line, and starts the next in its place. */
+    private fun ended(id: String): Pair<PodcastEpisode, PodcastRef>? {
+        val entry = line.running.firstOrNull { it.key == id } ?: return null
+        val (next, started) = line.finish(entry.ticket)
+        line = next
+        started.forEach { start(it) }
+        return entry.job
     }
 
     private fun handle(event: Downloader.Event) {
@@ -315,13 +372,13 @@ class PodcastLibrary internal constructor(
             }
             is Downloader.Event.Finished -> {
                 progress = progress - event.id
-                val item = active.remove(event.id) ?: return
+                val item = ended(event.id) ?: return
                 onDownloaded?.invoke(item.first, item.second, event.file)
                 event.file.delete()
             }
             is Downloader.Event.Failed -> {
                 progress = progress - event.id
-                active.remove(event.id)?.let { onFailed?.invoke(it.first) }
+                ended(event.id)?.let { onFailed?.invoke(it.first) }
             }
         }
     }
@@ -381,6 +438,8 @@ class PodcastLibrary internal constructor(
         const val timeout = 30.0
 
         val headers = listOf("User-Agent" to "1Pod/0.1")
+
+        fun retryDelay(failures: Int): Double = listOf(0.0, 15.0, 60.0, 240.0)[failures.coerceIn(0, 3)]
     }
 }
 

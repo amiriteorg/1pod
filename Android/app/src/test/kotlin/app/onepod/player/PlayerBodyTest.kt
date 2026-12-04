@@ -129,6 +129,20 @@ class PlayerBodyTest {
         assertEquals(4, small.rows)
     }
 
+    @Test
+    fun theLCDsTextIsTheSameSizeWhateverTheSystemTextSize() {
+        // From Android 14 the system scales large text by less than its font scale. At 2×, text
+        // drawn under the phone's own density came out smaller than the pixels it was given.
+        for (scale in listOf(1f, 1.3f, 2f)) {
+            val phone = Density(density = 2.625f, fontScale = scale)
+            val player = playerDensity(phone)
+            assertEquals(2.625f, player.density, 0f)
+            for (pixels in listOf(20f, 48f, 96f)) {
+                assertEquals("$pixels px at $scale×", pixels, with(player) { pixelsToSp(pixels, player).toPx() }, 0.01f)
+            }
+        }
+    }
+
     // MARK: Haptics
 
     @Test

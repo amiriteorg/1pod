@@ -31,7 +31,7 @@ class NavigationPlaybackTests {
         assertEquals(HapticCue.centerPress, present.effect.feedback.haptic)
 
         val owned = sampleTrack(id = "owned-1", title = "glass", album = "Rips", folder = "Rips")
-        state = reduce(present.state, NavCommand.ImportFinished(added = 1), listOf(owned)).state
+        state = reduce(present.state, NavCommand.ImportFinished(added = 1, loaded = null), listOf(owned)).state
         assertEquals(CollectionKind.owned, state.collection)
         assertEquals(Page.Songs(index = 0), state.page)
         state = reduce(state, NavCommand.ShowLibrary, listOf(owned)).state
@@ -43,6 +43,25 @@ class NavigationPlaybackTests {
         assertEquals(Page.NowPlaying(seekMode = false), playing.state.page)
         assertEquals(TransportRequest.Play(owned.id), playing.effect.transport)
         assertEquals(Surface.player, playing.state.surface)
+    }
+
+    @Test fun testAnImportLeavesNowPlayingOnWhatIsLoaded() {
+        val older = sampleTrack(id = "older", title = "Aardvark")
+        val playing = sampleTrack(id = "playing", title = "Shout")
+        val tracks = listOf(older, playing)
+        val state = NavigationState(surface = Surface.player, page = Page.NowPlaying(seekMode = false), collection = CollectionKind.owned, selectedTrackID = playing.id)
+        // A song plays while an import finishes: the display stays on it, so Play goes on with it.
+        val kept = reduce(state, NavCommand.ImportFinished(added = 1, loaded = playing.id), tracks).state
+        assertEquals(Page.Songs(index = 0), kept.page)
+        assertEquals(playing.id, kept.selectedTrackID)
+        // A demo song stays named too, though the collection is now the owned one.
+        val demo = NavigationState(surface = Surface.player, page = Page.Home(index = 0), collection = CollectionKind.demo, selectedTrackID = id("orbit"))
+        val fromDemo = reduce(demo, NavCommand.ImportFinished(added = 2, loaded = id("orbit")), tracks).state
+        assertEquals(CollectionKind.owned, fromDemo.collection)
+        assertEquals("orbit", fromDemo.selectedTrackID?.rawValue)
+        // With nothing loaded, the first song is the one Play starts.
+        val idle = NavigationState(surface = Surface.player, page = Page.Home(index = 0), collection = CollectionKind.demo, selectedTrackID = id("orbit"))
+        assertEquals(older.id, reduce(idle, NavCommand.ImportFinished(added = 2, loaded = null), tracks).state.selectedTrackID)
     }
 
     @Test fun testWheelBoundaryDoesNotTickAndDisabledHapticsStayQuiet() {
@@ -302,7 +321,7 @@ class NavigationPlaybackTests {
         val artists = smartPlaylist(SmartPlaylist.todaysMix, tracks = tracks, history = history, day = 20_000).map { it.artist }
         assertFalse(artists.zip(artists.drop(1)).any { (a, b) -> a == b }, "no artist twice in a row: $artists")
         assertTrue(smartPlaylist(SmartPlaylist.todaysMix, tracks = emptyList(), history = emptyMap(), day = 1).isEmpty())
-        assertEquals(listOf("Today's Mix", "Recently Added", "Most Played", "Recently Played", "Unplayed", "Lossless", "Top Rated"), SmartPlaylist.entries.map { it.title })
+        assertEquals(listOf("Today's Mix", "Recently Added", "Most Played", "Recently Played", "Unplayed", "Lossless", "Top Rated", "Forgotten Favorites"), SmartPlaylist.entries.map { it.title })
     }
 
     @Test fun testCoverAndArtistLookupUseOnlyConfidentMatches() {
@@ -332,6 +351,50 @@ class NavigationPlaybackTests {
 
         assertEquals(coverCacheKey(artist = "senor ambar", album = "low tide"), coverCacheKey(artist = "Señor Ámbar", album = "Low  Tide!"))
         assertNotEquals(coverCacheKey(artist = "a", album = "b c"), coverCacheKey(artist = "a b", album = "c"))
+    }
+
+    @Test fun testNextcloudFilesAreNamedByTheAccountsIDNotTheNameSignedInWith() {
+        val server = assertNotNull(cloudServerURL("example.org/nextcloud"))
+        assertEquals("https://example.org/nextcloud/ocs/v1.php/cloud/user?format=json", cloudUserURL(server = server))
+
+        // Signed in with an email address, the account's id is something else.
+        val reply = """{"ocs":{"meta":{"status":"ok","statuscode":100,"message":"OK"},"data":{"id":"mira","display-name":"Mira","email":"mira@example.org"}}}""".toByteArray(Charsets.UTF_8)
+        assertEquals("mira", parseCloudUserID(reply))
+        var account = CloudAccount(server = server, user = "mira@example.org", appPassword = "abc-def")
+        assertEquals(
+            "https://example.org/nextcloud/remote.php/dav/files/mira@example.org/Music",
+            cloudFilesURL(account = account, path = "Music"),
+            "the name signed in with stands in until the id is known",
+        )
+        account = account.copy(userID = parseCloudUserID(reply))
+        assertEquals("https://example.org/nextcloud/remote.php/dav/files/mira/Music", cloudFilesURL(account = account, path = "Music"))
+        assertEquals(
+            "Basic " + Base64.getEncoder().encodeToString("mira@example.org:abc-def".toByteArray(Charsets.UTF_8)),
+            account.authorization,
+            "requests still sign in with the name the listener used",
+        )
+
+        // An id with a space is encoded in the address like any other part.
+        val spaced = CloudAccount(server = server, user = "cn=Mira Lund", appPassword = "x", userID = "Mira Lund")
+        assertEquals("https://example.org/nextcloud/remote.php/dav/files/Mira%20Lund", cloudFilesURL(account = spaced, path = ""))
+
+        // Answers that are not an account, or an id that could leave the folder, are not used.
+        assertNull(parseCloudUserID("""{"ocs":{"meta":{"status":"failure","statuscode":997},"data":[]}}""".toByteArray(Charsets.UTF_8)))
+        assertNull(parseCloudUserID("""{"ocs":{"meta":{"status":"failure"},"data":{"id":"mira"}}}""".toByteArray(Charsets.UTF_8)))
+        assertNull(parseCloudUserID("""{"ocs":{"data":{"id":""}}}""".toByteArray(Charsets.UTF_8)))
+        assertNull(parseCloudUserID("""{"ocs":{"data":{"id":"../admin"}}}""".toByteArray(Charsets.UTF_8)))
+        assertNull(parseCloudUserID("""{"ocs":{"data":{"id":".."}}}""".toByteArray(Charsets.UTF_8)))
+        assertNull(parseCloudUserID("""{"ocs":{"data":{"id":7}}}""".toByteArray(Charsets.UTF_8)))
+        assertNull(parseCloudUserID("<html>sign in</html>".toByteArray(Charsets.UTF_8)))
+        assertEquals("mira", parseCloudUserID("""{"ocs":{"data":{"id":"mira"}}}""".toByteArray(Charsets.UTF_8)), "an answer without its status still names the account")
+
+        // An account kept before the id was asked for still opens, with no id.
+        val kept = """{"server":"https://example.org/nextcloud","user":"mira@example.org","appPassword":"abc-def"}"""
+        val opened = storedJson.decodeFromString(CloudAccount.serializer(), kept)
+        assertNull(opened.userID)
+        assertEquals("mira@example.org", opened.filesUser)
+        val again = storedJson.decodeFromString(CloudAccount.serializer(), storedJson.encodeToString(CloudAccount.serializer(), account))
+        assertEquals(account, again)
     }
 
     @Test fun testNextcloudAddressesSignInAndListing() {
@@ -483,8 +546,8 @@ class NavigationPlaybackTests {
             CollectionKind.owned,
             opened.state.settings,
         )
-        assertEquals(listOf("Shuffle", "Repeat", "Shell", "Shell material", "LCD accent", "Wheel tint", "Night dim", "Position", "Click sound", "Haptics", "Haptic strength", "Online lookup", "App icon", "About"), rows.map { it.title })
-        assertEquals(listOf("Off", "Off", "Atomic violet", "Transparent", "Blue", "Original black", "Off", "Centered", "Off", "On", "Medium", "Off", "›", "›"), rows.map { it.hint })
+        assertEquals(listOf("Shuffle", "Repeat", "Shell", "Shell material", "LCD accent", "Wheel tint", "Night dim", "Position", "Click sound", "Haptics", "Haptic strength", "Online lookup", "App icon", "About", "Labs"), rows.map { it.title })
+        assertEquals(listOf("Off", "Off", "Atomic violet", "Transparent", "Blue", "Original black", "Off", "Centered", "Off", "On", "Medium", "Off", "›", "›", "›"), rows.map { it.hint })
 
         val wheelRow = opened.state.copy(page = Page.Settings(index = 5))
         val carbon = reduce(wheelRow, NavCommand.Select, listOf(first, second))
@@ -543,6 +606,14 @@ class NavigationPlaybackTests {
         assertEquals("App icon", icons.page.title)
         assertEquals(Page.Icons(index = 4), Page.Icons(index = 0).replacingIndex(4))
         assertEquals(Page.Settings(index = 12), reduce(icons, NavCommand.Menu, listOf(first, second)).state.page)
+
+        val labsRow = carbon.state.copy(page = Page.Settings(index = 14))
+        val labs = reduce(labsRow, NavCommand.Select, listOf(first, second)).state
+        assertEquals(Page.Labs(index = 0), labs.page)
+        assertEquals("Labs", labs.page.title)
+        assertEquals(Page.Labs(index = 2), Page.Labs(index = 0).replacingIndex(2))
+        assertEquals(2, Page.Labs(index = 2).index)
+        assertEquals(Page.Settings(index = 14), reduce(labs, NavCommand.Menu, listOf(first, second)).state.page)
 
         var strengthRow = carbon.state.copy(page = Page.Settings(index = 10))
         strengthRow = strengthRow.copy(settings = strengthRow.settings.copy(haptics = false))

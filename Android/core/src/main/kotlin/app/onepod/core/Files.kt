@@ -97,6 +97,14 @@ internal fun streamCopy(from: File, to: File): Long {
     }
 }
 
+/**
+ * Where one import, album kept or folder added puts its copies: a folder of its own inside the
+ * app's scratch folder, made when the first copy is written. Each removes only its own when it is
+ * done. They used to share one, and a picker import ending removed the song an album being kept
+ * had just downloaded. The whole scratch folder is emptied at launch, when nothing is at work.
+ */
+fun newScratchFolder(within: File): File = File(within, UUID.randomUUID().toString().uppercase())
+
 /** A copy of a file in `into`, under a new name, flushed to the disk. */
 fun stageCopy(of: File, into: File): File {
     createDirectories(into)

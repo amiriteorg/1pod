@@ -114,6 +114,19 @@ sealed interface Page {
     @Serializable @SerialName("playlist")
     data class Playlist(val kind: SmartPlaylist, override val index: Int) : Page
 
+    /**
+     * Genre Mixes and Mood Mixes, which list the mixes 1Pod draws each day, and one mix's songs.
+     * The app supplies the rows.
+     */
+    @Serializable @SerialName("genreMixes")
+    data class GenreMixes(override val index: Int) : Page
+
+    @Serializable @SerialName("moodMixes")
+    data class MoodMixes(override val index: Int) : Page
+
+    @Serializable @SerialName("mix")
+    data class Mix(val mix: DailyMix, override val index: Int) : Page
+
     @Serializable @SerialName("artistInfo")
     data class ArtistInfo(val name: String) : Page {
         override val index: Int get() = 0
@@ -127,6 +140,10 @@ sealed interface Page {
     /** The app icons to choose from. The app supplies the rows. */
     @Serializable @SerialName("icons")
     data class Icons(override val index: Int) : Page
+
+    /** Settings › Labs: features that are not finished, each off until turned on. The app supplies the rows. */
+    @Serializable @SerialName("labs")
+    data class Labs(override val index: Int) : Page
 
     /** A folder on the listener's Nextcloud. The empty path is the top of their files. */
     @Serializable @SerialName("cloud")
@@ -204,9 +221,13 @@ sealed interface Page {
         is Search -> Search(index)
         is Playlists -> Playlists(index)
         is Playlist -> Playlist(kind, index)
+        is GenreMixes -> GenreMixes(index)
+        is MoodMixes -> MoodMixes(index)
+        is Mix -> Mix(mix, index)
         is ArtistInfo -> ArtistInfo(name)
         About -> About
         is Icons -> Icons(index)
+        is Labs -> Labs(index)
         is Cloud -> Cloud(path, index)
         is Server -> Server(place, index)
         is MediaLibrary -> MediaLibrary(index)
@@ -249,9 +270,13 @@ sealed interface Page {
             is Search -> "Search"
             is Playlists -> "Playlists"
             is Playlist -> kind.title
+            is GenreMixes -> "Genre Mixes"
+            is MoodMixes -> "Mood Mixes"
+            is Mix -> mix.title
             is ArtistInfo -> name
             About -> "About"
             is Icons -> "App icon"
+            is Labs -> "Labs"
             is Cloud -> if (path.isEmpty()) "Nextcloud" else lastPathComponent(path)
             is Server -> place.title
             is MediaLibrary -> "Phone music"
@@ -354,7 +379,11 @@ sealed interface NavCommand {
     data object OpenSettings : NavCommand
     data class OpenAlbum(val key: AlbumKey) : NavCommand
     data class Play(val id: TrackID) : NavCommand
-    data class ImportFinished(val added: Int) : NavCommand
+    /**
+     * An import added `added` songs. `loaded` is the track the player has loaded, playing or
+     * paused, if any: Now Playing stays on it.
+     */
+    data class ImportFinished(val added: Int, val loaded: TrackID?) : NavCommand
     data object ToggleCollection : NavCommand
     /** The center held down: what can be done with the song or album under the highlight. */
     data object Hold : NavCommand
@@ -388,6 +417,7 @@ sealed interface MenuAction {
     data object OpenServer : MenuAction
     data object OpenMediaLibrary : MenuAction
     data object OpenIcons : MenuAction
+    data object OpenLabs : MenuAction
     data object CycleHapticStrength : MenuAction
     data object OpenExtras : MenuAction
     data class OpenExtra(val app: ExtraApp) : MenuAction
@@ -466,7 +496,7 @@ fun menuRows(page: Page, tracks: List<Track>, collection: CollectionKind, settin
             LibraryIndex.of(tracks).artists.map { MenuRow(it, "›", MenuAction.OpenArtist(it)) }
         is Page.Artist -> {
             val name = page.name
-            val songs = tracks.filter { it.artist == name }
+            val songs = tracks.filter { sameText(it.artist, name) }
             val albums = groupAlbums(songs)
             if (albums.size > 1) {
                 albums.map { MenuRow(it.title, "›", MenuAction.OpenAlbum(it.key)) } + listOf(
@@ -479,7 +509,7 @@ fun menuRows(page: Page, tracks: List<Track>, collection: CollectionKind, settin
             }
         }
         is Page.ArtistSongs ->
-            tracks.filter { it.artist == page.name }.map { MenuRow(it.title, it.format.label, MenuAction.Play(it.id)) }
+            tracks.filter { sameText(it.artist, page.name) }.map { MenuRow(it.title, it.format.label, MenuAction.Play(it.id)) }
         is Page.Folders ->
             LibraryIndex.of(tracks).folders.map { MenuRow(it, "›", MenuAction.OpenFolder(it)) }
         is Page.Folder ->
@@ -499,6 +529,7 @@ fun menuRows(page: Page, tracks: List<Track>, collection: CollectionKind, settin
             MenuRow("Online lookup", if (settings.lookup) "On" else "Off", MenuAction.ToggleLookup),
             MenuRow("App icon", "›", MenuAction.OpenIcons),
             MenuRow("About", "›", MenuAction.OpenAbout),
+            MenuRow("Labs", "›", MenuAction.OpenLabs),
         )
         is Page.ImportMusic -> {
             val toggle = if (collection == CollectionKind.owned) "Open demo collection" else "Open my collection"
@@ -521,7 +552,9 @@ fun menuRows(page: Page, tracks: List<Track>, collection: CollectionKind, settin
             emptyList()
         is Page.Shelf, is Page.NowPlaying, is Page.Extra, is Page.Audiobooks, is Page.Audiobook, is Page.Podcasts,
         is Page.PodcastSearch, is Page.PodcastShow, is Page.Search, is Page.Playlists, is Page.Playlist, is Page.ArtistInfo,
-        Page.About, is Page.Cloud, is Page.Server, is Page.Icons, is Page.MediaLibrary, is Page.MediaPlaylist ->
+        Page.About, is Page.Cloud, is Page.Server, is Page.Icons, is Page.Labs, is Page.MediaLibrary, is Page.MediaPlaylist ->
+            emptyList()
+        is Page.GenreMixes, is Page.MoodMixes, is Page.Mix ->
             emptyList()
     }
 
@@ -602,7 +635,9 @@ fun reduce(state: NavigationState, command: NavCommand, tracks: List<Track>): Na
                     backStack = listOf(Page.Home(index = 1), Page.Music(index = songsRow)),
                     page = Page.Songs(index = 0),
                     surface = Surface.player,
-                    selectedTrackID = tracks.firstOrNull()?.id,
+                    // What is loaded stays on Now Playing, so Play goes on with it. With nothing
+                    // loaded, the first song is the one Play starts.
+                    selectedTrackID = command.loaded ?: tracks.firstOrNull()?.id,
                 )
             }
             NavStep(state, NavEffect.none)
@@ -755,6 +790,7 @@ private fun perform(state: NavigationState, action: MenuAction, tracks: List<Tra
         MenuAction.OpenServer -> NavStep(push(state, Page.Server(ServerPlace.root, index = 0)), plain)
         MenuAction.OpenMediaLibrary -> NavStep(push(state, Page.MediaLibrary(index = 0)), plain)
         MenuAction.OpenIcons -> NavStep(push(state, Page.Icons(index = 0)), plain)
+        MenuAction.OpenLabs -> NavStep(push(state, Page.Labs(index = 0)), plain)
         MenuAction.CycleHapticStrength -> {
             state = state.copy(
                 settings = state.settings.copy(hapticStrength = cycled(HapticStrength.entries, state.settings.hapticStrength)),
@@ -839,10 +875,10 @@ fun listedTracks(page: Page, tracks: List<Track>): List<Track> = when (page) {
     is Page.GenreSongs -> LibraryIndex.of(tracks).songsInGenre(page.name)
     is Page.Album -> groupAlbums(tracks).firstOrNull { it.key == page.key }?.tracks ?: emptyList()
     is Page.Artist -> {
-        val songs = tracks.filter { it.artist == page.name }
+        val songs = tracks.filter { sameText(it.artist, page.name) }
         if (groupAlbums(songs).size > 1) emptyList() else songs
     }
-    is Page.ArtistSongs -> tracks.filter { it.artist == page.name }
+    is Page.ArtistSongs -> tracks.filter { sameText(it.artist, page.name) }
     is Page.Folder -> LibraryIndex.of(tracks).songsInFolder(page.name)
     else -> emptyList()
 }

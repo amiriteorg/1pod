@@ -179,8 +179,57 @@ final class BrowseTests: XCTestCase {
         XCTAssertEqual(listedTracks(on: state.page, tracks: tracks).map(\.title), ["Mad World", "Shout"])
 
         // After an import, MENU goes back to Music with Songs highlighted, wherever Songs now is.
-        let imported = reduce(NavigationState(surface: .player, page: .importMusic(index: 0), collection: .demo, selectedTrackID: nil), .importFinished(added: 3), tracks: tracks)
+        let imported = reduce(NavigationState(surface: .player, page: .importMusic(index: 0), collection: .demo, selectedTrackID: nil), .importFinished(added: 3, loaded: nil), tracks: tracks)
         XCTAssertEqual(imported.state.backStack.last, .music(index: 5))
+    }
+
+    func testANameInAnotherUnicodeFormIsTheSameName() {
+        // "é" as one scalar, and as "e" followed by a combining accent: the same text to Swift.
+        let artist = "Beyonc\u{E9}", decomposed = "Beyonce\u{301}"
+        let album = "D\u{E9}j\u{E0} Vu", albumDecomposed = "De\u{301}ja\u{300} Vu"
+        let genre = "\u{C9}lectro", genreDecomposed = "E\u{301}lectro"
+        let folder = "\u{C9}t\u{E9}", folderDecomposed = "E\u{301}te\u{301}"
+        let tracks = [
+            song("1", "Halo", album: album, artist: artist, genre: genre, folder: folder),
+            song("2", "Irreplaceable", album: albumDecomposed, artist: decomposed, genre: genreDecomposed, folder: folderDecomposed),
+            song("3", "Single Ladies", album: "Other", artist: decomposed, genre: genre, folder: folder),
+        ]
+        let albums = groupAlbums(tracks)
+        XCTAssertEqual(albums.map(\.title), [album, "Other"], "one album, under the first spelling")
+        XCTAssertEqual(albums.first?.tracks.map(\.title), ["Halo", "Irreplaceable"])
+        let index = LibraryIndex(tracks)
+        XCTAssertEqual(index.artists, [artist])
+        XCTAssertEqual(index.genres, [genre])
+        XCTAssertEqual(index.songs(inGenre: genreDecomposed).count, 3)
+        XCTAssertEqual(index.albums(inGenre: genreDecomposed).count, 2)
+        XCTAssertEqual(index.folders, [folder])
+        XCTAssertEqual(index.songs(inFolder: folderDecomposed).count, 3)
+        for name in [artist, decomposed] {
+            let rows = menuRows(page: .artist(name, index: 0), tracks: tracks, collection: .owned, settings: PlayerSettings())
+            XCTAssertEqual(rows.map(\.title), [album, "Other", "All songs", "About this artist"])
+            XCTAssertEqual(listedTracks(on: .artistSongs(name, index: 0), tracks: tracks).count, 3)
+        }
+        XCTAssertEqual(listedTracks(on: .album(AlbumKey(artist: decomposed, title: albumDecomposed), index: 0), tracks: tracks).count, 2)
+        // Shuffled by album, the album's songs stay together.
+        let order = playOrder(tracks, from: 0, shuffle: .albums).tracks.map(\.title)
+        XCTAssertEqual(abs((order.firstIndex(of: "Halo") ?? 0) - (order.firstIndex(of: "Irreplaceable") ?? 9)), 1)
+    }
+
+    func testNamesInOtherScriptsSortAsFoundationFoldsThem() {
+        // Accents come off Latin letters, but a voiced kana keeps its mark and a Hangul syllable
+        // stays whole. Case folds fully.
+        XCTAssertEqual(sortName("The \u{D6}lfarben"), "olfarben")
+        XCTAssertEqual(sortName("\u{D6}"), "o")
+        XCTAssertEqual(sortName("Stra\u{DF}e"), "strasse")
+        XCTAssertEqual(sortName("\u{304C}\u{3063}\u{3053}\u{3046}"), "\u{304C}\u{3063}\u{3053}\u{3046}", "がっこう")
+        XCTAssertEqual(sortName("\u{30D1}\u{30F3}"), "\u{30D1}\u{30F3}", "パン")
+        XCTAssertEqual(sortName("\u{D55C}\u{AD6D}"), "\u{D55C}\u{AD6D}", "한국")
+        XCTAssertEqual(sortName("\u{1F600} Smile"), "\u{1F600} smile")
+        // Keys compare by Unicode scalar: past U+FFFF, an emoji comes after a fullwidth letter.
+        let names = ["\u{1F600} Smile", "\u{FF3A}", "\u{304C}\u{3063}\u{3053}\u{3046}", "\u{304B}\u{3063}\u{3053}\u{3046}", "\u{3071}\u{3093}",
+                     "\u{306F}\u{306A}", "\u{3070}\u{3089}", "\u{D55C}\u{AE00}", "\u{AC00}\u{BC29}", "\u{D55C}\u{AD6D}", "Oslo", "\u{D6}lfarben", "Zebra", "\u{D6}"]
+        XCTAssertEqual(sortedByName(names) { $0 }, ["\u{D6}", "\u{D6}lfarben", "Oslo", "Zebra", "\u{304B}\u{3063}\u{3053}\u{3046}", "\u{304C}\u{3063}\u{3053}\u{3046}",
+                                                     "\u{306F}\u{306A}", "\u{3070}\u{3089}", "\u{3071}\u{3093}", "\u{AC00}\u{BC29}", "\u{D55C}\u{AD6D}", "\u{D55C}\u{AE00}", "\u{FF3A}", "\u{1F600} Smile"])
     }
 
     func testTheIndexIsKeptWhileTheSameListIsAskedAbout() {
@@ -216,5 +265,108 @@ final class RecentItemsTests: XCTestCase {
         recent.removeAll()
         XCTAssertEqual(recent.count, 0)
         XCTAssertEqual(RecentItems<Int>(capacity: 0).capacity, 1)
+    }
+}
+
+final class SongCopiesTests: XCTestCase {
+    private func copy(_ id: String, _ title: String = "Shout", number: Int = 1, format: AudioFormat = .mp3, bytes: Int64 = 10,
+                      available: Bool = true, album: String = "Big Chair", artist: String = "Tears for Fears", albumArtist: String = "") -> Track {
+        Track(
+            id: TrackID(rawValue: id)!, collection: .owned, relativePath: "\(album)/\(id).\(format.rawValue)", byteLength: bytes,
+            modifiedAtMillis: 1, title: title, artist: artist, album: album, albumArtist: albumArtist, disc: 1,
+            trackNumber: number, format: format, folder: album, available: available
+        )
+    }
+
+    func testASongHeldMoreThanOnceIsListedOnce() {
+        // In the order the library added them, then the iPhone's own library.
+        let tracks = [
+            copy("mp3"),
+            copy("mad", "Mad World", number: 2),
+            copy("flac", "SHOUT", format: .flac),
+            copy("mp3-again", "shout"),
+            copy("itunes-1", "Shout", format: .m4a, bytes: 0),
+        ]
+        XCTAssertEqual(withoutCopies(tracks).map(\.id.rawValue), ["mad", "flac"], "the lossless file stays, where it was")
+        XCTAssertEqual(songCopies(tracks).map(\.id.rawValue), ["mp3", "mp3-again", "itunes-1"])
+
+        // The app's own file before the iPhone's library; of two alike, the one added first.
+        XCTAssertEqual(withoutCopies([copy("itunes-2", bytes: 0), copy("a"), copy("b")]).map(\.id.rawValue), ["a"])
+        XCTAssertEqual(withoutCopies([copy("itunes-3", bytes: 0), copy("itunes-4", "shout", bytes: 0)]).map(\.id.rawValue), ["itunes-3"])
+        // A copy that can play before one whose file is gone.
+        XCTAssertEqual(withoutCopies([copy("gone", format: .flac, available: false), copy("here")]).map(\.id.rawValue), ["here"])
+        for lossless in [AudioFormat.wav, .aiff, .aif, .alac] {
+            XCTAssertEqual(withoutCopies([copy("lossy", format: .m4a), copy("whole", format: lossless)]).map(\.id.rawValue), ["whole"], lossless.rawValue)
+        }
+    }
+
+    func testOnlyTheSameSongOnTheSameAlbumIsACopy() {
+        let tracks = [
+            copy("1"),
+            copy("2", number: 2),
+            copy("3", album: "Live"),
+            copy("4", "Shout (Live)"),
+            copy("5", albumArtist: "Various Artists"),
+            copy("6", artist: "Someone else"),
+        ]
+        XCTAssertEqual(withoutCopies(tracks), tracks)
+        XCTAssertTrue(songCopies(tracks).isEmpty)
+        // With no number, the size has to match too.
+        let unnumbered = [copy("x", number: 0, bytes: 10), copy("y", number: 0, bytes: 11), copy("z", number: 0, bytes: 10)]
+        XCTAssertEqual(withoutCopies(unnumbered).map(\.id.rawValue), ["x", "y"])
+        // The album artist, where there is one, is the artist songs are grouped by.
+        XCTAssertEqual(withoutCopies([copy("p", albumArtist: "Tears for Fears"), copy("q", artist: "TFF feat. Someone", albumArtist: "tears for fears")]).map(\.id.rawValue), ["p"])
+        // Parts of an audiobook can share a title, so books are left as they are.
+        let book = [copy("part-1", "Chapter", format: .m4b), copy("part-2", "Chapter", format: .m4b)]
+        XCTAssertEqual(withoutCopies(book), book)
+    }
+
+    func testEveryCopyOfASongIsKnownWhicheverIsListed() {
+        let tracks = [
+            copy("mp3"),
+            copy("mad", "Mad World", number: 2),
+            copy("flac", "SHOUT", format: .flac),
+            copy("gone", available: false),
+            copy("m4a", format: .m4a),
+            copy("part-1", "Chapter", format: .m4b),
+            copy("part-2", "Chapter", format: .m4b),
+        ]
+        let copies = SongCopies(tracks)
+        XCTAssertEqual(copies.listed, withoutCopies(tracks))
+        XCTAssertEqual(copies.listed.map(\.id.rawValue), ["mad", "flac", "part-1", "part-2"])
+        // Whichever copy is held, all of them are the song, the listed one first.
+        for held in [tracks[0], tracks[2], tracks[3], tracks[4]] {
+            XCTAssertEqual(copies.copies(of: held).map(\.id.rawValue), ["flac", "mp3", "gone", "m4a"], held.id.rawValue)
+        }
+        XCTAssertEqual(copies.copies(of: tracks[1]), [tracks[1]], "a song held once is itself alone")
+        XCTAssertEqual(copies.copies(of: tracks[5]), [tracks[5]], "parts of a book are not copies")
+        let flac = tracks[2].id
+        XCTAssertEqual(copies.listedAs, [tracks[0].id: flac, tracks[3].id: flac, tracks[4].id: flac])
+        XCTAssertEqual(SongCopies.none.copies(of: tracks[0]), [tracks[0]])
+        XCTAssertTrue(SongCopies([tracks[1]]).listedAs.isEmpty)
+    }
+
+    func testCopiesAreFoundQuicklyInALargeLibrary() {
+        var tracks: [Track] = []
+        for album in 0..<1000 {
+            for number in 1...10 { tracks.append(copy("a\(album)-\(number)", "Song \(number)", number: number, album: "Album \(album)")) }
+        }
+        for album in 0..<100 {
+            for number in 1...10 { tracks.append(copy("b\(album)-\(number)", "Song \(number)", number: number, format: .flac, album: "Album \(album)")) }
+        }
+        let started = Date()
+        let listed = withoutCopies(tracks)
+        let took = Date().timeIntervalSince(started)
+        XCTAssertEqual(listed.count, 10_000)
+        XCTAssertEqual(songCopies(tracks).count, 1_000)
+        XCTAssertLessThan(took, 0.5, "11,000 tracks took \(took) seconds")
+        print("withoutCopies: 11,000 tracks in \(String(format: "%.1f", took * 1000)) ms")
+        let grouped = Date()
+        let copies = SongCopies(tracks)
+        let groupedTook = Date().timeIntervalSince(grouped)
+        XCTAssertEqual(copies.listed, listed)
+        XCTAssertEqual(copies.listedAs.count, 1_000)
+        XCTAssertLessThan(groupedTook, 0.5, "SongCopies of 11,000 tracks took \(groupedTook) seconds")
+        print("SongCopies: 11,000 tracks in \(String(format: "%.1f", groupedTook * 1000)) ms")
     }
 }

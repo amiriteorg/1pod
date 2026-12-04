@@ -491,7 +491,7 @@ fun groupAlbums(tracks: List<Track>): List<Album> {
         Album(key, key.title, key.artist, sorted)
     }
     return albums.sortedWith { lhs, rhs ->
-        if (lhs.artist != rhs.artist) standardCompare(lhs.artist, rhs.artist) else standardCompare(lhs.title, rhs.title)
+        if (!sameText(lhs.artist, rhs.artist)) standardCompare(lhs.artist, rhs.artist) else standardCompare(lhs.title, rhs.title)
     }
 }
 

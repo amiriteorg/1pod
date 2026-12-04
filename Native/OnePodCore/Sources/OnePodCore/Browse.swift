@@ -135,3 +135,124 @@ public struct LibraryIndex: Sendable {
         }
     }
 }
+
+// MARK: Songs held more than once
+
+/// Formats that keep the whole recording. Of two copies of a song, the lossless one is listed.
+private let losslessFormats: Set<AudioFormat> = [.flac, .wav, .aiff, .aif, .alac]
+
+/// The music menus without the songs a library holds more than once. A song comes in twice when
+/// a folder is added and later the folder above it, when it comes from Nextcloud and is also kept
+/// from the music server, or when it is both a file of the app's own and in the iPhone's library.
+/// Everything else keeps its place, and so does the copy that is listed. The copies left out are
+/// not deleted: they are still in the library, and a playlist, the history or the place to resume
+/// that names one still finds it.
+public func withoutCopies(_ tracks: [Track]) -> [Track] {
+    let hidden = copyPlaces(tracks)
+    guard !hidden.isEmpty else { return tracks }
+    return tracks.enumerated().compactMap { hidden.contains($0.offset) ? nil : $0.element }
+}
+
+/// The songs `withoutCopies` leaves out, in the order they come in.
+public func songCopies(_ tracks: [Track]) -> [Track] {
+    let hidden = copyPlaces(tracks)
+    return tracks.enumerated().compactMap { hidden.contains($0.offset) ? $0.element : nil }
+}
+
+/// The songs a library holds more than once, found once for a list: the list with each song once,
+/// and for each song held more than once, every copy of it. Deleting a song takes its copies too,
+/// and what was played or rated on a copy counts for the one listed.
+public struct SongCopies: Sendable {
+    /// Each song once, as `withoutCopies` lists it.
+    public let listed: [Track]
+    /// The copy listed, by the id of each copy left out.
+    public let listedAs: [TrackID: TrackID]
+    /// Every copy of a song held more than once, the listed one first, by the id of each copy.
+    private let groups: [TrackID: [Track]]
+
+    public static let none = SongCopies([])
+
+    public init(_ tracks: [Track]) {
+        let found = copyGroups(tracks)
+        guard !found.isEmpty else {
+            listed = tracks
+            listedAs = [:]
+            groups = [:]
+            return
+        }
+        var hidden: Set<Int> = []
+        var listedAs: [TrackID: TrackID] = [:]
+        var groups: [TrackID: [Track]] = [:]
+        for places in found {
+            let copies = places.map { tracks[$0] }
+            for (rank, place) in places.enumerated() {
+                groups[tracks[place].id] = copies
+                if rank > 0 {
+                    hidden.insert(place)
+                    listedAs[tracks[place].id] = copies[0].id
+                }
+            }
+        }
+        listed = tracks.enumerated().compactMap { hidden.contains($0.offset) ? nil : $0.element }
+        self.listedAs = listedAs
+        self.groups = groups
+    }
+
+    /// Every copy of the song a track is, the listed one first. A song held once is itself alone.
+    public func copies(of track: Track) -> [Track] {
+        groups[track.id] ?? [track]
+    }
+}
+
+/// Where the copies are in a list. Two tracks are one song when their artist (the album artist,
+/// where there is one), album, disc, number and title are the same, leaving case aside. A song
+/// with no number has to be the same size as well. Of the copies, the one listed is one that can
+/// play, then a file of the app's own before one from the iPhone's library, then lossless before
+/// lossy, then the one that came first, which in the library is the one added first. Audiobooks
+/// are left as they are, as parts of a book can share a title.
+private func copyPlaces(_ tracks: [Track]) -> Set<Int> {
+    var hidden: Set<Int> = []
+    for places in copyGroups(tracks) { hidden.formUnion(places.dropFirst()) }
+    return hidden
+}
+
+/// Each song held more than once, as the places of its copies in the list: the one listed first,
+/// then the others in the order they come in. In the order the songs first come.
+private func copyGroups(_ tracks: [Track]) -> [[Int]] {
+    struct Song: Hashable {
+        var artist: String
+        var album: String
+        var title: String
+        var disc: Int
+        var number: Int
+        var size: Int64
+    }
+    func rank(_ track: Track) -> Int {
+        (track.available ? 0 : 4) + (track.id.isFromMediaLibrary ? 2 : 0) + (losslessFormats.contains(track.format) ? 0 : 1)
+    }
+    // Where each song first comes, and where it comes again.
+    var first: [Song: Int] = [:]
+    var again: [Int: [Int]] = [:]
+    for (place, track) in tracks.enumerated() where !track.isAudiobook {
+        let song = Song(
+            artist: track.groupingArtist.lowercased(),
+            album: track.album.lowercased(),
+            title: track.title.lowercased(),
+            disc: track.disc,
+            number: track.trackNumber,
+            size: track.trackNumber == 0 ? track.byteLength : 0
+        )
+        if let at = first[song] {
+            again[at, default: []].append(place)
+        } else {
+            first[song] = place
+        }
+    }
+    return again.keys.sorted().map { at in
+        let places = [at] + (again[at] ?? [])
+        // The best, and of the best the one that came first, is listed.
+        var best = at
+        for place in places.dropFirst() where rank(tracks[place]) < rank(tracks[best]) { best = place }
+        return [best] + places.filter { $0 != best }
+    }
+}
