@@ -29,12 +29,15 @@ final class AppModel {
     let lookup: Lookup
     let cloud = CloudLibrary()
     let server = MusicServer()
+    let lyrics = LyricsServer()
     let appleLibrary = AppleLibrary()
     @ObservationIgnored private var pendingMediaSettings = false
     /// Shows the sheet for signing in to a music server.
     var showServerSetup = false
     /// Shows the sheet for typing a Nextcloud address.
     var showCloudSetup = false
+    /// Shows the sheet for turning Lyrics on with the address of a Lyrica server.
+    var showLyricsSetup = false
     /// The icon in use: nil is the default, otherwise the name of its set in the asset catalog.
     private(set) var iconSet: String? = UIApplication.shared.alternateIconName
 
@@ -123,6 +126,12 @@ final class AppModel {
     /// True while the wheel is setting stars on Now Playing.
     private(set) var rating = false
     private var ratingIdle: Task<Void, Never>?
+    /// True while Now Playing shows the song's lyrics, the step after the stars when Lyrics is on.
+    private(set) var lyricsShown = false
+    /// The line the wheel has moved the lyrics to, for the song it was moved on. Timed lyrics go
+    /// back to following the song a few seconds after the wheel stops.
+    private(set) var lyricsScroll: (track: TrackID, line: Int)?
+    @ObservationIgnored private var lyricsIdle: Task<Void, Never>?
     private var screenBrightness = 1.0
     private let historyFile: URL
     /// Where the listener is in each podcast episode, and which have been heard.
@@ -359,6 +368,7 @@ final class AppModel {
             try? self.store.saveSettings(self.navigation.settings)
             if self.server.account != nil, case .server(let place, _) = self.navigation.page { self.server.list(place) }
         }
+        lyrics.onConnect = { [weak self] server in self?.turnOnLyrics(server) }
         podcasts.onFailed = { [weak self] episode in
             self?.notice = "Could not download \(episode.title)."
         }
@@ -515,6 +525,7 @@ final class AppModel {
             return
         }
         if handleRating(command) { return }
+        if handleLyrics(command) { return }
         if case .hold = command, holdOnAppPage() { return }
         if handleAppPages(command) { return }
         let before = navigation
@@ -581,7 +592,10 @@ final class AppModel {
             if case .extra(let app) = before.page { extras.close(app) }
             if case .extra(let app) = navigation.page { extras.open(app) }
             if !navigation.page.isSearch { wantsKeyboard = false }
-            if case .nowPlaying = navigation.page {} else { rating = false }
+            if case .nowPlaying = navigation.page {} else {
+                rating = false
+                lyricsShown = false
+            }
             if case .artistInfo(let name) = navigation.page, navigation.settings.lookup { lookup.findArtist(name) }
             if case .cloud(let path, _) = navigation.page { cloud.list(path) }
             if case .server(let place, _) = navigation.page { server.list(place) }
@@ -664,6 +678,8 @@ final class AppModel {
             return serverEntries(place).map(\.row)
         case .icons:
             return Self.icons.map { LCDRow(title: $0.title, hint: $0.set == iconSet ? "✓" : "", thumb: .image(UIImage(named: "IconPreview-\($0.key)"))) }
+        case .labs:
+            return [LCDRow(title: "Lyrics", hint: navigation.settings.lyricsServer == nil ? "Off" : "On")]
         case .podcastSearch, .search, .artistInfo, .about:
             return []
         default:
@@ -808,6 +824,8 @@ final class AppModel {
                 return true
             case .select:
                 rating = false
+                // With Lyrics on, the stars give way to the song's words.
+                if let track = currentTrack, lyricsAvailable(for: track) { openLyrics(for: track) }
                 pressFeedback()
                 return true
             default:
@@ -832,6 +850,109 @@ final class AppModel {
             guard !Task.isCancelled else { return }
             self?.rating = false
         }
+    }
+
+    // MARK: Lyrics
+
+    /// Whether Now Playing can show this song's lyrics: Lyrics is on, and the song is one the
+    /// server is asked about. Stations, episodes, audiobooks and the demo songs have none.
+    func lyricsAvailable(for track: Track) -> Bool {
+        navigation.settings.lyricsServer != nil && lyricsCanBeAsked(for: track, isEpisode: podcasts.holds(track.id))
+    }
+
+    /// True while Now Playing shows lyrics in place of the progress bar and the cover.
+    var showsLyrics: Bool {
+        guard lyricsShown, case .nowPlaying = navigation.page, let track = shownTrack else { return false }
+        return lyricsAvailable(for: track)
+    }
+
+    /// What is known about a song's lyrics, for the LCD.
+    func lyricsState(for track: Track) -> LyricsServer.State? {
+        lyrics.state(for: track)
+    }
+
+    /// The line the wheel moved to on this song, if it has been turned since the song came up.
+    func lyricsLine(for track: Track) -> Int? {
+        lyricsScroll.flatMap { $0.track == track.id ? $0.line : nil }
+    }
+
+    private func openLyrics(for track: Track) {
+        lyricsShown = true
+        lyricsScroll = nil
+        wantLyrics(for: track, again: true)
+    }
+
+    /// Asks for a song's lyrics when the lyrics screen shows it, and for the next song in the list,
+    /// so its words are there when it comes up. Nothing else is asked ahead.
+    func wantLyrics(for track: Track, again: Bool = false) {
+        guard let server = navigation.settings.lyricsServer, lyricsAvailable(for: track) else { return }
+        lyrics.load(track, from: server, again: again)
+        let list = playingList
+        if let at = list.firstIndex(where: { $0.id == track.id }), list.indices.contains(at + 1) {
+            let next = list[at + 1]
+            if lyricsAvailable(for: next) { lyrics.load(next, from: server) }
+        }
+    }
+
+    /// The wheel scrolls the words. Pressing the center goes back to the progress bar. Everything
+    /// else does what it does on Now Playing, and a change of song keeps the lyrics up.
+    private func handleLyrics(_ command: NavCommand) -> Bool {
+        guard lyricsShown else { return false }
+        guard case .nowPlaying = navigation.page, let track = currentTrack, lyricsAvailable(for: track) else {
+            lyricsShown = false
+            return false
+        }
+        switch command {
+        case .wheel(let steps):
+            guard case .found(let words)? = lyrics.state(for: track), !words.lines.isEmpty else {
+                if navigation.settings.haptics { haptics.bump() }
+                return true
+            }
+            let following = words.isTimed ? currentLyricLine(words, atMillis: playingMillis(of: track)) ?? 0 : 0
+            let from = lyricsLine(for: track) ?? following
+            let to = min(max(from + steps, 0), words.lines.count - 1)
+            lyricsScroll = (track.id, to)
+            if to != from { tickFeedback() } else if navigation.settings.haptics { haptics.bump() }
+            if words.isTimed { followSongWhenIdle() }
+            return true
+        case .select:
+            lyricsShown = false
+            lyricsScroll = nil
+            pressFeedback()
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Where the song is, in milliseconds, when it is the one loaded. Another song is at its start.
+    func playingMillis(of track: Track) -> Int {
+        playback.track?.id == track.id ? Int(max(0, elapsed) * 1000) : 0
+    }
+
+    private func followSongWhenIdle() {
+        lyricsIdle?.cancel()
+        lyricsIdle = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled else { return }
+            self?.lyricsScroll = nil
+        }
+    }
+
+    /// The sheet found a Lyrica server at the address. It is kept with the settings.
+    private func turnOnLyrics(_ server: URL) {
+        navigation.settings.lyricsServer = server
+        try? store.saveSettings(navigation.settings)
+        showLyricsSetup = false
+    }
+
+    /// Lyrics off: the address is forgotten, and so is every answer kept from the server.
+    private func turnOffLyrics() {
+        navigation.settings.lyricsServer = nil
+        try? store.saveSettings(navigation.settings)
+        lyrics.forget()
+        lyricsShown = false
+        lyricsScroll = nil
     }
 
     // MARK: Night dim
@@ -1123,6 +1244,18 @@ final class AppModel {
                 if Self.icons.indices.contains(index) { useIcon(Self.icons[index].set) }
             } else {
                 moveRow(by: steps, count: Self.icons.count)
+            }
+            return true
+
+        case .labs(let index):
+            if isSelect {
+                pressFeedback()
+                // Lyrics, the one row. Turning it on asks for the server's address first.
+                if index == 0 {
+                    if navigation.settings.lyricsServer == nil { showLyricsSetup = true } else { turnOffLyrics() }
+                }
+            } else {
+                moveRow(by: steps, count: 1)
             }
             return true
 

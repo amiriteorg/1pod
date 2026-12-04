@@ -102,6 +102,20 @@ fun RootView(model: AppModel) {
             onClose = { model.showServerSetup = false },
         )
     }
+    if (model.showLyricsSetup) {
+        val lyrics = model.lyrics
+        LyricsSetupSheet(
+            checking = lyrics.checking,
+            note = lyrics.note,
+            server = model.navigation.settings.lyricsServer,
+            onConnect = { lyrics.connect(it) },
+            onCancel = {
+                lyrics.cancelCheck()
+                model.showLyricsSetup = false
+            },
+            onClose = { model.showLyricsSetup = false },
+        )
+    }
     // Naming a playlist with a click wheel would be unkind, so the keyboard does it.
     if (model.renamingPlaylist != null) {
         RenameDialog(

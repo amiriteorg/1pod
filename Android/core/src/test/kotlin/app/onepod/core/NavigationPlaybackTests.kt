@@ -483,8 +483,8 @@ class NavigationPlaybackTests {
             CollectionKind.owned,
             opened.state.settings,
         )
-        assertEquals(listOf("Shuffle", "Repeat", "Shell", "Shell material", "LCD accent", "Wheel tint", "Night dim", "Position", "Click sound", "Haptics", "Haptic strength", "Online lookup", "App icon", "About"), rows.map { it.title })
-        assertEquals(listOf("Off", "Off", "Atomic violet", "Transparent", "Blue", "Original black", "Off", "Centered", "Off", "On", "Medium", "Off", "›", "›"), rows.map { it.hint })
+        assertEquals(listOf("Shuffle", "Repeat", "Shell", "Shell material", "LCD accent", "Wheel tint", "Night dim", "Position", "Click sound", "Haptics", "Haptic strength", "Online lookup", "App icon", "About", "Labs"), rows.map { it.title })
+        assertEquals(listOf("Off", "Off", "Atomic violet", "Transparent", "Blue", "Original black", "Off", "Centered", "Off", "On", "Medium", "Off", "›", "›", "›"), rows.map { it.hint })
 
         val wheelRow = opened.state.copy(page = Page.Settings(index = 5))
         val carbon = reduce(wheelRow, NavCommand.Select, listOf(first, second))
@@ -543,6 +543,14 @@ class NavigationPlaybackTests {
         assertEquals("App icon", icons.page.title)
         assertEquals(Page.Icons(index = 4), Page.Icons(index = 0).replacingIndex(4))
         assertEquals(Page.Settings(index = 12), reduce(icons, NavCommand.Menu, listOf(first, second)).state.page)
+
+        val labsRow = carbon.state.copy(page = Page.Settings(index = 14))
+        val labs = reduce(labsRow, NavCommand.Select, listOf(first, second)).state
+        assertEquals(Page.Labs(index = 0), labs.page)
+        assertEquals("Labs", labs.page.title)
+        assertEquals(Page.Labs(index = 2), Page.Labs(index = 0).replacingIndex(2))
+        assertEquals(2, Page.Labs(index = 2).index)
+        assertEquals(Page.Settings(index = 14), reduce(labs, NavCommand.Menu, listOf(first, second)).state.page)
 
         var strengthRow = carbon.state.copy(page = Page.Settings(index = 10))
         strengthRow = strengthRow.copy(settings = strengthRow.settings.copy(haptics = false))

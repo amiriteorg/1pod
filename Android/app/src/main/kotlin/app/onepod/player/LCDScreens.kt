@@ -136,6 +136,13 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import androidx.compose.animation.core.EaseInOut
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import app.onepod.core.Lyrics
+import app.onepod.core.currentLyricLine
 
 // Ported from iOS/1Pod/LCDScreens.swift: the parts every page is built from. The LCDScreens view
 // itself, the shelf, Now Playing and the other pages read AppModel and are ported with it, into
@@ -311,6 +318,7 @@ val Page.screen: String
         is Page.MediaLibrary -> "media-library"
         is Page.MediaPlaylist -> "media-playlist/${ref.id}"
         is Page.Icons -> "icons"
+        is Page.Labs -> "labs"
         is Page.NowPlaying -> "now"
     }
 
@@ -1112,7 +1120,13 @@ private fun TitleBar(model: AppModel, m: LCDMetrics, page: Page) {
             ) { shown ->
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     SlidingText(
-                        text = shownTitle(if (model.rating) "Rating" else model.title(shown)),
+                        text = shownTitle(
+                            when {
+                                model.rating -> "Rating"
+                                model.showsLyrics -> "Lyrics"
+                                else -> model.title(shown)
+                            },
+                        ),
                         font = m.lcd(15 * m.unit).copy(color = ink),
                         active = true,
                         unit = m.unit,
@@ -1288,6 +1302,10 @@ private fun NowPlaying(model: AppModel, m: LCDMetrics, seek: Boolean) {
         EmptyCollection(model, m, "Your collection is empty.")
         return
     }
+    if (model.showsLyrics) {
+        LyricsScreen(model, track, m)
+        return
+    }
     val settings = model.navigation.settings
     val accent = settings.lcd
     // The master cover is 105 on a 242-tall screen. A taller glass gives it the same share.
@@ -1400,6 +1418,140 @@ private fun NowPlaying(model: AppModel, m: LCDMetrics, seek: Boolean) {
                     }
                     BasicText(left, style = clockStyle)
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Now Playing's lyrics, the step after the stars when Labs › Lyrics is on. Timed lines follow the
+ * song, the line being sung highlighted as a menu row is. Plain lines are scrolled by the wheel,
+ * and so are timed ones, which go back to following the song when the wheel stops.
+ */
+@Composable
+private fun LyricsScreen(model: AppModel, track: Track, m: LCDMetrics) {
+    // Asked for when the screen shows a song, and again when the song changes under it.
+    LaunchedEffect(track.id) { model.wantLyrics(track) }
+    val secondary = m.lcd(11.5f * m.unit).copy(color = Theme.lcdSecondary)
+    with(m.density) {
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = (13 * m.unit).toDp(), end = (13 * m.unit).toDp(), top = (8 * m.unit).toDp(), bottom = (5 * m.unit).toDp()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy((6 * m.unit).toDp()),
+            ) {
+                SlidingText(
+                    "${shownTitle(track.title)} · ${shownArtist(track.artist)}",
+                    secondary,
+                    active = true,
+                    unit = m.unit,
+                    modifier = Modifier.weight(1f),
+                )
+                BasicText(clock(if (model.playback.track?.id == track.id) model.elapsed else 0.0), style = secondary.monospacedDigit())
+            }
+            when (val state = model.lyricsState(track)) {
+                is LyricsServer.State.Found -> LyricsLines(model, track, state.lyrics, m)
+                LyricsServer.State.NotFound -> LyricsNote("No lyrics found", m)
+                LyricsServer.State.Failed ->
+                    LyricsNote("Could not get lyrics from ${model.navigation.settings.lyricsServer?.let { hostOf(it) } ?: "the server"}.", m)
+                LyricsServer.State.Loading, null -> LyricsNote("Looking for lyrics…", m)
+            }
+        }
+    }
+}
+
+@Composable
+private fun LyricsNote(line: String, m: LCDMetrics) {
+    with(m.density) {
+        BasicText(
+            line,
+            style = m.lcd(15 * m.unit, strong = false).copy(color = Theme.lcdInk),
+            modifier = Modifier.padding(start = (13 * m.unit).toDp(), end = (13 * m.unit).toDp(), top = (6 * m.unit).toDp()),
+        )
+    }
+}
+
+@Composable
+private fun LyricsLines(model: AppModel, track: Track, lyrics: Lyrics, m: LCDMetrics) {
+    val accent = model.navigation.settings.lcd
+    val reduceMotion = LocalReduceMotion.current
+    val sung = if (lyrics.isTimed) currentLyricLine(lyrics, model.playingMillis(track)) else null
+    // The line the list is kept at: the one the wheel moved to, else the one being sung.
+    val focus = model.lyricsLine(track) ?: sung ?: 0
+    val scroll = rememberScrollState()
+    // Where each line was placed, read when the list moves. Not state: placing them draws nothing.
+    val tops = remember(lyrics) { IntArray(lyrics.lines.size) }
+    val heights = remember(lyrics) { IntArray(lyrics.lines.size) }
+    var viewport by remember { mutableIntStateOf(0) }
+    val first = remember(lyrics, track.id) { mutableStateOf(true) }
+    LaunchedEffect(focus, viewport, lyrics, track.id) {
+        if (viewport == 0 || focus !in tops.indices) return@LaunchedEffect
+        withFrameNanos {}
+        // Timed lines keep the one being sung a third of the way down, with what comes next below
+        // it, as the iPhone's anchor does. Plain lines scroll from the top.
+        val share = if (lyrics.isTimed) 0.33f else 0f
+        val target = (tops[focus] + heights[focus] * share - viewport * share).roundToInt().coerceIn(0, scroll.maxValue)
+        if (first.value || reduceMotion) scroll.scrollTo(target) else scroll.animateScrollTo(target, tween(300, easing = EaseInOut))
+        first.value = false
+    }
+    with(m.density) {
+        Row(Modifier.fillMaxSize().clearAndSetSemantics { contentDescription = "Lyrics" }) {
+            // The wheel moves the words, not a finger: a drag would fight the song it follows.
+            Column(
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .onSizeChanged { viewport = it.height }
+                    .verticalScroll(scroll, enabled = false)
+                    .padding(bottom = (8 * m.unit).toDp()),
+                verticalArrangement = Arrangement.spacedBy((2 * m.unit).toDp()),
+            ) {
+                lyrics.lines.forEachIndexed { index, line ->
+                    val current = index == sung
+                    val color = when {
+                        current -> Color.White
+                        lyrics.isTimed && sung != null && index < sung -> Theme.lcdSecondary
+                        else -> Theme.lcdInk
+                    }
+                    BasicText(
+                        line.text.ifEmpty { " " },
+                        style = m.lcd(14.5f * m.unit, strong = current).copy(color = color),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onGloballyPositioned {
+                                tops[index] = it.positionInParent().y.roundToInt()
+                                heights[index] = it.size.height
+                            }
+                            .drawBehind {
+                                if (current) {
+                                    drawRect(Theme.selection(accent))
+                                    drawRect(
+                                        Brush.verticalGradient(
+                                            0f to Color.White.copy(alpha = 0.34f),
+                                            0.5f to Color.White.copy(alpha = 0.08f),
+                                            1f to Color.Black.copy(alpha = 0.14f),
+                                        ),
+                                    )
+                                }
+                            }
+                            .padding(horizontal = (13 * m.unit).toDp(), vertical = (2 * m.unit).toDp()),
+                    )
+                }
+            }
+            if (lyrics.lines.size > m.rows) {
+                ScrollGauge(
+                    max(0, focus - if (lyrics.isTimed) m.rows / 3 else 0),
+                    m.rows,
+                    lyrics.lines.size,
+                    accent,
+                    Modifier
+                        .width((9 * m.unit).toDp())
+                        .fillMaxHeight()
+                        .padding(vertical = (3 * m.unit).toDp())
+                        .padding(end = (2 * m.unit).toDp()),
+                )
             }
         }
     }

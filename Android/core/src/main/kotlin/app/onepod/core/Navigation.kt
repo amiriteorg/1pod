@@ -128,6 +128,10 @@ sealed interface Page {
     @Serializable @SerialName("icons")
     data class Icons(override val index: Int) : Page
 
+    /** Settings › Labs: features that are not finished, each off until turned on. The app supplies the rows. */
+    @Serializable @SerialName("labs")
+    data class Labs(override val index: Int) : Page
+
     /** A folder on the listener's Nextcloud. The empty path is the top of their files. */
     @Serializable @SerialName("cloud")
     data class Cloud(val path: String, override val index: Int) : Page
@@ -207,6 +211,7 @@ sealed interface Page {
         is ArtistInfo -> ArtistInfo(name)
         About -> About
         is Icons -> Icons(index)
+        is Labs -> Labs(index)
         is Cloud -> Cloud(path, index)
         is Server -> Server(place, index)
         is MediaLibrary -> MediaLibrary(index)
@@ -252,6 +257,7 @@ sealed interface Page {
             is ArtistInfo -> name
             About -> "About"
             is Icons -> "App icon"
+            is Labs -> "Labs"
             is Cloud -> if (path.isEmpty()) "Nextcloud" else lastPathComponent(path)
             is Server -> place.title
             is MediaLibrary -> "Phone music"
@@ -388,6 +394,7 @@ sealed interface MenuAction {
     data object OpenServer : MenuAction
     data object OpenMediaLibrary : MenuAction
     data object OpenIcons : MenuAction
+    data object OpenLabs : MenuAction
     data object CycleHapticStrength : MenuAction
     data object OpenExtras : MenuAction
     data class OpenExtra(val app: ExtraApp) : MenuAction
@@ -499,6 +506,7 @@ fun menuRows(page: Page, tracks: List<Track>, collection: CollectionKind, settin
             MenuRow("Online lookup", if (settings.lookup) "On" else "Off", MenuAction.ToggleLookup),
             MenuRow("App icon", "›", MenuAction.OpenIcons),
             MenuRow("About", "›", MenuAction.OpenAbout),
+            MenuRow("Labs", "›", MenuAction.OpenLabs),
         )
         is Page.ImportMusic -> {
             val toggle = if (collection == CollectionKind.owned) "Open demo collection" else "Open my collection"
@@ -521,7 +529,7 @@ fun menuRows(page: Page, tracks: List<Track>, collection: CollectionKind, settin
             emptyList()
         is Page.Shelf, is Page.NowPlaying, is Page.Extra, is Page.Audiobooks, is Page.Audiobook, is Page.Podcasts,
         is Page.PodcastSearch, is Page.PodcastShow, is Page.Search, is Page.Playlists, is Page.Playlist, is Page.ArtistInfo,
-        Page.About, is Page.Cloud, is Page.Server, is Page.Icons, is Page.MediaLibrary, is Page.MediaPlaylist ->
+        Page.About, is Page.Cloud, is Page.Server, is Page.Icons, is Page.Labs, is Page.MediaLibrary, is Page.MediaPlaylist ->
             emptyList()
     }
 
@@ -755,6 +763,7 @@ private fun perform(state: NavigationState, action: MenuAction, tracks: List<Tra
         MenuAction.OpenServer -> NavStep(push(state, Page.Server(ServerPlace.root, index = 0)), plain)
         MenuAction.OpenMediaLibrary -> NavStep(push(state, Page.MediaLibrary(index = 0)), plain)
         MenuAction.OpenIcons -> NavStep(push(state, Page.Icons(index = 0)), plain)
+        MenuAction.OpenLabs -> NavStep(push(state, Page.Labs(index = 0)), plain)
         MenuAction.CycleHapticStrength -> {
             state = state.copy(
                 settings = state.settings.copy(hapticStrength = cycled(HapticStrength.entries, state.settings.hapticStrength)),

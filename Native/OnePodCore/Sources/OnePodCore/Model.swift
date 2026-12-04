@@ -222,6 +222,9 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
     public var audiobookSpeed: AudiobookSpeed
     public var shuffle: ShuffleMode
     public var repeatMode: RepeatMode
+    /// Labs › Lyrics. Nil, and off, until the listener turns it on and gives the address of a
+    /// Lyrica server they run. Turning it off forgets the address.
+    public var lyricsServer: URL?
 
     public init(
         shell: ShellFinish = .violet,
@@ -239,7 +242,8 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         appleMusicCloud: Bool = false,
         audiobookSpeed: AudiobookSpeed = .x1_0,
         shuffle: ShuffleMode = .off,
-        repeatMode: RepeatMode = .off
+        repeatMode: RepeatMode = .off,
+        lyricsServer: URL? = nil
     ) {
         self.shell = shell
         self.wheel = wheel
@@ -257,10 +261,11 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         self.audiobookSpeed = audiobookSpeed
         self.shuffle = shuffle
         self.repeatMode = repeatMode
+        self.lyricsServer = lyricsServer
     }
 
     private enum CodingKeys: String, CodingKey {
-        case shell, wheel, lcd, haptics, clicks, material, lookup, dim, lowered, hapticStrength, server, mediaLibrary, appleMusicCloud, audiobookSpeed, shuffle
+        case shell, wheel, lcd, haptics, clicks, material, lookup, dim, lowered, hapticStrength, server, mediaLibrary, appleMusicCloud, audiobookSpeed, shuffle, lyricsServer
         case repeatMode = "repeat"
     }
 
@@ -282,6 +287,8 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         audiobookSpeed = try box.decodeIfPresent(AudiobookSpeed.self, forKey: .audiobookSpeed) ?? .x1_0
         shuffle = try box.decodeIfPresent(ShuffleMode.self, forKey: .shuffle) ?? .off
         repeatMode = try box.decodeIfPresent(RepeatMode.self, forKey: .repeatMode) ?? .off
+        // An address that cannot be read turns Lyrics off rather than losing every other setting.
+        lyricsServer = (try? box.decodeIfPresent(URL.self, forKey: .lyricsServer)) ?? nil
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -302,6 +309,7 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         try box.encode(audiobookSpeed, forKey: .audiobookSpeed)
         try box.encode(shuffle, forKey: .shuffle)
         try box.encode(repeatMode, forKey: .repeatMode)
+        try box.encodeIfPresent(lyricsServer, forKey: .lyricsServer)
     }
 }
 

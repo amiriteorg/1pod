@@ -464,7 +464,11 @@ public func stationAddresses(_ text: String) -> [URL] {
           let scheme = parts.scheme?.lowercased(), let host = parts.host, !host.isEmpty
     else { return [] }
     parts.fragment = nil
-    if scheme == "https" { return parts.url.map { [$0] } ?? [] }
+    // Written as "https" whatever case it was typed in: the app reads a station's list only at an https address.
+    if scheme == "https" {
+        parts.scheme = "https"
+        return parts.url.map { [$0] } ?? []
+    }
     guard scheme == "http" || scheme == "icy" else { return [] }
     parts.scheme = "https"
     var found: [URL] = []

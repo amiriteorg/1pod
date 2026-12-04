@@ -287,10 +287,13 @@ class MusicServerTests {
         assertEquals(listOf("https://radio.example.org/live"), tried("http://radio.example.org:80/live"))
         assertEquals(listOf("https://radio.example.org:8000/;stream.mp3", "https://radio.example.org/;stream.mp3"), tried("http://radio.example.org:8000/;stream.mp3"))
         assertEquals("https://radio.example.org:8000/live", tried("icy://radio.example.org:8000/live").firstOrNull())
+        // Typed in capitals, as a scheme may be. The app reads a station's list only at an https address.
+        assertEquals(listOf("https://radio.example.org/live.pls"), tried("HTTPS://radio.example.org/live.pls"))
+        assertEquals(listOf("https://radio.example.org/live"), tried("HTTP://radio.example.org/live"))
         for (odd in listOf("", "radio.example.org/live", "file:///etc/passwd", "ftp://a.example/x", "rtmp://a.example/x", "https://", "javascript:alert(1)")) {
             assertEquals(emptyList(), tried(odd), odd)
         }
-        for (address in listOf("http://a.example:8000/x", "https://b.example/y")) {
+        for (address in listOf("http://a.example:8000/x", "https://b.example/y", "HTTPS://c.example/z", "Http://d.example:8000/w")) {
             assertTrue(stationAddresses(address).all { URI(it).scheme == "https" })
         }
         assertTrue(ServerStation(id = "a", name = "A", address = "http://a.example/x").isPlain)

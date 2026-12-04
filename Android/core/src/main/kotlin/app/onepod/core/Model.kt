@@ -1,14 +1,19 @@
 package app.onepod.core
 
 import java.io.File
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.nullable
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 
 // Ported from Native/OnePodCore/Sources/OnePodCore/Model.swift. Seconds are Doubles, as
 // TimeInterval is. Enum constants keep the Swift case names, which are also their saved names.
@@ -159,7 +164,32 @@ data class PlayerSettings(
     val audiobookSpeed: AudiobookSpeed = AudiobookSpeed.x1_0,
     val shuffle: ShuffleMode = ShuffleMode.off,
     @SerialName("repeat") val repeatMode: RepeatMode = RepeatMode.off,
+    /**
+     * Labs › Lyrics. Null, and off, until the listener turns it on and gives the address of a
+     * Lyrica server they run. Turning it off forgets the address.
+     */
+    @Serializable(with = KeptAddressSerializer::class) val lyricsServer: String? = null,
 )
+
+/**
+ * An address kept in the settings. Anything there that is not text reads as none, so an address
+ * that cannot be read turns its feature off rather than losing every other setting.
+ */
+object KeptAddressSerializer : KSerializer<String?> {
+    @OptIn(ExperimentalSerializationApi::class)
+    override val descriptor = PrimitiveSerialDescriptor("app.onepod.core.KeptAddress", PrimitiveKind.STRING).nullable
+
+    @OptIn(ExperimentalSerializationApi::class)
+    override fun serialize(encoder: Encoder, value: String?) {
+        if (value == null) encoder.encodeNull() else encoder.encodeString(value)
+    }
+
+    override fun deserialize(decoder: Decoder): String? {
+        val json = decoder as? JsonDecoder ?: return decoder.decodeString()
+        val value = json.decodeJsonElement()
+        return if (value is JsonPrimitive && value !is JsonNull && value.isString) value.content else null
+    }
+}
 
 @Serializable
 data class Track(

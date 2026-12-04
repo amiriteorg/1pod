@@ -465,7 +465,11 @@ fun stationAddresses(text: String): List<String> {
     val host = parts.host ?: return emptyList()
     if (host.isEmpty()) return emptyList()
     parts.fragment = null
-    if (scheme == "https") return listOfNotNull(parts.url)
+    // Written as "https" whatever case it was typed in: the app reads a station's list only at an https address.
+    if (scheme == "https") {
+        parts.setScheme("https")
+        return listOfNotNull(parts.url)
+    }
     if (scheme != "http" && scheme != "icy") return emptyList()
     parts.setScheme("https")
     val found = mutableListOf<String>()

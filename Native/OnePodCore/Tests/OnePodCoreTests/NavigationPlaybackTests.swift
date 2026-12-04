@@ -465,8 +465,8 @@ final class NavigationPlaybackTests: XCTestCase {
             collection: .owned,
             settings: opened.state.settings
         )
-        XCTAssertEqual(rows.map(\.title), ["Shuffle", "Repeat", "Shell", "Shell material", "LCD accent", "Wheel tint", "Night dim", "Position", "Click sound", "Haptics", "Haptic strength", "Online lookup", "App icon", "About"])
-        XCTAssertEqual(rows.map(\.hint), ["Off", "Off", "Atomic violet", "Transparent", "Blue", "Original black", "Off", "Centered", "Off", "On", "Medium", "Off", "›", "›"])
+        XCTAssertEqual(rows.map(\.title), ["Shuffle", "Repeat", "Shell", "Shell material", "LCD accent", "Wheel tint", "Night dim", "Position", "Click sound", "Haptics", "Haptic strength", "Online lookup", "App icon", "About", "Labs"])
+        XCTAssertEqual(rows.map(\.hint), ["Off", "Off", "Atomic violet", "Transparent", "Blue", "Original black", "Off", "Centered", "Off", "On", "Medium", "Off", "›", "›", "›"])
 
         var wheelRow = opened.state
         wheelRow.page = .settings(index: 5)
@@ -534,6 +534,15 @@ final class NavigationPlaybackTests: XCTestCase {
         XCTAssertEqual(icons.page.title, "App icon")
         XCTAssertEqual(Page.icons(index: 0).replacingIndex(4), .icons(index: 4))
         XCTAssertEqual(reduce(icons, .menu, tracks: [first, second]).state.page, .settings(index: 12))
+
+        var labsRow = carbon.state
+        labsRow.page = .settings(index: 14)
+        let labs = reduce(labsRow, .select, tracks: [first, second]).state
+        XCTAssertEqual(labs.page, .labs(index: 0))
+        XCTAssertEqual(labs.page.title, "Labs")
+        XCTAssertEqual(Page.labs(index: 0).replacingIndex(2), .labs(index: 2))
+        XCTAssertEqual(Page.labs(index: 2).index, 2)
+        XCTAssertEqual(reduce(labs, .menu, tracks: [first, second]).state.page, .settings(index: 14))
 
         var strengthRow = carbon.state
         strengthRow.page = .settings(index: 10)
