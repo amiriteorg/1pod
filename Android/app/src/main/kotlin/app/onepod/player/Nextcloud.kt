@@ -62,11 +62,13 @@ import app.onepod.core.cloudFilesURL
 import app.onepod.core.cloudListingBody
 import app.onepod.core.cloudLoginStartURL
 import app.onepod.core.cloudServerURL
+import app.onepod.core.cloudUserURL
 import app.onepod.core.coverFolders
 import app.onepod.core.folderCoverName
 import app.onepod.core.parseCloudFolder
 import app.onepod.core.parseCloudLoginResult
 import app.onepod.core.parseCloudLoginStart
+import app.onepod.core.parseCloudUserID
 import app.onepod.core.scanFolderNames
 import app.onepod.core.shrunkCover
 import app.onepod.core.storedJson
@@ -77,7 +79,9 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -133,6 +137,14 @@ class CloudLibrary internal constructor(
     private val cache = File(cacheRoot, "1Pod-nextcloud")
 
     /**
+     * Where a file is written while it comes, apart from the account's files. It is moved in among
+     * them on the main thread, only if the listener is still signed in as when it was asked for: a
+     * download that is stopped can still finish on its own thread, and must not land among them.
+     * Emptied when the app starts and at every sign-out.
+     */
+    private val arriving = File(cacheRoot, "1Pod-nextcloud-arriving")
+
+    /**
      * Covers found for folders before, kept on the phone, so the app opening again does not
      * fetch them again.
      */
@@ -144,8 +156,33 @@ class CloudLibrary internal constructor(
     /** Files being fetched now, by their path on the server. */
     private val fetching = HashMap<String, Deferred<File>>()
 
+    /** The server being asked for the account's id, for an account kept before the id was asked for. */
+    private var identifying: Deferred<UserID>? = null
+
+    /** Set once the server has answered that question while the app is open, so it is asked once. */
+    private var identityAnswered = false
+
+    /** What the server said about the account's id: the id, and whether it answered at all. */
+    private class UserID(val id: String?, val answered: Boolean)
+
+    /**
+     * Where listings, fetches and the question of the account's id run. Signing out cancels it and
+     * starts another, so nothing asked of the old account goes on.
+     */
+    private var session = newSession()
+
+    private fun newSession(): CoroutineScope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
+
+    /**
+     * Goes up at every sign-in and sign-out. Whatever was asked before it changed is let go when
+     * its answer comes, so nothing from an account signed out of lands in the lists or on the phone.
+     */
+    private var signedIn = 0
+
     init {
         cache.mkdirs()
+        arriving.deleteRecursively()
+        arriving.mkdirs()
         account = keychain.load()
     }
 
@@ -183,8 +220,14 @@ class CloudLibrary internal constructor(
                     delay(2000)
                     val reply = tryOrNull { Requests.data(flow.poll, "POST", form, token, timeout = 20.0, sameServer = true) }
                     if (reply == null || reply.status != 200) return@repeat
-                    val found = parseCloudLoginResult(reply.body, server) ?: return@repeat
+                    val login = parseCloudLoginResult(reply.body, server) ?: return@repeat
+                    // The folder of files is named by the account's id, which the name signed in with
+                    // may not be. When the server does not say, it is asked again at the next listing.
+                    val named = userID(login)
+                    val found = login.copy(userID = named.id)
+                    identityAnswered = named.answered
                     keychain.save(found)
+                    signedIn += 1
                     account = found
                     note = ""
                     listings = emptyMap()
@@ -204,8 +247,19 @@ class CloudLibrary internal constructor(
         note = ""
     }
 
+    /**
+     * Signs out. What is on its way from the server is stopped, and whatever still arrives is let
+     * go: the lists, the files and the covers kept on the phone all go with the account.
+     */
     fun disconnect() {
         signIn?.cancel()
+        identifying = null
+        identityAnswered = false
+        signedIn += 1
+        session.cancel()
+        session = newSession()
+        fetching.clear()
+        loading = emptySet()
         keychain.delete()
         account = null
         listings = emptyMap()
@@ -215,6 +269,8 @@ class CloudLibrary internal constructor(
         failed = emptySet()
         cache.deleteRecursively()
         cache.mkdirs()
+        arriving.deleteRecursively()
+        arriving.mkdirs()
     }
 
     // MARK: Browsing
@@ -223,19 +279,63 @@ class CloudLibrary internal constructor(
         if (account == null || path in loading || !(force || listings[path] == null)) return
         loading = loading + path
         failed = failed - path
-        scope.launch {
+        val started = signedIn
+        session.launch {
             try {
                 val answer = fetchListing(path)
                 PageClock.settled()
+                // Signed out meanwhile: the answer is not shown, and the listing is not kept.
+                if (signedIn != started) return@launch
                 if (answer != null) listings = listings + (path to answer) else failed = failed + path
             } finally {
-                loading = loading - path
+                if (signedIn == started) loading = loading - path
             }
         }
     }
 
-    private suspend fun fetchListing(path: String): List<CloudItem>? {
+    /** The account's id, from the server it is signed in to. Nothing else is asked or sent. */
+    private suspend fun userID(account: CloudAccount): UserID {
+        val headers = listOf(
+            userAgent,
+            "Authorization" to account.authorization,
+            "OCS-APIRequest" to "true",
+            "Accept" to "application/json",
+        )
+        val reply = tryOrNull { Requests.data(cloudUserURL(account.server), headers = headers, timeout = 20.0, sameServer = true) } ?: return UserID(null, answered = false)
+        if (reply.status != 200) return UserID(null, answered = true)
+        return UserID(parseCloudUserID(reply.body), answered = true)
+    }
+
+    /**
+     * The account to ask with. One kept from before the id was asked for asks the server for it
+     * once; until it is known, the name signed in with stands in.
+     */
+    private suspend fun identified(): CloudAccount? {
         val account = account ?: return null
+        if (account.userID != null || identityAnswered) return account
+        val asking = identifying ?: session.async(start = CoroutineStart.LAZY) { userID(account) }.also { identifying = it }
+        val named = try {
+            asking.await()
+        } finally {
+            if (identifying === asking) identifying = null
+        }
+        // Signed out, or in again, while the server was asked: that answer is not about this account.
+        val current = this.account ?: return null
+        if (current.server != account.server || current.user != account.user || current.appPassword != account.appPassword) return null
+        if (named.answered) identityAnswered = true
+        val id = named.id
+        if (current.userID == null && id != null) {
+            val known = current.copy(userID = id)
+            keychain.save(known)
+            this.account = known
+        }
+        return this.account
+    }
+
+    private suspend fun fetchListing(path: String): List<CloudItem>? {
+        val started = signedIn
+        val account = identified() ?: return null
+        if (signedIn != started) return null
         val headers = listOf(
             userAgent,
             "Depth" to "1",
@@ -245,6 +345,7 @@ class CloudLibrary internal constructor(
         val reply = tryOrNull { Requests.data(cloudFilesURL(account, path), "PROPFIND", headers, cloudListingBody, timeout = 30.0, sameServer = true) }
         if (reply == null || reply.status != 207) return null
         val folder = withContext(Dispatchers.Default) { parseCloudFolder(reply.body, account, path) }
+        if (signedIn != started) return null
         pictures[path] = folder.pictures
         return folder.items
     }
@@ -258,12 +359,14 @@ class CloudLibrary internal constructor(
      * app is open, and its picture is fetched only when it is not the one kept on the phone.
      */
     suspend fun folderCover(item: CloudItem, within: String): EmbeddedArtwork? {
+        val started = signedIn
         for (folder in coverFolders(item.path, within)) {
             if (folderCovers.containsKey(folder)) {
                 folderCovers[folder]?.let { return it }
                 continue
             }
             val found = fetchCover(folder)
+            if (signedIn != started) return null
             // When the server could not answer, the cover kept from before stands in, and the
             // folder is asked about again the next time.
             if (found.answered) folderCovers[folder] = found.art
@@ -290,7 +393,7 @@ class CloudLibrary internal constructor(
     /** The cover kept on the phone for a folder. Read from the phone once, then from memory. */
     private fun keptCover(folder: String): EmbeddedArtwork? {
         if (keptRead.containsKey(folder)) return keptRead[folder]
-        val art = kept.picture(folder)
+        val art = kept.picture(keptName(folder))
         keptRead[folder] = art
         return art
     }
@@ -302,7 +405,9 @@ class CloudLibrary internal constructor(
      * A picture is fetched only when it is not the one kept: a different file, size or date.
      */
     private suspend fun fetchCover(folder: String): FolderCover {
+        val started = signedIn
         if (pictures[folder] == null) fetchListing(folder)?.let { listings = listings + (folder to it) }
+        if (signedIn != started) return FolderCover(null, answered = false)
         if (pictures[folder] == null) return FolderCover(keptCover(folder), answered = false)
         var unsure = false
         val candidates = mutableListOf(folder to (pictures[folder] ?: emptyList()))
@@ -310,6 +415,7 @@ class CloudLibrary internal constructor(
         for (sub in listings[folder] ?: emptyList()) {
             if (!sub.isFolder || sub.name.lowercase() !in scanFolderNames) continue
             if (pictures[sub.path] == null) fetchListing(sub.path)?.let { listings = listings + (sub.path to it) }
+            if (signedIn != started) return FolderCover(null, answered = false)
             if (pictures[sub.path] == null) unsure = true
             candidates += sub.path to (pictures[sub.path] ?: emptyList())
         }
@@ -318,31 +424,32 @@ class CloudLibrary internal constructor(
             val picture = found.firstOrNull { it.name == chosen } ?: continue
             if ((picture.byteLength ?: 0) >= EmbeddedArtwork.maxBytes) continue
             val mark = "${picture.path}\n${picture.byteLength ?: -1}\n${picture.modifiedAtMillis}"
-            if (kept.mark(folder) == mark) keptCover(folder)?.let { return FolderCover(it, answered = true) }
+            if (kept.mark(keptName(folder)) == mark) keptCover(folder)?.let { return FolderCover(it, answered = true) }
             val bytes = download(picture)
+            if (signedIn != started) return FolderCover(null, answered = false)
             if (bytes == null) {
                 unsure = true
                 continue
             }
-            val store = kept
-            val shrunk = withContext(Dispatchers.Default) {
-                EmbeddedArtwork.of("", bytes)?.let { shrunkCover(it) }?.also { store.keep(it, mark, folder) }
-            }
+            val shrunk = withContext(Dispatchers.Default) { EmbeddedArtwork.of("", bytes)?.let { shrunkCover(it) } }
+            // Kept only for the account it was fetched for.
+            if (signedIn != started) return FolderCover(null, answered = false)
             if (shrunk != null) {
+                kept.keep(shrunk, mark, keptName(folder))
                 keptRead[folder] = shrunk
                 return FolderCover(shrunk, answered = true)
             }
         }
         if (unsure) return FolderCover(keptCover(folder), answered = false)
         // The folder has no cover now, so one kept from before is not shown any more.
-        kept.forget(folder)
+        kept.forget(keptName(folder))
         keptRead[folder] = null
         return FolderCover(null, answered = true)
     }
 
     /** A picture from the server. Null for anything that is not a picture. */
     private suspend fun download(picture: CloudItem): ByteArray? {
-        val account = account ?: return null
+        val account = identified() ?: return null
         val reply = tryOrNull {
             Requests.data(
                 cloudFilesURL(account, picture.path),
@@ -358,11 +465,15 @@ class CloudLibrary internal constructor(
 
     /** Every audio file under a folder, including the folders inside it, in the order they are listed. */
     suspend fun everything(under: String, limit: Int = 2000): List<CloudItem> {
+        val started = signedIn
         val files = mutableListOf<CloudItem>()
         val waiting = ArrayDeque(listOf(under))
         while (waiting.isNotEmpty() && files.size < limit) {
             val folder = waiting.removeFirst()
-            val items = fetchListing(folder) ?: continue
+            val found = fetchListing(folder)
+            // Signed out, or in as someone else: nothing more is asked, and nothing found is added.
+            if (signedIn != started) return emptyList()
+            val items = found ?: continue
             listings = listings + (folder to items)
             files += items.filter { !it.isFolder }
             waiting += items.filter { it.isFolder }.map { it.path }
@@ -372,10 +483,23 @@ class CloudLibrary internal constructor(
 
     // MARK: Files
 
-    /** Where a file from the server is kept on the phone while it is being played. */
-    fun local(item: CloudItem): File = File(cache, stableName(item.path) + "." + pathExtension(item.path).lowercase())
+    /**
+     * Where a file from the server is kept on the phone while it is being played. The name comes
+     * from the account as well as the path, so a file fetched for one account is never taken for
+     * another's at the same path.
+     */
+    fun local(item: CloudItem): File = File(cache, stableName(accountKey + "\n" + item.path) + "." + pathExtension(item.path).lowercase())
+
+    /** The server and the name signed in with, which say whose files these are. */
+    private val accountKey: String get() = account?.let { it.server + "\n" + it.user } ?: ""
+
+    /** The name a folder's cover is kept under on the phone, for this account only. */
+    private fun keptName(folder: String): String = accountKey + "\n" + folder
 
     fun isLocal(item: CloudItem): Boolean = local(item).exists()
+
+    /** Whether the file is on its way from the server, asked for by someone. */
+    fun isFetching(item: CloudItem): Boolean = fetching.containsKey(item.path)
 
     /**
      * Fetches a file from the server unless it is already on the phone, and returns where it is.
@@ -383,26 +507,38 @@ class CloudLibrary internal constructor(
      * next one, and so does the song starting.
      */
     suspend fun file(item: CloudItem): File {
+        val started = signedIn
+        if (local(item).exists()) return local(item)
+        fetching[item.path]?.let { return it.await() }
+        val account = identified() ?: throw IOException("Not signed in to Nextcloud.")
+        if (signedIn != started) throw IOException("Signed out of Nextcloud.")
         val destination = local(item)
+        // Asked for again while the account's id was being asked for.
         if (destination.exists()) return destination
         fetching[item.path]?.let { return it.await() }
-        val account = account ?: throw IOException("Not signed in to Nextcloud.")
-        val fetch = scope.async(start = CoroutineStart.LAZY) {
+        val fetch = session.async(start = CoroutineStart.LAZY) {
+            val arrival = File(arriving, java.util.UUID.randomUUID().toString())
             try {
                 val status = Requests.download(
                     cloudFilesURL(account, item.path),
-                    destination,
+                    arrival,
                     headers = listOf(userAgent, "Authorization" to account.authorization),
                     timeout = 60.0,
                     sameServer = true,
                 )
-                if (status != 200) {
+                // Signed out while it came: it is not kept, for this account or the next.
+                if (signedIn != started) throw IOException("Signed out of Nextcloud.")
+                if (status != 200) throw IOException("The server answered $status.")
+                destination.parentFile?.mkdirs()
+                if (!arrival.renameTo(destination)) {
                     destination.delete()
-                    throw IOException("The server answered $status.")
+                    if (!arrival.renameTo(destination)) throw IOException("Could not keep ${item.name}.")
                 }
                 destination
             } finally {
-                fetching.remove(item.path)
+                // Gone already when it was kept.
+                arrival.delete()
+                if (signedIn == started) fetching.remove(item.path)
             }
         }
         fetching[item.path] = fetch

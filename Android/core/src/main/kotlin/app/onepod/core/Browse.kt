@@ -280,6 +280,55 @@ fun songCopies(tracks: List<Track>): List<Track> {
 }
 
 /**
+ * The songs a library holds more than once, found once for a list: the list with each song once,
+ * and for each song held more than once, every copy of it. Deleting a song takes its copies too,
+ * and what was played or rated on a copy counts for the one listed.
+ */
+class SongCopies(tracks: List<Track>) {
+    /** Each song once, as `withoutCopies` lists it. */
+    val listed: List<Track>
+
+    /** The copy listed, by the id of each copy left out. */
+    val listedAs: Map<TrackID, TrackID>
+
+    /** Every copy of a song held more than once, the listed one first, by the id of each copy. */
+    private val groups: Map<TrackID, List<Track>>
+
+    init {
+        val found = copyGroups(tracks)
+        if (found.isEmpty()) {
+            listed = tracks
+            listedAs = emptyMap()
+            groups = emptyMap()
+        } else {
+            val hidden = HashSet<Int>()
+            val listedAs = HashMap<TrackID, TrackID>()
+            val groups = HashMap<TrackID, List<Track>>()
+            for (places in found) {
+                val copies = places.map { tracks[it] }
+                for ((rank, place) in places.withIndex()) {
+                    groups[tracks[place].id] = copies
+                    if (rank > 0) {
+                        hidden.add(place)
+                        listedAs[tracks[place].id] = copies[0].id
+                    }
+                }
+            }
+            listed = tracks.filterIndexed { place, _ -> place !in hidden }
+            this.listedAs = listedAs
+            this.groups = groups
+        }
+    }
+
+    /** Every copy of the song a track is, the listed one first. A song held once is itself alone. */
+    fun copies(of: Track): List<Track> = groups[of.id] ?: listOf(of)
+
+    companion object {
+        val none = SongCopies(emptyList())
+    }
+}
+
+/**
  * Where the copies are in a list. Two tracks are one song when their artist (the album artist,
  * where there is one), album, disc, number and title are the same, leaving case aside. A song
  * with no number has to be the same size as well. Of the copies, the one listed is one that can
@@ -288,11 +337,22 @@ fun songCopies(tracks: List<Track>): List<Track> {
  * Audiobooks are left as they are, as parts of a book can share a title.
  */
 private fun copyPlaces(tracks: List<Track>): Set<Int> {
+    val hidden = HashSet<Int>()
+    for (places in copyGroups(tracks)) hidden.addAll(places.drop(1))
+    return hidden
+}
+
+/**
+ * Each song held more than once, as the places of its copies in the list: the one listed first,
+ * then the others in the order they come in. In the order the songs first come.
+ */
+private fun copyGroups(tracks: List<Track>): List<List<Int>> {
     data class Song(val artist: String, val album: String, val title: String, val disc: Int, val number: Int, val size: Long)
     fun rank(track: Track): Int =
         (if (track.available) 0 else 4) + (if (track.id.isFromPhoneLibrary) 2 else 0) + (if (track.format in losslessFormats) 0 else 1)
-    val listed = HashMap<Song, Int>()
-    val hidden = HashSet<Int>()
+    // Where each song first comes, and where it comes again.
+    val first = HashMap<Song, Int>()
+    val again = HashMap<Int, MutableList<Int>>()
     for ((place, track) in tracks.withIndex()) {
         if (track.isAudiobook) continue
         val song = Song(
@@ -303,17 +363,14 @@ private fun copyPlaces(tracks: List<Track>): Set<Int> {
             number = track.trackNumber,
             size = if (track.trackNumber == 0) track.byteLength else 0,
         )
-        val held = listed[song]
-        if (held == null) {
-            listed[song] = place
-            continue
-        }
-        if (rank(track) < rank(tracks[held])) {
-            hidden.add(held)
-            listed[song] = place
-        } else {
-            hidden.add(place)
-        }
+        val at = first[song]
+        if (at != null) again.getOrPut(at) { mutableListOf() }.add(place) else first[song] = place
     }
-    return hidden
+    return again.keys.sorted().map { at ->
+        val places = listOf(at) + (again[at] ?: emptyList())
+        // The best, and of the best the one that came first, is listed.
+        var best = at
+        for (place in places.drop(1)) if (rank(tracks[place]) < rank(tracks[best])) best = place
+        listOf(best) + places.filter { it != best }
+    }
 }

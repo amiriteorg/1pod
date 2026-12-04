@@ -23,6 +23,9 @@ private struct StagedFile: Sendable {
 @Observable
 final class AppModel {
     let store: LibraryStore
+    /// False when the library on disk could not be opened. An empty one in memory stands in, which
+    /// keeps nothing, so nothing is added to it; the next launch tries the library on disk again.
+    let libraryOpened: Bool
     let playback: PlaybackController
     let extras: Extras
     let podcasts: PodcastLibrary
@@ -79,6 +82,14 @@ final class AppModel {
     /// Stations whose answer has been looked at for a list already.
     @ObservationIgnored private var radioInspected: Set<String> = []
     @ObservationIgnored private var tuning: Task<Void, Never>?
+    /// Goes up whenever the listener starts something: a song, a station, a skip. A start that waits
+    /// for a file or for a station's list goes ahead only if nothing was started meanwhile.
+    @ObservationIgnored private var startTicket = 0
+    /// A Nextcloud file being fetched to be played, and its path on the server.
+    @ObservationIgnored private var pendingStart: Task<Void, Never>?
+    @ObservationIgnored private var pendingCloudPath: String?
+    /// Set when a song chosen could not be played, so the menus go back to where it was chosen.
+    @ObservationIgnored private var refusedPlay = false
     @ObservationIgnored private var lastReconnect = Date.distantPast
     /// What the station says it is playing.
     private(set) var radioTitle = ""
@@ -213,11 +224,18 @@ final class AppModel {
         // library sort it once. Comparing lists that have not changed costs nothing.
         if let memo = tracksMemo, memo.owned == owned, memo.apple == apple, memo.held == held { return memo.value }
         let files = owned.filter { !podcasts.holds($0.id) && !$0.isAudiobook }
-        let value = withoutCopies(files + apple)
-        tracksMemo = (owned, apple, held, value)
-        return value
+        let copies = SongCopies(files + apple)
+        tracksMemo = (owned, apple, held, copies.listed, copies)
+        return copies.listed
     }
-    @ObservationIgnored private var tracksMemo: (owned: [Track], apple: [Track], held: Int, value: [Track])?
+    @ObservationIgnored private var tracksMemo: (owned: [Track], apple: [Track], held: Int, value: [Track], copies: SongCopies)?
+
+    /// The songs held more than once among those the music menus list, found as the list is made.
+    private var songCopies: SongCopies {
+        guard navigation.collection == .owned else { return .none }
+        _ = tracks
+        return tracksMemo?.copies ?? .none
+    }
 
     /// All owned audiobook tracks (imported `.m4b` files, `Audiobooks/` folders, and iTunes audiobooks).
     var audiobookTracks: [Track] {
@@ -249,16 +267,20 @@ final class AppModel {
     }
 
     init() {
-        let support = (try? FileManager.default.url(
+        let support = try? FileManager.default.url(
             for: .applicationSupportDirectory,
             in: .userDomainMask,
             appropriateFor: nil,
             create: true
-        )) ?? FileManager.default.temporaryDirectory
-        let root = support.appendingPathComponent("1Pod", isDirectory: true)
-        let store = (try? LibraryStore(root: root)) ?? (try! LibraryStore(root: FileManager.default.temporaryDirectory.appendingPathComponent("1Pod", isDirectory: true)))
+        )
+        let root = (support ?? FileManager.default.temporaryDirectory).appendingPathComponent("1Pod", isDirectory: true)
+        // Without a place to keep it, or when it cannot be opened, the library is not quietly
+        // replaced by a temporary one that would be lost: see `libraryOpened`.
+        let opened = support == nil ? nil : try? LibraryStore(root: root)
+        let store = opened ?? LibraryStore.inMemory()
         let engine = AVPlayerEngine()
         self.store = store
+        self.libraryOpened = opened != nil
         self.extras = Extras(root: root)
         self.podcasts = PodcastLibrary(root: root)
         self.lookup = Lookup(root: root)
@@ -425,6 +447,16 @@ final class AppModel {
             appleLibrary.start(includeCloud: settings.appleMusicCloud, userRequested: false)
         }
         fillCovers()
+        if !libraryOpened { notice = Self.unopenedNotice }
+    }
+
+    private static let unopenedNotice = "Could not open your library. Close 1Pod and open it again to retry."
+
+    /// Whether something can be added to the library. When it could not be opened, nothing is:
+    /// the empty one standing in keeps nothing, and the work would be lost. The listener is told.
+    private func canAddToLibrary() -> Bool {
+        if !libraryOpened { notice = Self.unopenedNotice }
+        return libraryOpened
     }
 
     private static var importScratch: URL {
@@ -564,9 +596,12 @@ final class AppModel {
             if navigation.settings.lookup { prefetchCovers() } else { lookup.stopFetching() }
         }
         if navigation.settings.shuffle != before.settings.shuffle { reorderQueue() }
+        if navigation.settings.repeatMode != before.settings.repeatMode { systemQueueChanged() }
         haptics.strength = Float(navigation.settings.hapticStrength.scale)
         feel(step.effect.feedback, command: command, moved: step.state != before)
         switch step.effect.present {
+        case .some where !canAddToLibrary():
+            break
         case .files:
             importAsAudiobook = false
             showFileImporter = true
@@ -581,7 +616,15 @@ final class AppModel {
             showFolderImporter = true
         case nil: break
         }
+        refusedPlay = false
         if let transport = step.effect.transport { apply(transport) }
+        if case .play = step.effect.transport, refusedPlay {
+            // It could not play: the menus stay where it was chosen, on what is playing.
+            navigation.page = before.page
+            navigation.backStack = before.backStack
+            navigation.selectedTrackID = before.selectedTrackID
+            navigation.surface = before.surface
+        }
         if navigation.settings != before.settings { try? store.saveSettings(navigation.settings) }
         if navigation.collection != before.collection { try? store.saveCollection(navigation.collection) }
         if navigation.collection == .owned, navigation.selectedTrackID == nil {
@@ -736,7 +779,8 @@ final class AppModel {
     /// is drawn on a day, so it is the same list until midnight, whatever is played.
     private var made: MadePlaylists {
         let before = keptMixes
-        let value = madeCache.playlists(tracks: tracks, history: history, day: today, scope: navigation.collection.rawValue, kept: &keptMixes)
+        // What was played and rated on a copy the menus leave out counts for the one they list.
+        let value = madeCache.playlists(tracks: tracks, history: history, copies: songCopies.listedAs, day: today, scope: navigation.collection.rawValue, kept: &keptMixes)
         if keptMixes != before, let data = keptMixes.encoded() { try? data.write(to: mixesFile, options: .atomic) }
         return value
     }
@@ -796,6 +840,20 @@ final class AppModel {
         send(.play(track.id))
     }
 
+    /// The listener started something. A start still waiting for a file, a station's list or an
+    /// episode's download is let go, so it cannot take over when it arrives.
+    @discardableResult
+    private func newStart() -> Int {
+        startTicket += 1
+        pendingStart?.cancel()
+        pendingStart = nil
+        pendingCloudPath = nil
+        tuning?.cancel()
+        tuning = nil
+        playWhenDownloaded = nil
+        return startTicket
+    }
+
     /// Shuffle was switched while a list plays. The song playing goes on; what follows it is the
     /// rest of its list in the new order, or back in the order it was shown.
     private func reorderQueue() {
@@ -806,6 +864,7 @@ final class AppModel {
         let order = playOrder(source, from: shown, shuffle: navigation.settings.shuffle)
         queue = order.tracks
         playback.moved(to: order.index)
+        systemQueueChanged()
         publishNowPlaying()
     }
 
@@ -829,8 +888,10 @@ final class AppModel {
 
     // MARK: Rating
 
+    /// A song held more than once shows the most stars any copy of it was given.
     func stars(for track: Track?) -> Int {
-        track.flatMap { history[$0.id.rawValue]?.rating } ?? 0
+        guard let track else { return 0 }
+        return songCopies.copies(of: track).map { history[$0.id.rawValue]?.rating ?? 0 }.max() ?? 0
     }
 
     /// On Now Playing the center steps through three states: progress, seek, then stars.
@@ -863,6 +924,8 @@ final class AppModel {
                 guard let track = currentTrack else { return true }
                 let before = stars(for: track)
                 let after = setRating(&history, track: track.id, stars: before + steps)
+                // Every copy of the song is given the same stars, so fewer can be set as well as more.
+                for copy in songCopies.copies(of: track) where copy.id != track.id { setRating(&history, track: copy.id, stars: after) }
                 if after != before {
                     saveHistory()
                     tickFeedback()
@@ -1481,7 +1544,9 @@ final class AppModel {
             return
         }
         // The episode chosen last plays when it arrives, also one chosen again while it is on its
-        // way. Asked for twice, it is still downloaded once.
+        // way. Asked for twice, it is still downloaded once. Anything started meanwhile wins.
+        guard canAddToLibrary() else { return }
+        newStart()
         playWhenDownloaded = episode.id
         podcasts.download(episode, from: show)
         notice = podcasts.isWaiting(episode) ? "\(episode.title) is in line to download." : "Downloading \(episode.title)"
@@ -1797,15 +1862,21 @@ final class AppModel {
         // What was added keeps its place if Shuffle is switched afterwards.
         queueSource = nil
         playback.moved(to: at - 1 >= 0 ? at - 1 : nil)
+        systemQueueChanged()
         notice = list.count == 1 ? "\(list[0].title) plays next" : "\(list.count) songs play next"
         publishNowPlaying()
     }
 
-    /// Takes songs off the phone, with everything kept about them.
+    /// Takes songs off the phone, with everything kept about them. A song held more than once goes
+    /// with all its copies, or the next copy would take its place in the list.
     private func deleteFromPhone(_ list: [Track]) {
-        let doomed = list.filter(deletable)
-        guard !doomed.isEmpty else { return }
-        let ids = Set(doomed.map(\.id))
+        let shown = list.filter(deletable)
+        guard !shown.isEmpty else { return }
+        var doomed = shown
+        var ids = Set(shown.map(\.id))
+        for track in shown {
+            for copy in songCopies.copies(of: track) where deletable(copy) && ids.insert(copy.id).inserted { doomed.append(copy) }
+        }
         if let current = playback.track, ids.contains(current.id) {
             playback.clear()
             navigation.selectedTrackID = nil
@@ -1824,7 +1895,10 @@ final class AppModel {
         queueSource?.removeAll { ids.contains($0.id) }
         if let current = playback.track, let queue { playback.moved(to: queue.firstIndex { $0.id == current.id }) }
         owned = Self.labelled((try? store.ownedTracks()) ?? owned, by: podcasts)
-        notice = gone.count == 1 ? "Deleted \(doomed[0].title)" : "Deleted \(gone.count) songs"
+        // Told by the songs the listener chose, not by how many copies each had.
+        let deleted = Set(gone)
+        let songs = shown.filter { track in deleted.contains(track.id) }
+        notice = songs.count == 1 ? "Deleted \(songs[0].title)" : "Deleted \(songs.count) songs"
         persistPlayback()
         publishNowPlaying()
     }
@@ -1967,7 +2041,8 @@ final class AppModel {
     private func startAudiobook(_ track: Track, in list: [Track], at time: TimeInterval) {
         loadChapters(for: track)
         play(track, in: list)
-        if time > 0 {
+        // Only the book that started is moved to its place: one that could not play leaves the song playing where it is.
+        if time > 0, playback.track?.id == track.id {
             playback.seek(to: time)
             elapsed = time
             persistPlayback()
@@ -2228,6 +2303,9 @@ final class AppModel {
 
     private func cloudQueueItems(startingAt pid: UInt64) -> [MPMediaItem] {
         guard let primary = appleLibrary.mediaItem(forPersistentID: pid) else { return [] }
+        // With Repeat One the system player is given the one song, so it does not go on to the
+        // next by itself. When it ends, the song is started again as any other is.
+        if navigation.settings.repeatMode == .one { return [primary] }
         let list = queueForNextPlay ?? playingList
         guard let start = list.firstIndex(where: { mediaLibraryPersistentID(for: $0.id) == pid }) else {
             return [primary]
@@ -2243,6 +2321,12 @@ final class AppModel {
             cursor += 1
         }
         return items
+    }
+
+    /// What follows the song playing has changed. The system player, which plays Apple Music songs
+    /// and goes on to the next by itself, is handed the list again from the song it is on.
+    private func systemQueueChanged() {
+        if engine.usesSystemMusicPlayer { engine.reloadAppleQueue() }
     }
 
     private func appleMusicTrackAdvanced(to pid: UInt64) {
@@ -2325,6 +2409,7 @@ final class AppModel {
         if navigation.collection == .owned, navigation.selectedTrackID == nil {
             navigation.selectedTrackID = tracks.first?.id
         }
+        followMovedMediaLibraryTracks()
         if let playing = playback.track, playing.id.isFromMediaLibrary, appleLibrary.track(for: playing.id) == nil {
             stopMediaLibraryPlayback()
         }
@@ -2337,6 +2422,27 @@ final class AppModel {
         prefetchCovers()
         publishNowPlaying()
         refreshPlayback()
+    }
+
+    /// A song of the iTunes library changes its id when it is downloaded or offloaded: `apple-`
+    /// while it is in the cloud, `itunes-` once it is on the phone. The song playing goes on, and
+    /// the display, the list it plays from and the place kept follow it by its persistent id.
+    private func followMovedMediaLibraryTracks() {
+        func moved(_ id: TrackID) -> Track? {
+            guard id.isFromMediaLibrary, appleLibrary.track(for: id) == nil,
+                  let pid = mediaLibraryPersistentID(for: id), let now = appleLibrary.track(forPersistentID: pid), now.id != id
+            else { return nil }
+            return now
+        }
+        let follow = { (list: [Track]?) in list.map { $0.map { moved($0.id) ?? $0 } } }
+        if let followed = follow(queue), followed != queue { queue = followed }
+        if let followed = follow(queueSource), followed != queueSource { queueSource = followed }
+        if let selected = navigation.selectedTrackID, let now = moved(selected) { navigation.selectedTrackID = now.id }
+        guard let playing = playback.track, let now = moved(playing.id) else { return }
+        let place = playback.listIndex
+        playback.syncExternalTrack(now, collection: now.collection)
+        playback.moved(to: place)
+        persistPlayback()
     }
 
     private func handleMediaLibraryForeground() {
@@ -2432,21 +2538,29 @@ final class AppModel {
             radioChoices = [:]
             tuning?.cancel()
             // A song or a station from the server that is still loaded is put away, so nothing
-            // streams after signing out. The player is left paused on the first song on the phone.
-            if playback.track?.id.isFromServer == true || playback.track?.id.isRadio == true {
-                playback.pause()
-                queue = nil
-                if let first = tracks.first, let url = fileURL(first) {
-                    try? playback.restore(PlaybackCheckpoint(collection: first.collection, trackID: first.id, position: 0, wasPlaying: false), track: first, url: url)
-                }
-                navigation.selectedTrackID = tracks.first?.id
-                persistPlayback()
-                publishNowPlaying()
-            }
+            // streams after signing out.
+            if playback.track?.id.isFromServer == true || playback.track?.id.isRadio == true { putAwaySignedOutTrack() }
             navigation.page = .server(.root, index: 0)
         case .nothing:
             break
         }
+    }
+
+    /// After signing out of a server, nothing from it plays on. Its song is put away with the list it
+    /// played from, and the player is left paused on the first song on the phone, or on nothing.
+    private func putAwaySignedOutTrack() {
+        playback.pause()
+        queue = nil
+        queueSource = nil
+        if let first = tracks.first, let url = fileURL(first) {
+            try? playback.restore(PlaybackCheckpoint(collection: first.collection, trackID: first.id, position: 0, wasPlaying: false), track: first, url: url)
+        } else {
+            playback.clear()
+            engine.unload()
+        }
+        navigation.selectedTrackID = tracks.first?.id
+        persistPlayback()
+        publishNowPlaying()
     }
 
     /// Plays a song from the server, and the rest of its album or playlist after it. They stream:
@@ -2504,10 +2618,12 @@ final class AppModel {
         }
         // The address is a list that names the stream. It is read before anything plays.
         notice = "Tuning to \(station.name)…"
+        let ticket = newStart()
         tuning = Task { [weak self] in
             var choices: [URL] = []
             for url in direct where choices.isEmpty { choices = await self?.server.addresses(inListAt: url) ?? [] }
-            guard let self, !Task.isCancelled else { return }
+            // Something else was started meanwhile, or the listener signed out: this station is let go.
+            guard let self, !Task.isCancelled, self.startTicket == ticket, self.server.account != nil else { return }
             self.notice = ""
             self.radioInspected.insert(track.id.rawValue)
             // Where the list could not be read, the player is given it as it is.
@@ -2577,7 +2693,7 @@ final class AppModel {
     /// off. One picked while another is being kept waits its turn.
     private func keepOnPhone(_ place: ServerPlace) {
         let songs = server.songs(place)
-        guard !songs.isEmpty else { return }
+        guard !songs.isEmpty, canAddToLibrary() else { return }
         switch keepLine.add(place.key, songs) {
         case .started(let entry):
             keep(entry)
@@ -2703,7 +2819,15 @@ final class AppModel {
             folderLine.clear()
             cloudJob?.cancel()
             cloudJob = nil
+            pendingStart?.cancel()
+            pendingStart = nil
+            pendingCloudPath = nil
+            // A file from Nextcloud that is still loaded is put away, as a song from the music
+            // server is: its copy on the phone went with the account.
+            let fromCloud = playback.track.map { cloudTracks[$0.id.rawValue] != nil } ?? false
             cloudTracks = [:]
+            cloudSiblings = []
+            if fromCloud { putAwaySignedOutTrack() }
             navigation.page = .cloud("", index: 0)
         case .nothing:
             break
@@ -2741,8 +2865,16 @@ final class AppModel {
     private func playCloud(_ item: CloudItem, among siblings: [CloudItem]) {
         notice = cloud.isLocal(item) ? "" : "Fetching \(item.name)"
         cloudSiblings = siblings
-        Task {
-            guard let file = try? await cloud.file(for: item), let track = cloudTrack(item, file: file) else {
+        let ticket = newStart()
+        pendingCloudPath = item.path
+        pendingStart = Task {
+            let file = try? await cloud.file(for: item)
+            // Something else was started while it came, or the listener signed out: it does not
+            // take over. It stays fetched, for when it is chosen again.
+            guard startTicket == ticket, !Task.isCancelled, cloud.account != nil else { return }
+            pendingStart = nil
+            pendingCloudPath = nil
+            guard let file, let track = cloudTrack(item, file: file) else {
                 notice = "Could not fetch \(item.name)."
                 return
             }
@@ -2784,6 +2916,7 @@ final class AppModel {
     /// Copies every audio file in a server folder, and the folders inside it, into the library.
     /// One picked while another is being added waits its turn.
     private func addCloudFolder(_ path: String) {
+        guard canAddToLibrary() else { return }
         let name = (path as NSString).lastPathComponent
         switch folderLine.add(path, navigation.page) {
         case .started(let entry):
@@ -2816,28 +2949,38 @@ final class AppModel {
             for (index, item) in files.enumerated() {
                 if Task.isCancelled { break }
                 folderLine.count(entry.ticket, done: index + 1, of: files.count)
-                let wasLocal = cloud.isLocal(item)
+                // A file fetched for this alone is moved into the library. One the player has, or
+                // is fetching to play, is copied, off the main thread, so it can go on playing.
+                var keep = cloud.isLocal(item) || cloud.isFetching(item)
                 guard let file = try? await cloud.file(for: item) else {
                     results.append(.failed(filename: item.name, reason: .unreadable))
                     continue
                 }
                 if Task.isCancelled { break }
+                keep = keep || playerWants(item)
                 let relative = parent.isEmpty ? item.path : String(item.path.dropFirst(parent.count + 1))
-                // A file fetched for this is moved into the library. One that was already here
-                // for playing is copied, off the main thread, so it can go on playing.
-                switch await Self.offMain({ Self.stage(file, into: scratch, take: !wasLocal) }) {
-                case .success(let ready):
+                switch await Self.offMain({ Self.stage(file, into: scratch, take: !keep) }) {
+                case .success(var ready):
                     var tags = ready.tags
                     // A song with no picture of its own takes the one lying beside it on the server.
                     if tags.artwork == nil { tags.artwork = await cloud.folderCover(for: item, within: path) }
+                    // Chosen to play while it was being read: it is copied after all.
+                    if !keep, playerWants(item) {
+                        keep = true
+                        guard case .success(let copy) = await Self.offMain({ Result { try stageCopy(of: file, into: scratch) } }) else {
+                            results.append(.failed(filename: item.name, reason: .unreadable))
+                            continue
+                        }
+                        ready.copy = copy
+                    }
                     let source = ImportSource(relativePath: relative, modifiedAtMillis: item.modifiedAtMillis, fileURL: ready.copy, staged: true, tags: tags)
                     let report = (try? store.import([source])) ?? ImportReport(results: [.failed(filename: item.name, reason: .unreadable)])
-                    if wasLocal { try? FileManager.default.removeItem(at: ready.copy) }
+                    if keep { try? FileManager.default.removeItem(at: ready.copy) }
                     results += report.results
                 case .failure(let error):
                     results.append(stagingFailure(filename: item.name, error: error))
                 }
-                if !wasLocal { cloud.forget(item) }
+                if !keep { cloud.forget(item) }
             }
             owned = Self.labelled((try? store.ownedTracks()) ?? owned, by: podcasts)
             guard !Task.isCancelled else { return }
@@ -2849,6 +2992,12 @@ final class AppModel {
             cloudJob = nil
             for next in folderLine.finish(entry.ticket) { addFolder(next) }
         }
+    }
+
+    /// Whether the player has a Nextcloud file, in what it plays or fetches next, or is fetching
+    /// it to be played.
+    private func playerWants(_ item: CloudItem) -> Bool {
+        pendingCloudPath == item.path || cloudTracks.values.contains { $0.item.path == item.path }
     }
 
     private func embeddedArt(in file: URL) -> EmbeddedArtwork? {
@@ -2981,6 +3130,7 @@ final class AppModel {
 
     func importPicked(_ result: Result<[URL], Error>, asAudiobook: Bool = false) {
         importAsAudiobook = false
+        guard canAddToLibrary() else { return }
         let urls: [URL]
         switch result {
         case .success(let picked): urls = picked
@@ -3148,6 +3298,16 @@ final class AppModel {
                 return
             }
         case .play(let id):
+            // Looked up first: a choice that cannot play leaves the list playing as it was, and says so.
+            let picked = resolve(id)
+            guard let track = picked, track.available, let url = fileURL(track) else {
+                queueForNextPlay = nil
+                shuffleForNextPlay = nil
+                refusedPlay = true
+                notice = picked.map { "Could not play \($0.title)." } ?? "Could not play that song."
+                return
+            }
+            newStart()
             stayAwake()
             // A track plays on through the list it was chosen from, in the order Shuffle gives.
             let source = queueForNextPlay
@@ -3166,7 +3326,6 @@ final class AppModel {
                 queueSource = nil
                 queue = nil
             }
-            guard let track = resolve(id), let url = fileURL(track) else { return }
             if playback.track?.id != track.id {
                 recordBookProgress(force: true)
                 countIfHeard()
@@ -3212,6 +3371,7 @@ final class AppModel {
                 recordBookProgress(force: true)
             }
         case .skip(let delta):
+            newStart()
             stayAwake()
             recordBookProgress(force: true)
             if delta > 0 { countIfHeard() }
@@ -3240,7 +3400,9 @@ final class AppModel {
         case .pause:
             remotePause()
         case .toggle:
-            send(.playPause)
+            // Straight to the player, as play and pause are: a press on the headphones is not a
+            // press on the wheel, so it neither taps nor clicks.
+            apply(.toggle)
             syncSession()
         case .next:
             apply(.skip(1))

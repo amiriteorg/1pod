@@ -76,6 +76,7 @@ class LibraryStore internal constructor(
     private val files: FileStaging,
     private val mintID: () -> TrackID,
     private val artworkBudget: ArtworkBudget = ArtworkBudget.standard,
+    memory: Boolean = false,
 ) {
     private val sql: SQL
     private var artworkClock = 0L
@@ -83,15 +84,24 @@ class LibraryStore internal constructor(
     constructor(root: File) : this(prepared(root), POSIXFileStaging(root), ::defaultMint)
 
     init {
-        createDirectories(root)
-        createDirectories(File(root, "art"))
-        sql = SQL(File(root, "index.sqlite").path)
-        try {
-            migrate()
-            recover()
-        } catch (error: Exception) {
-            sql.close()
-            throw error
+        if (memory) {
+            sql = SQL.inMemory()
+            try {
+                migrate()
+            } catch (_: Exception) {
+                // An index that cannot even be made in memory answers every question with an error.
+            }
+        } else {
+            createDirectories(root)
+            createDirectories(File(root, "art"))
+            sql = SQL(File(root, "index.sqlite").path)
+            try {
+                migrate()
+                recover()
+            } catch (error: Exception) {
+                sql.close()
+                throw error
+            }
         }
     }
 
@@ -766,11 +776,21 @@ class LibraryStore internal constructor(
     private fun fileByteCount(file: File): Long =
         fileSize(file) ?: throw ImportFailure(ImportFailureReason.unreadable)
 
-    private companion object {
-        fun defaultMint(): TrackID = TrackID.of(UUID.randomUUID().toString().lowercase())!!
+    companion object {
+        /**
+         * An empty library held in memory, for when the one on disk cannot be opened. The app can
+         * start with it, but nothing added to it would be kept, so nothing should be added. Making
+         * it touches no disk, so it cannot fail as the library on disk did.
+         */
+        fun inMemory(): LibraryStore {
+            val root = File(System.getProperty("java.io.tmpdir") ?: "/tmp", "1Pod-unopened")
+            return LibraryStore(root, POSIXFileStaging(root), ::defaultMint, memory = true)
+        }
+
+        private fun defaultMint(): TrackID = TrackID.of(UUID.randomUUID().toString().lowercase())!!
 
         /** Makes the library's folders before the store opens, as the Swift convenience init does. */
-        fun prepared(root: File): File {
+        private fun prepared(root: File): File {
             createDirectories(root)
             createDirectories(File(root, "incoming"))
             createDirectories(File(root, "owned"))

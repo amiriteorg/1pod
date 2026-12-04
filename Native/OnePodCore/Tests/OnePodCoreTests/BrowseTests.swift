@@ -321,6 +321,31 @@ final class SongCopiesTests: XCTestCase {
         XCTAssertEqual(withoutCopies(book), book)
     }
 
+    func testEveryCopyOfASongIsKnownWhicheverIsListed() {
+        let tracks = [
+            copy("mp3"),
+            copy("mad", "Mad World", number: 2),
+            copy("flac", "SHOUT", format: .flac),
+            copy("gone", available: false),
+            copy("m4a", format: .m4a),
+            copy("part-1", "Chapter", format: .m4b),
+            copy("part-2", "Chapter", format: .m4b),
+        ]
+        let copies = SongCopies(tracks)
+        XCTAssertEqual(copies.listed, withoutCopies(tracks))
+        XCTAssertEqual(copies.listed.map(\.id.rawValue), ["mad", "flac", "part-1", "part-2"])
+        // Whichever copy is held, all of them are the song, the listed one first.
+        for held in [tracks[0], tracks[2], tracks[3], tracks[4]] {
+            XCTAssertEqual(copies.copies(of: held).map(\.id.rawValue), ["flac", "mp3", "gone", "m4a"], held.id.rawValue)
+        }
+        XCTAssertEqual(copies.copies(of: tracks[1]), [tracks[1]], "a song held once is itself alone")
+        XCTAssertEqual(copies.copies(of: tracks[5]), [tracks[5]], "parts of a book are not copies")
+        let flac = tracks[2].id
+        XCTAssertEqual(copies.listedAs, [tracks[0].id: flac, tracks[3].id: flac, tracks[4].id: flac])
+        XCTAssertEqual(SongCopies.none.copies(of: tracks[0]), [tracks[0]])
+        XCTAssertTrue(SongCopies([tracks[1]]).listedAs.isEmpty)
+    }
+
     func testCopiesAreFoundQuicklyInALargeLibrary() {
         var tracks: [Track] = []
         for album in 0..<1000 {
@@ -336,5 +361,12 @@ final class SongCopiesTests: XCTestCase {
         XCTAssertEqual(songCopies(tracks).count, 1_000)
         XCTAssertLessThan(took, 0.5, "11,000 tracks took \(took) seconds")
         print("withoutCopies: 11,000 tracks in \(String(format: "%.1f", took * 1000)) ms")
+        let grouped = Date()
+        let copies = SongCopies(tracks)
+        let groupedTook = Date().timeIntervalSince(grouped)
+        XCTAssertEqual(copies.listed, listed)
+        XCTAssertEqual(copies.listedAs.count, 1_000)
+        XCTAssertLessThan(groupedTook, 0.5, "SongCopies of 11,000 tracks took \(groupedTook) seconds")
+        print("SongCopies: 11,000 tracks in \(String(format: "%.1f", groupedTook * 1000)) ms")
     }
 }

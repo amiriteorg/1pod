@@ -7,19 +7,28 @@ import FoundationXML
 /// listener's real one, which can be revoked from the server at any time.
 public struct CloudAccount: Equatable, Codable, Sendable {
     public var server: URL
+    /// The name the listener signed in with. Every request is authorized with it.
     public var user: String
     public var appPassword: String
+    /// The account's id on the server, which names its folder of files. It is not always the name
+    /// signed in with: an email address or a directory's name signs in to an account with an id of
+    /// its own. Nil until the server has been asked, and then the name signed in with stands in.
+    public var userID: String?
 
-    public init(server: URL, user: String, appPassword: String) {
+    public init(server: URL, user: String, appPassword: String, userID: String? = nil) {
         self.server = server
         self.user = user
         self.appPassword = appPassword
+        self.userID = userID
     }
 
     /// The header that goes with every request to the server.
     public var authorization: String {
         "Basic " + Data("\(user):\(appPassword)".utf8).base64EncodedString()
     }
+
+    /// The name in the address of the account's files.
+    public var filesUser: String { userID ?? user }
 }
 
 /// A folder or an audio file on the server. `path` is relative to the account's files, with no slash at either end.
@@ -104,6 +113,38 @@ public func parseCloudLoginResult(_ data: Data, server: URL) -> CloudAccount? {
     return CloudAccount(server: home, user: reply.loginName, appPassword: reply.appPassword)
 }
 
+/// Where the server says which account is signed in. Asked once after signing in, with the header
+/// `OCS-APIRequest: true`, which the server wants on every request to this interface.
+public func cloudUserURL(server: URL) -> URL {
+    let base = server.appendingPathComponent("ocs/v1.php/cloud/user")
+    guard var parts = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return base }
+    parts.queryItems = [URLQueryItem(name: "format", value: "json")]
+    return parts.url ?? base
+}
+
+/// The account's id, from the server's answer about the signed-in account. Nil when the answer is
+/// not that, or names no id that can stand in an address: empty, "." or "..", or with a slash.
+public func parseCloudUserID(_ data: Data) -> String? {
+    struct Reply: Decodable {
+        struct OCS: Decodable {
+            struct Meta: Decodable {
+                var status: String?
+            }
+            struct User: Decodable {
+                var id: String
+            }
+            var meta: Meta?
+            var data: User
+        }
+        var ocs: OCS
+    }
+    guard let reply = try? JSONDecoder().decode(Reply.self, from: data) else { return nil }
+    if let status = reply.ocs.meta?.status, status.lowercased() != "ok" { return nil }
+    let id = reply.ocs.data.id
+    guard !id.isEmpty, id != ".", id != "..", !id.contains("/") else { return nil }
+    return id
+}
+
 /// True when `url` is HTTPS on the host `server` names. A request to the listener's Nextcloud or
 /// music server follows a redirect only when this holds, so the password or token it carries
 /// goes to that server and nowhere else.
@@ -111,9 +152,10 @@ public func sameServer(_ url: URL, _ server: URL) -> Bool {
     url.scheme?.lowercased() == "https" && url.host?.lowercased() == server.host?.lowercased()
 }
 
-/// The WebDAV address of a folder or file in the account.
+/// The WebDAV address of a folder or file in the account. The folder is named by the account's id,
+/// and by the name signed in with until the id is known.
 public func cloudFilesURL(account: CloudAccount, path: String) -> URL {
-    var url = account.server.appendingPathComponent("remote.php/dav/files").appendingPathComponent(account.user)
+    var url = account.server.appendingPathComponent("remote.php/dav/files").appendingPathComponent(account.filesUser)
     for part in path.split(separator: "/") where part != "." && part != ".." {
         url.appendPathComponent(String(part))
     }

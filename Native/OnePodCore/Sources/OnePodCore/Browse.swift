@@ -159,6 +159,51 @@ public func songCopies(_ tracks: [Track]) -> [Track] {
     return tracks.enumerated().compactMap { hidden.contains($0.offset) ? $0.element : nil }
 }
 
+/// The songs a library holds more than once, found once for a list: the list with each song once,
+/// and for each song held more than once, every copy of it. Deleting a song takes its copies too,
+/// and what was played or rated on a copy counts for the one listed.
+public struct SongCopies: Sendable {
+    /// Each song once, as `withoutCopies` lists it.
+    public let listed: [Track]
+    /// The copy listed, by the id of each copy left out.
+    public let listedAs: [TrackID: TrackID]
+    /// Every copy of a song held more than once, the listed one first, by the id of each copy.
+    private let groups: [TrackID: [Track]]
+
+    public static let none = SongCopies([])
+
+    public init(_ tracks: [Track]) {
+        let found = copyGroups(tracks)
+        guard !found.isEmpty else {
+            listed = tracks
+            listedAs = [:]
+            groups = [:]
+            return
+        }
+        var hidden: Set<Int> = []
+        var listedAs: [TrackID: TrackID] = [:]
+        var groups: [TrackID: [Track]] = [:]
+        for places in found {
+            let copies = places.map { tracks[$0] }
+            for (rank, place) in places.enumerated() {
+                groups[tracks[place].id] = copies
+                if rank > 0 {
+                    hidden.insert(place)
+                    listedAs[tracks[place].id] = copies[0].id
+                }
+            }
+        }
+        listed = tracks.enumerated().compactMap { hidden.contains($0.offset) ? nil : $0.element }
+        self.listedAs = listedAs
+        self.groups = groups
+    }
+
+    /// Every copy of the song a track is, the listed one first. A song held once is itself alone.
+    public func copies(of track: Track) -> [Track] {
+        groups[track.id] ?? [track]
+    }
+}
+
 /// Where the copies are in a list. Two tracks are one song when their artist (the album artist,
 /// where there is one), album, disc, number and title are the same, leaving case aside. A song
 /// with no number has to be the same size as well. Of the copies, the one listed is one that can
@@ -166,6 +211,14 @@ public func songCopies(_ tracks: [Track]) -> [Track] {
 /// lossy, then the one that came first, which in the library is the one added first. Audiobooks
 /// are left as they are, as parts of a book can share a title.
 private func copyPlaces(_ tracks: [Track]) -> Set<Int> {
+    var hidden: Set<Int> = []
+    for places in copyGroups(tracks) { hidden.formUnion(places.dropFirst()) }
+    return hidden
+}
+
+/// Each song held more than once, as the places of its copies in the list: the one listed first,
+/// then the others in the order they come in. In the order the songs first come.
+private func copyGroups(_ tracks: [Track]) -> [[Int]] {
     struct Song: Hashable {
         var artist: String
         var album: String
@@ -177,8 +230,9 @@ private func copyPlaces(_ tracks: [Track]) -> Set<Int> {
     func rank(_ track: Track) -> Int {
         (track.available ? 0 : 4) + (track.id.isFromMediaLibrary ? 2 : 0) + (losslessFormats.contains(track.format) ? 0 : 1)
     }
-    var listed: [Song: Int] = [:]
-    var hidden: Set<Int> = []
+    // Where each song first comes, and where it comes again.
+    var first: [Song: Int] = [:]
+    var again: [Int: [Int]] = [:]
     for (place, track) in tracks.enumerated() where !track.isAudiobook {
         let song = Song(
             artist: track.groupingArtist.lowercased(),
@@ -188,16 +242,17 @@ private func copyPlaces(_ tracks: [Track]) -> Set<Int> {
             number: track.trackNumber,
             size: track.trackNumber == 0 ? track.byteLength : 0
         )
-        guard let held = listed[song] else {
-            listed[song] = place
-            continue
-        }
-        if rank(track) < rank(tracks[held]) {
-            hidden.insert(held)
-            listed[song] = place
+        if let at = first[song] {
+            again[at, default: []].append(place)
         } else {
-            hidden.insert(place)
+            first[song] = place
         }
     }
-    return hidden
+    return again.keys.sorted().map { at in
+        let places = [at] + (again[at] ?? [])
+        // The best, and of the best the one that came first, is listed.
+        var best = at
+        for place in places.dropFirst() where rank(tracks[place]) < rank(tracks[best]) { best = place }
+        return [best] + places.filter { $0 != best }
+    }
 }

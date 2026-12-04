@@ -353,6 +353,50 @@ class NavigationPlaybackTests {
         assertNotEquals(coverCacheKey(artist = "a", album = "b c"), coverCacheKey(artist = "a b", album = "c"))
     }
 
+    @Test fun testNextcloudFilesAreNamedByTheAccountsIDNotTheNameSignedInWith() {
+        val server = assertNotNull(cloudServerURL("example.org/nextcloud"))
+        assertEquals("https://example.org/nextcloud/ocs/v1.php/cloud/user?format=json", cloudUserURL(server = server))
+
+        // Signed in with an email address, the account's id is something else.
+        val reply = """{"ocs":{"meta":{"status":"ok","statuscode":100,"message":"OK"},"data":{"id":"mira","display-name":"Mira","email":"mira@example.org"}}}""".toByteArray(Charsets.UTF_8)
+        assertEquals("mira", parseCloudUserID(reply))
+        var account = CloudAccount(server = server, user = "mira@example.org", appPassword = "abc-def")
+        assertEquals(
+            "https://example.org/nextcloud/remote.php/dav/files/mira@example.org/Music",
+            cloudFilesURL(account = account, path = "Music"),
+            "the name signed in with stands in until the id is known",
+        )
+        account = account.copy(userID = parseCloudUserID(reply))
+        assertEquals("https://example.org/nextcloud/remote.php/dav/files/mira/Music", cloudFilesURL(account = account, path = "Music"))
+        assertEquals(
+            "Basic " + Base64.getEncoder().encodeToString("mira@example.org:abc-def".toByteArray(Charsets.UTF_8)),
+            account.authorization,
+            "requests still sign in with the name the listener used",
+        )
+
+        // An id with a space is encoded in the address like any other part.
+        val spaced = CloudAccount(server = server, user = "cn=Mira Lund", appPassword = "x", userID = "Mira Lund")
+        assertEquals("https://example.org/nextcloud/remote.php/dav/files/Mira%20Lund", cloudFilesURL(account = spaced, path = ""))
+
+        // Answers that are not an account, or an id that could leave the folder, are not used.
+        assertNull(parseCloudUserID("""{"ocs":{"meta":{"status":"failure","statuscode":997},"data":[]}}""".toByteArray(Charsets.UTF_8)))
+        assertNull(parseCloudUserID("""{"ocs":{"meta":{"status":"failure"},"data":{"id":"mira"}}}""".toByteArray(Charsets.UTF_8)))
+        assertNull(parseCloudUserID("""{"ocs":{"data":{"id":""}}}""".toByteArray(Charsets.UTF_8)))
+        assertNull(parseCloudUserID("""{"ocs":{"data":{"id":"../admin"}}}""".toByteArray(Charsets.UTF_8)))
+        assertNull(parseCloudUserID("""{"ocs":{"data":{"id":".."}}}""".toByteArray(Charsets.UTF_8)))
+        assertNull(parseCloudUserID("""{"ocs":{"data":{"id":7}}}""".toByteArray(Charsets.UTF_8)))
+        assertNull(parseCloudUserID("<html>sign in</html>".toByteArray(Charsets.UTF_8)))
+        assertEquals("mira", parseCloudUserID("""{"ocs":{"data":{"id":"mira"}}}""".toByteArray(Charsets.UTF_8)), "an answer without its status still names the account")
+
+        // An account kept before the id was asked for still opens, with no id.
+        val kept = """{"server":"https://example.org/nextcloud","user":"mira@example.org","appPassword":"abc-def"}"""
+        val opened = storedJson.decodeFromString(CloudAccount.serializer(), kept)
+        assertNull(opened.userID)
+        assertEquals("mira@example.org", opened.filesUser)
+        val again = storedJson.decodeFromString(CloudAccount.serializer(), storedJson.encodeToString(CloudAccount.serializer(), account))
+        assertEquals(account, again)
+    }
+
     @Test fun testNextcloudAddressesSignInAndListing() {
         assertEquals("https://cloud.example.org", cloudServerURL(" cloud.example.org/ "))
         assertEquals("https://example.org/nextcloud", cloudServerURL("https://example.org/nextcloud/index.php/login"))

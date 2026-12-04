@@ -335,6 +335,43 @@ final class NavigationPlaybackTests: XCTestCase {
         XCTAssertNotEqual(coverCacheKey(artist: "a b", album: "c"), coverCacheKey(artist: "a", album: "b c"))
     }
 
+    func testNextcloudFilesAreNamedByTheAccountsIDNotTheNameSignedInWith() throws {
+        let server = try XCTUnwrap(cloudServerURL("example.org/nextcloud"))
+        XCTAssertEqual(cloudUserURL(server: server).absoluteString, "https://example.org/nextcloud/ocs/v1.php/cloud/user?format=json")
+
+        // Signed in with an email address, the account's id is something else.
+        let reply = Data(#"{"ocs":{"meta":{"status":"ok","statuscode":100,"message":"OK"},"data":{"id":"mira","display-name":"Mira","email":"mira@example.org"}}}"#.utf8)
+        XCTAssertEqual(parseCloudUserID(reply), "mira")
+        var account = CloudAccount(server: server, user: "mira@example.org", appPassword: "abc-def")
+        XCTAssertEqual(cloudFilesURL(account: account, path: "Music").absoluteString,
+                       "https://example.org/nextcloud/remote.php/dav/files/mira@example.org/Music", "the name signed in with stands in until the id is known")
+        account.userID = parseCloudUserID(reply)
+        XCTAssertEqual(cloudFilesURL(account: account, path: "Music").absoluteString, "https://example.org/nextcloud/remote.php/dav/files/mira/Music")
+        XCTAssertEqual(account.authorization, "Basic " + Data("mira@example.org:abc-def".utf8).base64EncodedString(), "requests still sign in with the name the listener used")
+
+        // An id with a space is encoded in the address like any other part.
+        let spaced = CloudAccount(server: server, user: "cn=Mira Lund", appPassword: "x", userID: "Mira Lund")
+        XCTAssertEqual(cloudFilesURL(account: spaced, path: "").absoluteString, "https://example.org/nextcloud/remote.php/dav/files/Mira%20Lund")
+
+        // Answers that are not an account, or an id that could leave the folder, are not used.
+        XCTAssertNil(parseCloudUserID(Data(#"{"ocs":{"meta":{"status":"failure","statuscode":997},"data":[]}}"#.utf8)))
+        XCTAssertNil(parseCloudUserID(Data(#"{"ocs":{"meta":{"status":"failure"},"data":{"id":"mira"}}}"#.utf8)))
+        XCTAssertNil(parseCloudUserID(Data(#"{"ocs":{"data":{"id":""}}}"#.utf8)))
+        XCTAssertNil(parseCloudUserID(Data(#"{"ocs":{"data":{"id":"../admin"}}}"#.utf8)))
+        XCTAssertNil(parseCloudUserID(Data(#"{"ocs":{"data":{"id":".."}}}"#.utf8)))
+        XCTAssertNil(parseCloudUserID(Data(#"{"ocs":{"data":{"id":7}}}"#.utf8)))
+        XCTAssertNil(parseCloudUserID(Data("<html>sign in</html>".utf8)))
+        XCTAssertEqual(parseCloudUserID(Data(#"{"ocs":{"data":{"id":"mira"}}}"#.utf8)), "mira", "an answer without its status still names the account")
+
+        // An account kept before the id was asked for still opens, with no id.
+        let kept = Data(#"{"server":"https://example.org/nextcloud","user":"mira@example.org","appPassword":"abc-def"}"#.utf8)
+        let opened = try JSONDecoder().decode(CloudAccount.self, from: kept)
+        XCTAssertNil(opened.userID)
+        XCTAssertEqual(opened.filesUser, "mira@example.org")
+        let again = try JSONDecoder().decode(CloudAccount.self, from: JSONEncoder().encode(account))
+        XCTAssertEqual(again, account)
+    }
+
     func testNextcloudAddressesSignInAndListing() throws {
         XCTAssertEqual(cloudServerURL(" cloud.example.org/ ")?.absoluteString, "https://cloud.example.org")
         XCTAssertEqual(cloudServerURL("https://example.org/nextcloud/index.php/login")?.absoluteString, "https://example.org/nextcloud")

@@ -216,6 +216,28 @@ fun setRating(history: PlayHistory, track: TrackID, stars: Int): Pair<PlayHistor
     return Pair(history + (track.rawValue to record.copy(rating = clamped)), clamped)
 }
 
+/**
+ * The history as the lists count it: what was played and rated on a copy the music menus leave
+ * out counts for the copy they list (`SongCopies.listedAs`). Plays are added, the latest play is
+ * kept, and the most stars. The copies' own records stay as they are. When no copy has a record,
+ * the history comes back as it was.
+ */
+fun countingCopies(history: PlayHistory, listedAs: Map<TrackID, TrackID>): PlayHistory {
+    var counted: MutableMap<String, PlayRecord>? = null
+    for ((copy, listed) in listedAs) {
+        val record = history[copy.rawValue] ?: continue
+        val into = counted ?: history.toMutableMap().also { counted = it }
+        val held = into[listed.rawValue] ?: PlayRecord()
+        val plays = held.plays.toLong() + record.plays
+        into[listed.rawValue] = PlayRecord(
+            plays = if (plays > Int.MAX_VALUE) Int.MAX_VALUE else plays.toInt(),
+            lastPlayedMillis = maxOf(held.lastPlayedMillis, record.lastPlayedMillis),
+            rating = maxOf(held.rating, record.rating),
+        )
+    }
+    return counted ?: history
+}
+
 /** Counts one listen. A track counts once it has been heard to the end or for half its length. */
 fun recordPlay(history: PlayHistory, track: TrackID, atMillis: Long): PlayHistory {
     val record = history[track.rawValue] ?: PlayRecord()

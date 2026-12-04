@@ -81,7 +81,9 @@ class NextcloudTests {
         assertEquals(listOf(server.base + "/login/v2/flow/abc"), opened)
         assertEquals("Finish signing in in your browser, then come back here.", main.run { cloud.note })
         main.until(what = "the sign-in") { cloud.account != null }
-        assertEquals(CloudAccount(server = server.base, user = "tester", appPassword = "app-pass"), cloud.account)
+        assertEquals(CloudAccount(server = server.base, user = "tester", appPassword = "app-pass"), cloud.account?.copy(userID = null))
+        // The account's id is asked for once, of the same server. The Python stand-in has no answer for it.
+        if (server is KotlinNextcloud) assertEquals("tester", cloud.account?.userID)
         assertEquals("kept in the keychain", cloud.account, CloudKeychain(keychain).load())
         assertEquals("localhost", cloud.host)
         main.until(what = "the top folder") { cloud.listings[""] != null && !cloud.signingIn }
@@ -92,6 +94,13 @@ class NextcloudTests {
         assertEquals("POST", start.method)
         assertEquals(server.base + "/index.php/login/v2", start.url)
         assertEquals("1Pod (Android)", start.header("User-Agent"))
+        if (server is KotlinNextcloud) {
+            val asked = TestWeb.sent.single { it.url.contains("/ocs/") }
+            assertEquals("GET", asked.method)
+            assertEquals(server.base + "/ocs/v1.php/cloud/user?format=json", asked.url)
+            assertEquals("true", asked.header("OCS-APIRequest"))
+            assertEquals(authorization, asked.header("Authorization"))
+        }
         val polls = TestWeb.sent.filter { it.url.endsWith("/login/v2/poll") }
         assertTrue(polls.isNotEmpty())
         for (poll in polls) {
@@ -106,6 +115,60 @@ class NextcloudTests {
         assertEquals(authorization, listing.header("Authorization"))
         assertArrayEquals(cloudListingBody, listing.body)
         everyRequestWentToTheServerAlone()
+    }
+
+    @Test
+    fun signingInWithAnEmailAddressListsTheAccountsOwnFolder() {
+        val email = KotlinNextcloud(root, loginName = "tester@example.org")
+        try {
+            val cloud = library()
+            main.run { cloud.connect("localhost:${email.port}") }
+            main.until(what = "the sign-in") { cloud.account != null }
+            assertEquals("tester@example.org", cloud.account?.user)
+            assertEquals("tester", cloud.account?.userID)
+            main.until(what = "the top folder") { cloud.listings[""] != null || "" in cloud.failed }
+            assertEquals(listOf("Album", "Loose.mp3"), cloud.listings[""]?.map { it.path })
+            assertTrue(email.requests.contains("PROPFIND /remote.php/dav/files/tester"))
+            assertFalse(email.requests.any { it.contains("tester@example.org") })
+            val song = CloudItem(path = "Loose.mp3", isFolder = false)
+            assertArrayEquals(File(files, "Loose.mp3").readBytes(), main.run { cloud.file(song) }.readBytes())
+            val signedInAs = "Basic " + Base64.getEncoder().encodeToString("tester@example.org:app-pass".toByteArray())
+            assertTrue(TestWeb.sent.filter { it.url.startsWith(email.base) && it.url.contains("/remote.php/") }.all { it.header("Authorization") == signedInAs })
+        } finally {
+            email.close()
+        }
+    }
+
+    @Test
+    fun anAccountKeptFromBeforeAsksForItsIDOnce() {
+        val email = KotlinNextcloud(root, loginName = "tester@example.org")
+        try {
+            // Kept by a version that did not ask: the name signed in with is all there is.
+            CloudKeychain(keychain).save(CloudAccount(server = email.base, user = "tester@example.org", appPassword = "app-pass"))
+            val cloud = library()
+            assertNull(cloud.account?.userID)
+            main.run { cloud.list("") }
+            main.until(what = "the top folder") { cloud.listings[""] != null || "" in cloud.failed }
+            assertEquals(listOf("Album", "Loose.mp3"), cloud.listings[""]?.map { it.path })
+            assertEquals("tester", cloud.account?.userID)
+            assertEquals("kept from then on", "tester", CloudKeychain(keychain).load()?.userID)
+            main.run { cloud.list("Album") }
+            main.until(what = "the album") { cloud.listings["Album"] != null }
+            assertEquals(1, email.requests.count { it.startsWith("GET /ocs/") })
+
+            // A server that does not say keeps the name signed in with, and is asked once while the app is open.
+            CloudKeychain(keychain).save(CloudAccount(server = email.base, user = "tester@example.org", appPassword = "app-pass"))
+            email.answersWho = false
+            val older = library()
+            main.run { older.list("") }
+            main.until(what = "the top folder") { older.listings[""] != null || "" in older.failed }
+            main.run { older.list("Album") }
+            main.until(what = "the album") { older.listings["Album"] != null || "Album" in older.failed }
+            assertNull(older.account?.userID)
+            assertEquals(2, email.requests.count { it.startsWith("GET /ocs/") })
+        } finally {
+            email.close()
+        }
     }
 
     @Test
@@ -222,6 +285,66 @@ class NextcloudTests {
     }
 
     @Test
+    fun whatArrivesAfterSigningOutIsLetGo() {
+        val standIn = server as? KotlinNextcloud ?: return
+        val cloud = signedIn()
+        val song = CloudItem(path = "Album/01 First.mp3", isFolder = false)
+        main.run { cloud.list("") }
+        main.until(what = "the top folder") { cloud.listings[""] != null }
+        // A listing and a file on their way when the listener signs out.
+        val held = java.util.concurrent.CountDownLatch(1)
+        standIn.hold = held
+        main.run { cloud.list("Album") }
+        val fetched = main.run { main.scope.async { runCatching { cloud.file(song) } } }
+        main.until(what = "both asked") { standIn.waiting.get() == 2 }
+        main.run { cloud.disconnect() }
+        held.countDown()
+        main.until(what = "the fetch to end") { fetched.isCompleted }
+        Thread.sleep(300)
+        assertNull("the listing that came late is not shown", main.run { cloud.listings["Album"] })
+        assertTrue(main.run { cloud.loading.isEmpty() })
+        assertTrue(fetched.getCompleted().isFailure)
+        val left = File(cache, "1Pod-nextcloud").walkTopDown().filter { it.isFile }.toList()
+        assertTrue("nothing written for the old account: $left", left.isEmpty())
+        // Signed in again as the same account, the file is not taken as fetched already.
+        CloudKeychain(keychain).save(CloudAccount(server = server.base, user = "tester", appPassword = "app-pass", userID = "tester"))
+        assertFalse(library().isLocal(song))
+    }
+
+    @Test
+    fun aFileOnItsWayIsKnownToBeFetched() {
+        val standIn = server as? KotlinNextcloud ?: return
+        val cloud = signedIn()
+        val song = CloudItem(path = "Album/02 Second.mp3", isFolder = false)
+        val held = java.util.concurrent.CountDownLatch(1)
+        standIn.hold = held
+        val fetched = main.run { main.scope.async { cloud.file(song) } }
+        main.until(what = "the file to be asked for") { standIn.waiting.get() == 1 }
+        assertTrue(main.run { cloud.isFetching(song) })
+        assertFalse(main.run { cloud.isLocal(song) })
+        held.countDown()
+        main.until(what = "the file") { fetched.isCompleted }
+        assertFalse(main.run { cloud.isFetching(song) })
+        assertTrue(main.run { cloud.isLocal(song) })
+    }
+
+    @Test
+    fun aFileFetchedForOneAccountIsNotAnothers() {
+        val cloud = signedIn()
+        val song = CloudItem(path = "Album/01 First.mp3", isFolder = false)
+        main.run { cloud.file(song) }
+        assertTrue(cloud.isLocal(song))
+        // Another account on the same server, with the same path, without signing out in between.
+        CloudKeychain(keychain).save(CloudAccount(server = server.base, user = "someone", appPassword = "other-pass"))
+        val other = library()
+        assertFalse(other.isLocal(song))
+        assertTrue(other.local(song) != cloud.local(song))
+        // The same account, opened again, still has it.
+        CloudKeychain(keychain).save(CloudAccount(server = server.base, user = "tester", appPassword = "app-pass", userID = "tester"))
+        assertTrue(library().isLocal(song))
+    }
+
+    @Test
     fun cancellingTheSignInStopsAsking() {
         val cloud = library()
         main.run { cloud.connect("localhost:${server.port}") }
@@ -254,10 +377,19 @@ interface CloudStandIn : AutoCloseable {
 }
 
 /** The stand-in written here, which also checks what the app sends. */
-class KotlinNextcloud(private val root: File) : CloudStandIn {
+class KotlinNextcloud(private val root: File, private val loginName: String = "tester") : CloudStandIn {
     private val polls = AtomicInteger()
     private val dav = "/remote.php/dav/files/"
-    private val password = "Basic " + Base64.getEncoder().encodeToString("tester:app-pass".toByteArray())
+    private val password = "Basic " + Base64.getEncoder().encodeToString("$loginName:app-pass".toByteArray())
+
+    /** Whether it says who is signed in. A server that does not answers 404. */
+    @Volatile var answersWho = true
+
+    /** When set, listings of the album and files wait for it before they are answered. */
+    @Volatile var hold: java.util.concurrent.CountDownLatch? = null
+
+    /** How many requests are waiting for [hold]. */
+    val waiting = AtomicInteger()
     private val server = StandIn { exchange ->
         val path = exchange.requestURI.path
         val body = exchange.requestBody.readBytes()
@@ -274,13 +406,28 @@ class KotlinNextcloud(private val root: File) : CloudStandIn {
                 if (String(body) != "token=tok" || polls.incrementAndGet() < 2) {
                     reply(exchange, 404, """[]""".toByteArray(), json)
                 } else {
-                    reply(exchange, 200, """{"server":"$base","loginName":"tester","appPassword":"app-pass"}""".toByteArray(), json)
+                    reply(exchange, 200, """{"server":"$base","loginName":"$loginName","appPassword":"app-pass"}""".toByteArray(), json)
                 }
+            }
+            exchange.requestMethod == "GET" && path == "/ocs/v1.php/cloud/user" -> when {
+                !answersWho -> reply(exchange, 404)
+                exchange.requestHeaders.getFirst("Authorization") != password -> reply(exchange, 401)
+                exchange.requestHeaders.getFirst("OCS-APIRequest") != "true" || exchange.requestURI.rawQuery != "format=json" -> reply(exchange, 400)
+                else -> reply(
+                    exchange,
+                    200,
+                    """{"ocs":{"meta":{"status":"ok","statuscode":100,"message":"OK"},"data":{"id":"tester","display-name":"Tester","email":"tester@example.org"}}}""".toByteArray(),
+                    json,
+                )
             }
             path.startsWith(dav) -> {
                 if (exchange.requestHeaders.getFirst("Authorization") != password) return@StandIn reply(exchange, 401)
                 val file = File(root, "files/" + path.removePrefix(dav)).canonicalFile
                 if (!file.path.startsWith(File(root, "files").canonicalPath) || !file.exists()) return@StandIn reply(exchange, 404)
+                hold?.takeIf { path.contains("/Album") }?.let { latch ->
+                    waiting.incrementAndGet()
+                    latch.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                }
                 when (exchange.requestMethod) {
                     "PROPFIND" -> {
                         if (exchange.requestHeaders.getFirst("Depth") != "1") return@StandIn reply(exchange, 400)
