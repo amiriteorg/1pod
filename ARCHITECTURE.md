@@ -130,6 +130,24 @@ Episodes keep their place in `episodes.json` (`ResumePoints`): noted every five 
 
 The lock screen, Control Center and the Dynamic Island are drawn by iOS from what `SystemAudio.update` hands it. That now includes the cover the LCD shows. It is told on every change of track, however the change was asked for, and `NowPlayingGate` finds when what it must be showing is no longer true: a length that became known, a stall, a late cover. A change of track holds a little background time, so the app is not put to sleep in the silence between two. A track with no cover gets the sleeve the LCD draws for it. For the track that is playing, the cover is read again from the file at full size, because the lock screen can show it across the whole display.
 
+## Android
+
+The Android app is a port, not a second design. `Android/core` is `Native/OnePodCore` in Kotlin, one file for each Swift file, with the same names, and its tests are the Swift tests, one for one: 133 of the 140, the rest being the iTunes library's, replaced by tests for the phone's library. `Android/app` is `iOS/1Pod` in Compose, one file for each Swift file. `AVPlayerEngine` became `MediaEngine` and `AppleLibrary` became `PhoneLibrary`; everything else keeps its name, and a parameter is named after its Swift argument label, so the two can be read side by side.
+
+Where Foundation and Kotlin disagree, the core does what Foundation does, because the tests say so. `standardCompare` is `localizedStandardCompare`, `queryString` encodes query items as URLComponents does (a "+" stays a "+"), and trimming uses Foundation's set of spaces, which is not Kotlin's `trim()`. Each port was checked against the Swift package on tens of thousands of generated cases before the tests were ported, which is why the ported tests found nothing to fix.
+
+The core stays plain JVM, so its tests run on the Mac. Two things it needs come from the platform. Pictures are an interface (`Pictures`) the app fills with Android's `ImageDecoder`; the tests use javax.imageio. SQLite is androidx.sqlite's bundled driver, which ships its own SQLite on Android and on the JVM alike, as the iPhone app compiles its own.
+
+Playback runs in a Media3 `MediaSessionService`, so it goes on with the screen off. The service's player is a `ForwardingSimpleBasePlayer` that does nothing on its own: play, pause, next, previous and seek from the notification, a headset or a car become the core's `SessionCommand`s, and the app's own queue answers them, as `MPRemoteCommandCenter` does on the iPhone. No queue is published: with one, Bluetooth logged hundreds of "waiting for metadata" timeouts, which a car shows as late titles. Audio focus is asked for when sound starts, not when the app opens, or opening 1Pod would stop another app's music. Unplugged headphones arrive as `ACTION_AUDIO_BECOMING_NOISY`.
+
+The phone's own music library is read from the media store after the listener connects it, which is when the permission is asked for. Its songs have `phone-` ids and its books `phone-book-`; `PlaybackController` plays a `content://media/` address only for those, and refuses a content address from any other provider, which could stand for network storage.
+
+The housing's shaders are AGSL on Android 13 and up, with the Metal maths unchanged. Below 13 the finishes are colour matrices and the LCD is flat. Haptics map Core Haptics' transients onto `VibrationEffect.Composition` primitives on Android 12 and up. Gravity for the light comes from the gravity sensor, fed to `TiltFilter` at 60 a second whatever the sensor's rate, because the filter's constants count samples.
+
+`PageClock` counts on `System.nanoTime`. It once started at `Long.MIN_VALUE`, and `arrives - now` overflowed into a wait of centuries: everything that waits for a page to settle waited for ever.
+
+Nextcloud lists a folder with WebDAV's PROPFIND, which `HttpURLConnection` refuses. `Requests.setMethod` puts the method into the connection's `method` field, and into the HTTP connection inside an HTTPS one. When it does not take, the request is not sent.
+
 ## File ownership
 
 Wheel and interaction owns `Native/OnePodCore/Sources/OnePodCore/WheelGesture.swift`, `iOS/1Pod/WheelView.swift`, `iOS/1Pod/Haptics.swift`, and the wheel tests in `WheelAndTagTests.swift`.

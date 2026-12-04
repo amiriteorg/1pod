@@ -1,6 +1,6 @@
 # 1Pod
 
-1Pod is a local click-wheel player for files the listener already owns. The iPhone app is native SwiftUI, and on the phone the screen is the player: the photographed housing at its own proportions, a live LCD, and the wheel, on a black screen. The browser player in `Source/` is the desktop target. There is no account, catalog, or analytics.
+1Pod is a local click-wheel player for files the listener already owns. The iPhone app is native SwiftUI, and on the phone the screen is the player: the photographed housing at its own proportions, a live LCD, and the wheel, on a black screen. The Android app in `Android/` is the same player in Kotlin and Compose, on a port of the same rules. The browser player in `Source/` is the desktop target. There is no account, catalog, or analytics.
 
 Read `HANDOFF.md` before you change playback or the shell. It lists what has been run and what still needs a Mac.
 
@@ -10,6 +10,8 @@ Read `HANDOFF.md` before you change playback or the shell. It lists what has bee
 | --- | --- |
 | `Native/OnePodCore` | Swift package. Catalog, import, wheel math, navigation, playback control. No UIKit. |
 | `iOS/` | SwiftUI app, `project.yml`, and `1Pod.xcodeproj`. Bundle id `app.1pod.player`. |
+| `Android/core` | Kotlin port of `Native/OnePodCore`, file for file and test for test. Plain JVM, no Android imports, so `./gradlew :core:test` runs on the Mac. |
+| `Android/app` | Compose app, ported file for file from `iOS/1Pod`. Application id `app.onepod.player`: Android ids cannot start a segment with a digit. Its pictures, typeface and demo recordings are gathered from the iPhone's files at build time. |
 | `Source/` | Browser player. `python3 Source/build.py` writes `1Pod-Player.html`. |
 | `Assets/` | Faceplate, mark, sleeves, and the demo recordings. |
 | `Design/` and `Figma/` | Measurements and exports. Do not rewrite the SVG files. |
@@ -68,6 +70,14 @@ python3 Source/build.py
 
 `verify.sh` must print `verify_ok`. The design check must print `All compared values are inside the stated tolerances.` The browser rebuild must leave `1Pod-Player.html` byte-identical. Commit the HTML only when you intended a player change and have rebuilt it.
 
+For Android, from `Android/`, with the Android SDK in `local.properties` or `ANDROID_HOME`:
+
+```
+./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug
+```
+
+A change to a rule in `Native/OnePodCore` is made in `Android/core` too, with its test, and the other way round. The Kotlin keeps the Swift's names, so the two can be read side by side.
+
 On a Mac, open `iOS/1Pod.xcodeproj` and run the 1Pod scheme. The steps are in `HANDOFF.md`. From `iOS/`, `xcodegen generate` rebuilds the project from `project.yml`. The checked-in project uses paths relative to `iOS/`.
 
 ## Conventions
@@ -94,6 +104,8 @@ Playback of owned files has to work with the radios off. `PlaybackController` pl
 - A music server of the listener's own, such as Navidrome, through the Subsonic API. The password is turned into the API's salted token and not kept. The token is in the keychain, on the device only. HTTPS only. Songs stream from it and are not kept unless the listener chooses Keep on this iPhone. A song that counts as played is reported to that server. Requests go to that server and nowhere else, but one: a radio station on the server's list is asked for directly, at its own address, when the listener tunes to it. HTTPS only, and nothing about the account goes with it.
 
 Anything else that would reach the network needs the owner's say first.
+
+The Android app follows the same rules, with two differences. The iTunes library and Cloud & Apple Music do not exist there: the phone's own music library takes their place (Android's media store, `phone-` ids, `content://media/` addresses). It is read only after the listener connects it, which is when the app asks for permission, and it sends nothing anywhere. The Android product is native Kotlin and Compose: no web view.
 
 The metal housing is someone else's photograph under CC BY 3.0. Keep the credit in `CREDITS.md` and on Settings › About. `Scripts/check-native-design.py` fails without it.
 
