@@ -302,7 +302,7 @@ class NavigationPlaybackTests {
         val artists = smartPlaylist(SmartPlaylist.todaysMix, tracks = tracks, history = history, day = 20_000).map { it.artist }
         assertFalse(artists.zip(artists.drop(1)).any { (a, b) -> a == b }, "no artist twice in a row: $artists")
         assertTrue(smartPlaylist(SmartPlaylist.todaysMix, tracks = emptyList(), history = emptyMap(), day = 1).isEmpty())
-        assertEquals(listOf("Today's Mix", "Recently Added", "Most Played", "Recently Played", "Unplayed", "Lossless", "Top Rated"), SmartPlaylist.entries.map { it.title })
+        assertEquals(listOf("Today's Mix", "Recently Added", "Most Played", "Recently Played", "Unplayed", "Lossless", "Top Rated", "Forgotten Favorites"), SmartPlaylist.entries.map { it.title })
     }
 
     @Test fun testCoverAndArtistLookupUseOnlyConfidentMatches() {

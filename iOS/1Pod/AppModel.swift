@@ -123,6 +123,10 @@ final class AppModel {
     /// not counted a second time when the listener moves on from it.
     private var countedPlay: TrackID?
     private var history: PlayHistory = [:]
+    /// The daily mixes as first drawn today, and where they are kept.
+    @ObservationIgnored private var keptMixes = DailyMixes()
+    private let mixesFile: URL
+    private let madeCache = MadePlaylistsCache()
     /// True while the wheel is setting stars on Now Playing.
     private(set) var rating = false
     private var ratingIdle: Task<Void, Never>?
@@ -259,6 +263,8 @@ final class AppModel {
         self.podcasts = PodcastLibrary(root: root)
         self.lookup = Lookup(root: root)
         self.historyFile = root.appendingPathComponent("history.json")
+        self.mixesFile = root.appendingPathComponent("mixes.json")
+        self.keptMixes = DailyMixes.read(try? Data(contentsOf: mixesFile))
         self.playlistsFile = root.appendingPathComponent("playlists.json")
         self.resumeFile = root.appendingPathComponent("episodes.json")
         if let data = try? Data(contentsOf: resumeFile), let saved = try? JSONDecoder().decode(ResumePoints.self, from: data) {
@@ -647,11 +653,11 @@ final class AppModel {
             }
             return rows
         case .playlists:
-            let own = [LCDRow(title: "On-The-Go", hint: "\(onTheGoSongs.count)")]
-                + playlists.sorted.map { LCDRow(title: $0.name, hint: "\(listedSongs($0.items).count)") }
-            let smart = shownPlaylists.map { LCDRow(title: $0.kind.title, hint: "\($0.tracks.count)") }
-            let media = shownMediaPlaylists.map { LCDRow(title: $0.ref.title, hint: "\($0.trackIDs.count)") }
-            return own + smart + media
+            return playlistsEntries().map(\.row)
+        case .genreMixes, .moodMixes:
+            return mixLists(on: page).map { LCDRow(title: $0.mix.title, hint: "\($0.tracks.count)") }
+        case .mix(let mix, _):
+            return mixTracks(mix).map { LCDRow(title: $0.title, hint: shownArtist($0.artist)) }
         case .onTheGo:
             return onTheGoEntries().map(\.row)
         case .userPlaylist(let id, _):
@@ -722,15 +728,58 @@ final class AppModel {
         return index
     }
 
-    private var today: Int { Int(Date().timeIntervalSince1970 / 86_400) }
+    /// Days since 1970, from midnight where the phone is.
+    private var today: Int { localDay(at: Date(), in: .autoupdatingCurrent) }
 
-    func playlistTracks(_ kind: SmartPlaylist) -> [Track] {
-        smartPlaylist(kind, tracks: tracks, history: history, day: today)
+    /// The smart playlists and the daily mixes, built once for each day, library and history: the
+    /// page is drawn again at every turn of the wheel. A mix is kept in a file the first time it
+    /// is drawn on a day, so it is the same list until midnight, whatever is played.
+    private var made: MadePlaylists {
+        let before = keptMixes
+        let value = madeCache.playlists(tracks: tracks, history: history, day: today, scope: navigation.collection.rawValue, kept: &keptMixes)
+        if keptMixes != before, let data = keptMixes.encoded() { try? data.write(to: mixesFile, options: .atomic) }
+        return value
     }
 
-    /// Playlists with nothing in them are left off the list.
-    private var shownPlaylists: [(kind: SmartPlaylist, tracks: [Track])] {
-        SmartPlaylist.allCases.map { ($0, playlistTracks($0)) }.filter { !$0.tracks.isEmpty }
+    func playlistTracks(_ kind: SmartPlaylist) -> [Track] {
+        made.tracks(kind)
+    }
+
+    func mixTracks(_ mix: DailyMix) -> [Track] {
+        made.tracks(mix)
+    }
+
+    /// The mixes listed on the Genre Mixes or the Mood Mixes page.
+    private func mixLists(on page: Page) -> [MixList] {
+        switch page {
+        case .genreMixes: return made.genreMixes
+        case .moodMixes: return made.moodMixes
+        default: return []
+        }
+    }
+
+    /// The Playlists page, row by row, with the page each row opens. Lists with nothing in them
+    /// are left off. The wheel counts these rows, and the center opens the one it is on.
+    private func playlistsEntries() -> [(row: LCDRow, page: Page)] {
+        let own = playlists.sorted
+        let media = shownMediaPlaylists
+        let made = self.made
+        return playlistsRows(own: own.count, made: made, media: media.count).map { row in
+            switch row {
+            case .onTheGo:
+                return (LCDRow(title: "On-The-Go", hint: "\(onTheGoSongs.count)"), .onTheGo(index: 0))
+            case .own(let place):
+                return (LCDRow(title: own[place].name, hint: "\(listedSongs(own[place].items).count)"), .userPlaylist(own[place].id, index: 0))
+            case .smart(let kind):
+                return (LCDRow(title: kind.title, hint: "\(made.tracks(kind).count)"), .playlist(kind, index: 0))
+            case .genreMixes:
+                return (LCDRow(title: "Genre Mixes", hint: "›"), .genreMixes(index: 0))
+            case .moodMixes:
+                return (LCDRow(title: "Mood Mixes", hint: "›"), .moodMixes(index: 0))
+            case .media(let place):
+                return (LCDRow(title: media[place].ref.title, hint: "\(media[place].trackIDs.count)"), .mediaPlaylist(media[place].ref, index: 0))
+            }
+        }
     }
 
     /// Synced or user-built iTunes playlists that hold owned, playable songs on this iPhone.
@@ -1102,23 +1151,31 @@ final class AppModel {
             return true
 
         case .playlists(let index):
-            let own = playlists.sorted
-            let smart = shownPlaylists
-            let media = shownMediaPlaylists
-            let first = 1 + own.count
+            let entries = playlistsEntries()
             if isSelect {
                 pressFeedback()
-                if index == 0 {
-                    open(.onTheGo(index: 0))
-                } else if own.indices.contains(index - 1) {
-                    open(.userPlaylist(own[index - 1].id, index: 0))
-                } else if smart.indices.contains(index - first) {
-                    open(.playlist(smart[index - first].kind, index: 0))
-                } else if media.indices.contains(index - first - smart.count) {
-                    open(.mediaPlaylist(media[index - first - smart.count].ref, index: 0))
-                }
+                if entries.indices.contains(index) { open(entries[index].page) }
             } else {
-                moveRow(by: steps, count: first + smart.count + media.count)
+                moveRow(by: steps, count: entries.count)
+            }
+            return true
+
+        case .genreMixes(let index), .moodMixes(let index):
+            let lists = mixLists(on: navigation.page)
+            if isSelect {
+                pressFeedback()
+                if lists.indices.contains(index) { open(.mix(lists[index].mix, index: 0)) }
+            } else {
+                moveRow(by: steps, count: lists.count)
+            }
+            return true
+
+        case .mix(let mix, let index):
+            let list = mixTracks(mix)
+            if isSelect {
+                if list.indices.contains(index) { play(list[index], in: list) }
+            } else {
+                moveRow(by: steps, count: list.count)
             }
             return true
 
@@ -1684,6 +1741,9 @@ final class AppModel {
         switch navigation.page {
         case .playlist(let kind, _):
             let list = playlistTracks(kind)
+            held = list.indices.contains(index) ? list[index] : nil
+        case .mix(let mix, _):
+            let list = mixTracks(mix)
             held = list.indices.contains(index) ? list[index] : nil
         case .mediaPlaylist(let ref, _):
             let list = appleLibrary.playlistTracks(id: ref.id)
