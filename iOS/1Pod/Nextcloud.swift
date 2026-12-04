@@ -17,8 +17,6 @@ final class CloudLibrary {
     private(set) var signingIn = false
     /// What the sign-in sheet says under its button.
     private(set) var note = ""
-    /// Progress of a folder being added, for the row that started it.
-    var work = ""
 
     @ObservationIgnored private var signIn: Task<Void, Never>?
     /// The pictures each listed folder holds, which only serve as covers.

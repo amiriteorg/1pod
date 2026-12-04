@@ -6,6 +6,8 @@ import app.onepod.core.TrackID
 import app.onepod.core.coverCacheKey
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -222,5 +224,41 @@ class PodcastTests {
         assertFalse(podcasts.holds(track))
         assertNull(podcasts.trackID(two))
         assertFalse(podcasts().holds(track))
+    }
+
+    @Test
+    fun episodesChosenOneAfterAnotherAllDownloadAFewAtATime() {
+        // Every episode is held at the server until the test lets them go, so what runs at once shows.
+        val letGo = CountDownLatch(1)
+        val busy = StandIn { exchange ->
+            letGo.await(20, TimeUnit.SECONDS)
+            reply(exchange, 200, exchange.requestURI.path.toByteArray(), "audio/mpeg")
+        }
+        try {
+            val podcasts = podcasts()
+            val show = PodcastRef(feed = busy.base + "/feed.xml", title = "Relay Talk")
+            val chosen = (1..5).map { PodcastEpisode(id = "ep-$it", title = "Episode $it", audio = busy.base + "/ep$it.mp3") }
+            val handed = CopyOnWriteArrayList<String>()
+            podcasts.onDownloaded = { episode, _, file -> handed += episode.id + " " + file.readText() }
+            main.run { chosen.forEach { podcasts.download(it, show) } }
+            // Three are asked for at once. The others wait their turn.
+            main.until(what = "three requests") { busy.requests.size >= 3 }
+            Thread.sleep(400)
+            assertEquals(listOf("GET /ep1.mp3", "GET /ep2.mp3", "GET /ep3.mp3"), busy.requests.sorted())
+            assertEquals(setOf("ep-1", "ep-2", "ep-3"), podcasts.progress.keys)
+            assertTrue("the fourth and fifth say they are waiting", main.run { podcasts.isWaiting(chosen[3]) && podcasts.isWaiting(chosen[4]) })
+            assertFalse(main.run { podcasts.isWaiting(chosen[0]) })
+            // Chosen again while it waits, it is not put in line twice.
+            main.run { podcasts.download(chosen[4], show) }
+            letGo.countDown()
+            main.until(what = "all five") { handed.size == 5 }
+            assertEquals(chosen.map { "${it.id} /ep${it.id.removePrefix("ep-")}.mp3" }.toSet(), handed.toSet())
+            assertEquals(5, busy.requests.size)
+            assertTrue(podcasts.progress.isEmpty())
+            assertFalse(main.run { chosen.any { podcasts.isWaiting(it) } })
+        } finally {
+            letGo.countDown()
+            busy.close()
+        }
     }
 }

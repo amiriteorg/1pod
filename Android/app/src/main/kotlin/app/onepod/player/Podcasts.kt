@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
+import app.onepod.core.DownloadLine
 import app.onepod.core.PodcastEpisode
 import app.onepod.core.PodcastRef
 import app.onepod.core.PodcastShow
@@ -110,7 +111,13 @@ class PodcastLibrary internal constructor(
     /** When each feed was last read, in milliseconds since 1970. */
     private val refreshed = HashMap<String, Long>()
     private val downloader by lazy { Downloader(scope) { handle(it) } }
-    private val active = HashMap<String, Pair<PodcastEpisode, PodcastRef>>()
+
+    /**
+     * Episodes chosen for download, in the order chosen. Three download at once and the rest wait
+     * their turn, as on the iPhone, where the system lets four connections to one server run at
+     * once and a download kept waiting behind them for longer than its timeout failed unstarted.
+     */
+    private var line by mutableStateOf(DownloadLine<Pair<PodcastEpisode, PodcastRef>>(lanes = 3))
 
     @Serializable
     private data class Saved(
@@ -299,12 +306,33 @@ class PodcastLibrary internal constructor(
         save()
     }
 
+    /**
+     * Downloads an episode, or puts it in line when three are downloading. One already on its way
+     * or in line is not asked for again.
+     */
     fun download(episode: PodcastEpisode, from: PodcastRef) {
-        if (progress[episode.id] != null) return
+        val (next, joined) = line.add(episode.id, episode to from)
+        line = next
+        if (joined is DownloadLine.Joined.Started) start(joined.entry)
+    }
+
+    /** Whether an episode is waiting for its turn to download. */
+    fun isWaiting(episode: PodcastEpisode): Boolean = line.isWaiting(episode.id)
+
+    private fun start(entry: DownloadLine.Entry<Pair<PodcastEpisode, PodcastRef>>) {
+        val episode = entry.job.first
         progress = progress + (episode.id to 0.0)
-        active[episode.id] = episode to from
         val name = UUID.randomUUID().toString().uppercase() + "-" + episodeFileName(episode.title, episode.audio)
         downloader.start(episode.id, secureURL(episode.audio), headers, File(scratch, name))
+    }
+
+    /** Takes a download that ended out of the line, and starts the next in its place. */
+    private fun ended(id: String): Pair<PodcastEpisode, PodcastRef>? {
+        val entry = line.running.firstOrNull { it.key == id } ?: return null
+        val (next, started) = line.finish(entry.ticket)
+        line = next
+        started.forEach { start(it) }
+        return entry.job
     }
 
     private fun handle(event: Downloader.Event) {
@@ -315,13 +343,13 @@ class PodcastLibrary internal constructor(
             }
             is Downloader.Event.Finished -> {
                 progress = progress - event.id
-                val item = active.remove(event.id) ?: return
+                val item = ended(event.id) ?: return
                 onDownloaded?.invoke(item.first, item.second, event.file)
                 event.file.delete()
             }
             is Downloader.Event.Failed -> {
                 progress = progress - event.id
-                active.remove(event.id)?.let { onFailed?.invoke(it.first) }
+                ended(event.id)?.let { onFailed?.invoke(it.first) }
             }
         }
     }

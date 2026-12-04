@@ -111,6 +111,14 @@ func streamCopy(from source: URL, to destination: URL) throws -> Int64 {
     return total
 }
 
+/// Where one import, album kept or folder added puts its copies: a folder of its own inside the
+/// app's scratch folder, made when the first copy is written. Each removes only its own when it is
+/// done. They used to share one, and a Files import ending removed the song an album being kept
+/// had just downloaded. The whole scratch folder is emptied at launch, when nothing is at work.
+public func newScratchFolder(within root: URL) -> URL {
+    root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+}
+
 public func stageCopy(of fileURL: URL, into directory: URL) throws -> URL {
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     let destination = directory.appendingPathComponent(UUID().uuidString + ".partial")
