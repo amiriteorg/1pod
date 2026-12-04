@@ -1,6 +1,6 @@
 # 1Pod privacy policy
 
-Last updated 2 December 2026.
+Last updated 4 December 2026.
 
 1Pod does not collect any data. There is no account, no advertising, no analytics and no tracking. We do not run a server that the app talks to, so there is nothing of yours for us to hold.
 
@@ -38,6 +38,17 @@ Playing files on your iPhone uses no network at all.
 - **Camera**, only if you open Camera under Extras. Nothing from it leaves your iPhone.
 - **Files**, for the audio files or folder you pick to import.
 - **Media & Apple Music**, only if you connect your iTunes library under Import. By default 1Pod reads only owned, downloaded, DRM-free songs, audiobooks and playlists stored on your iPhone and plays them locally without copying them. If you also turn on Cloud & Apple Music, iOS's built-in music player streams undownloaded iCloud or Apple Music library tracks on your behalf. Nothing from your library is sent to us.
+
+## On Android
+
+1Pod for Android collects nothing either. It uses the network for the same features, and only when you use them. Cloud & Apple Music does not exist on Android. What is different:
+
+- Nextcloud's app password and your music server's key are encrypted with a key held in the phone's own secure storage (the Android Keystore), on the phone only.
+- 1Pod is left out of Android's cloud backup and of moving to a new phone, so nothing it holds is copied off the phone.
+- **Music and audio** is asked for only if you connect Phone music under Import. 1Pod then reads the songs, audiobooks and playlists on your phone and plays them where they are, without copying them. Nothing from your library is sent anywhere.
+- **Camera** is asked for only if you open Camera under Extras. Nothing from it leaves your phone.
+- Files and folders you import are chosen in Android's own picker, which lets 1Pod read what you pick and nothing else.
+- While music plays, Android shows a notification with the song's name, artist and cover and the controls, as it does for any player.
 
 ## This website
 

@@ -1,6 +1,7 @@
 // The Android app. The rules are in :core; this module is the phone's part: the player on
 // screen, playback, the phone's own music library, and the requests to the listener's servers.
 import java.awt.Image
+import java.awt.RenderingHints
 import java.awt.image.BufferedImage
 
 plugins {
@@ -18,7 +19,22 @@ android {
         minSdk = 29
         targetSdk = 36
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = "1.0"
+    }
+    // Signed only by Scripts/release-android.sh, which reads the password from the Mac's Keychain.
+    // The key is kept outside the repository; see Release/Android.md.
+    val keystore = providers.environmentVariable("ONEPOD_ANDROID_KEYSTORE").orNull
+    val password = providers.environmentVariable("ONEPOD_ANDROID_KEY_PASSWORD").orNull
+    if (keystore != null && password != null) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(keystore)
+                storePassword = password
+                keyAlias = "1pod"
+                keyPassword = password
+                storeType = "PKCS12"
+            }
+        }
     }
     buildFeatures { compose = true }
     buildTypes {
@@ -28,6 +44,7 @@ android {
         }
         release {
             optimization { enable = true }
+            signingConfigs.findByName("release")?.let { signingConfig = it }
         }
     }
     compileOptions {
@@ -97,9 +114,10 @@ val gatherAssets = tasks.register<GatherAssets>("gatherAssets") {
 
 
 /**
- * The other app icons, which Settings › App icon switches between. They are the iPhone's own
- * 1024-pixel icons, scaled at build time to the launcher's largest size; the launcher scales them
- * down for the rest. The default icon is `ic_launcher`.
+ * The app icons: the default one and the others Settings › App icon switches between. They are the
+ * iPhone's own 1024-pixel icons. Android masks an icon to the launcher's shape from a 108 dp layer
+ * of which only the middle 72 dp shows, so each becomes an adaptive icon: the picture filling that
+ * middle, over the colour of its own edge, which shows only when the launcher moves the layers.
  */
 abstract class GatherIcons : DefaultTask() {
     @get:InputFiles abstract val sources: ConfigurableFileCollection
@@ -107,37 +125,63 @@ abstract class GatherIcons : DefaultTask() {
     @get:OutputDirectory abstract val outputDir: DirectoryProperty
 
     @TaskAction fun gather() {
-        val folder = outputDir.get().asFile.resolve("mipmap-xxxhdpi")
-        outputDir.get().asFile.deleteRecursively()
-        folder.mkdirs()
-        val side = 192
-        for ((from, to) in names.get().map { it.substringBefore('|') to it.substringAfter('|') }) {
+        val out = outputDir.get().asFile
+        out.deleteRecursively()
+        val pictures = out.resolve("drawable-nodpi").apply { mkdirs() }
+        val adaptive = out.resolve("mipmap-anydpi").apply { mkdirs() }
+        // 108 dp at the densest screens (4 pixels a dp), with the picture in the middle 72 dp.
+        val layer = 432
+        val shown = 288
+        for ((from, name) in names.get().map { it.substringBefore('|') to it.substringAfter('|') }) {
             val source = javax.imageio.ImageIO.read(project.rootDir.resolve(from))
-            val scaled = BufferedImage(side, side, BufferedImage.TYPE_INT_RGB)
-            val pen = scaled.createGraphics()
-            pen.drawImage(source.getScaledInstance(side, side, Image.SCALE_AREA_AVERAGING), 0, 0, null)
+            val front = BufferedImage(layer, layer, BufferedImage.TYPE_INT_ARGB)
+            val pen = front.createGraphics()
+            pen.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+            val margin = (layer - shown) / 2
+            pen.drawImage(source.getScaledInstance(shown, shown, Image.SCALE_AREA_AVERAGING), margin, margin, null)
             pen.dispose()
-            javax.imageio.ImageIO.write(scaled, "png", folder.resolve(to))
+            javax.imageio.ImageIO.write(front, "png", pictures.resolve("${name}_fg.png"))
+            // The average colour along the picture's edge.
+            var r = 0L; var g = 0L; var b = 0L; var n = 0L
+            for (i in 0 until source.width) for (y in listOf(0, source.height - 1)) {
+                val c = source.getRGB(i, y); r += (c shr 16) and 0xFF; g += (c shr 8) and 0xFF; b += c and 0xFF; n++
+            }
+            for (i in 0 until source.height) for (x in listOf(0, source.width - 1)) {
+                val c = source.getRGB(x, i); r += (c shr 16) and 0xFF; g += (c shr 8) and 0xFF; b += c and 0xFF; n++
+            }
+            val back = BufferedImage(4, 4, BufferedImage.TYPE_INT_RGB)
+            val edge = ((r / n).toInt() shl 16) or ((g / n).toInt() shl 8) or (b / n).toInt()
+            for (x in 0 until 4) for (y in 0 until 4) back.setRGB(x, y, edge)
+            javax.imageio.ImageIO.write(back, "png", pictures.resolve("${name}_bg.png"))
+            adaptive.resolve("$name.xml").writeText(
+                """<?xml version="1.0" encoding="utf-8"?>
+                |<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+                |    <background android:drawable="@drawable/${name}_bg" />
+                |    <foreground android:drawable="@drawable/${name}_fg" />
+                |</adaptive-icon>
+                |""".trimMargin()
+            )
         }
     }
 }
 
 val icons = listOf(
-    "../iOS/1Pod/Assets.xcassets/AppIcon-Night.appiconset/AppIcon-Night.png" to "ic_launcher_night.png",
-    "../iOS/1Pod/Assets.xcassets/AppIcon-Black.appiconset/AppIcon-Black.png" to "ic_launcher_black.png",
-    "../iOS/1Pod/Assets.xcassets/AppIcon-White.appiconset/AppIcon-White.png" to "ic_launcher_white.png",
-    "../iOS/1Pod/Assets.xcassets/AppIcon-Steel.appiconset/AppIcon-Steel.png" to "ic_launcher_steel.png",
-    "../iOS/1Pod/Assets.xcassets/AppIcon-Row.appiconset/AppIcon-Row.png" to "ic_launcher_row.png",
-    "../iOS/1Pod/Assets.xcassets/AppIcon-Cord.appiconset/AppIcon-Cord.png" to "ic_launcher_cord.png",
-    "../iOS/1Pod/Assets.xcassets/AppIcon-Wheel.appiconset/AppIcon-Wheel.png" to "ic_launcher_wheel.png",
-    "../iOS/1Pod/Assets.xcassets/AppIcon-Wheel-Silver.appiconset/AppIcon-Wheel-Silver.png" to "ic_launcher_wheel_silver.png",
-    "../iOS/1Pod/Assets.xcassets/AppIcon-Wheel-Black.appiconset/AppIcon-Wheel-Black.png" to "ic_launcher_wheel_black.png",
-    "../iOS/1Pod/Assets.xcassets/AppIcon-Wheel-Violet.appiconset/AppIcon-Wheel-Violet.png" to "ic_launcher_wheel_violet.png",
-    "../iOS/1Pod/Assets.xcassets/AppIcon-Wheel-Green.appiconset/AppIcon-Wheel-Green.png" to "ic_launcher_wheel_green.png",
-    "../iOS/1Pod/Assets.xcassets/AppIcon-Wheel-Blue.appiconset/AppIcon-Wheel-Blue.png" to "ic_launcher_wheel_blue.png",
-    "../iOS/1Pod/Assets.xcassets/AppIcon-Wheel-Orange.appiconset/AppIcon-Wheel-Orange.png" to "ic_launcher_wheel_orange.png",
-    "../iOS/1Pod/Assets.xcassets/AppIcon-Wheel-Pink.appiconset/AppIcon-Wheel-Pink.png" to "ic_launcher_wheel_pink.png",
-    "../iOS/1Pod/Assets.xcassets/AppIcon-Wheel-Plum.appiconset/AppIcon-Wheel-Plum.png" to "ic_launcher_wheel_plum.png",
+    "../iOS/1Pod/Assets.xcassets/AppIcon.appiconset/AppIcon.png" to "ic_launcher",
+    "../iOS/1Pod/Assets.xcassets/AppIcon-Night.appiconset/AppIcon-Night.png" to "ic_launcher_night",
+    "../iOS/1Pod/Assets.xcassets/AppIcon-Black.appiconset/AppIcon-Black.png" to "ic_launcher_black",
+    "../iOS/1Pod/Assets.xcassets/AppIcon-White.appiconset/AppIcon-White.png" to "ic_launcher_white",
+    "../iOS/1Pod/Assets.xcassets/AppIcon-Steel.appiconset/AppIcon-Steel.png" to "ic_launcher_steel",
+    "../iOS/1Pod/Assets.xcassets/AppIcon-Row.appiconset/AppIcon-Row.png" to "ic_launcher_row",
+    "../iOS/1Pod/Assets.xcassets/AppIcon-Cord.appiconset/AppIcon-Cord.png" to "ic_launcher_cord",
+    "../iOS/1Pod/Assets.xcassets/AppIcon-Wheel.appiconset/AppIcon-Wheel.png" to "ic_launcher_wheel",
+    "../iOS/1Pod/Assets.xcassets/AppIcon-Wheel-Silver.appiconset/AppIcon-Wheel-Silver.png" to "ic_launcher_wheel_silver",
+    "../iOS/1Pod/Assets.xcassets/AppIcon-Wheel-Black.appiconset/AppIcon-Wheel-Black.png" to "ic_launcher_wheel_black",
+    "../iOS/1Pod/Assets.xcassets/AppIcon-Wheel-Violet.appiconset/AppIcon-Wheel-Violet.png" to "ic_launcher_wheel_violet",
+    "../iOS/1Pod/Assets.xcassets/AppIcon-Wheel-Green.appiconset/AppIcon-Wheel-Green.png" to "ic_launcher_wheel_green",
+    "../iOS/1Pod/Assets.xcassets/AppIcon-Wheel-Blue.appiconset/AppIcon-Wheel-Blue.png" to "ic_launcher_wheel_blue",
+    "../iOS/1Pod/Assets.xcassets/AppIcon-Wheel-Orange.appiconset/AppIcon-Wheel-Orange.png" to "ic_launcher_wheel_orange",
+    "../iOS/1Pod/Assets.xcassets/AppIcon-Wheel-Pink.appiconset/AppIcon-Wheel-Pink.png" to "ic_launcher_wheel_pink",
+    "../iOS/1Pod/Assets.xcassets/AppIcon-Wheel-Plum.appiconset/AppIcon-Wheel-Plum.png" to "ic_launcher_wheel_plum",
 )
 
 val gatherIcons = tasks.register<GatherIcons>("gatherIcons") {
