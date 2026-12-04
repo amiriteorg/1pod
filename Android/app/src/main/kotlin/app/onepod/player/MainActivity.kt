@@ -22,7 +22,6 @@ import kotlinx.coroutines.CompletableDeferred
  */
 class MainActivity : ComponentActivity() {
     private val model: AppModel get() = (application as OnePodApplication).model
-    private var asked: CompletableDeferred<Boolean>? = null
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         asked?.complete(granted)
         asked = null
@@ -56,6 +55,15 @@ class MainActivity : ComponentActivity() {
             asked = null
         }
         super.onDestroy()
+    }
+
+    private companion object {
+        /**
+         * The answer the library is waiting for. It belongs to the process, not to one Activity: a
+         * change of configuration while the question is up makes a new Activity, and the system
+         * hands the answer to that one.
+         */
+        var asked: CompletableDeferred<Boolean>? = null
     }
 }
 
