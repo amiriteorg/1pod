@@ -37,6 +37,7 @@ import app.onepod.core.mediaLibraryTrackID
 import java.nio.ByteBuffer
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -90,6 +91,8 @@ class PhoneLibrary(context: Context) {
     var onChange: ((MediaLibraryScan, Boolean) -> Unit)? = null
     /** Called when a cover has been decoded, for whoever shows covers outside the views. */
     var onArrival: (() -> Unit)? = null
+    /** Called with what to tell the listener when a scan could not read the library. */
+    var onFailure: ((String) -> Unit)? = null
 
     /**
      * Set by the Activity: shows the system's request for [permission] and answers whether it was
@@ -196,7 +199,17 @@ class PhoneLibrary(context: Context) {
         scanJob?.cancel()
         loading = true
         scanJob = scope.launch {
-            val result = withContext(Dispatchers.IO) { performScan() }
+            val result = try {
+                withContext(Dispatchers.IO) { performScan() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                // The media store refused or broke off, as it can while storage is busy or access
+                // is being taken back. What was read before stays, and the app keeps running.
+                loading = false
+                onFailure?.invoke("Could not read Phone music.")
+                return@launch
+            }
             PageClock.settled()
             ensureActive()
             apply(result, userRequested)

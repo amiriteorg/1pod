@@ -549,6 +549,7 @@ class AppModel(context: Context) {
         phoneLibrary.onArrival = { publishNowPlaying() }
         podcasts.onCover = { publishNowPlaying() }
         phoneLibrary.onChange = { scan, userRequested -> mediaLibraryUpdated(scan, userRequested) }
+        phoneLibrary.onFailure = { text -> notice = text }
         // The home menu has a Music server row while the listener is signed in to one.
         updateSettings { it.copy(server = server.account != null) }
         server.onAccountChange = {
