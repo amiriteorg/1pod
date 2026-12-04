@@ -65,11 +65,12 @@ class PlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
         remote = RemotePlayer(player)
-        val builder = MediaSession.Builder(this, remote)
-        packageManager.getLaunchIntentForPackage(packageName)?.let { open ->
-            builder.setSessionActivity(PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
-        }
-        session = builder.build()
+        // A tap on the notification or the lock screen opens the player itself. The launch intent
+        // would name the icon alias enabled now, which Settings › App icon can disable later.
+        val open = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        session = MediaSession.Builder(this, remote)
+            .setSessionActivity(PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+            .build()
         PlaybackHub.serviceCreated(this)
     }
 
