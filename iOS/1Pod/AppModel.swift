@@ -625,6 +625,7 @@ final class AppModel {
                 if let fraction = podcasts.progress[episode.id] {
                     return LCDRow(title: episode.title, hint: "\(Int(fraction * 100))%", progress: fraction)
                 }
+                if podcasts.isWaiting(episode) { return LCDRow(title: episode.title, hint: "Waiting") }
                 if let kept = ownedTrack(for: episode) { return LCDRow(title: episode.title, hint: listenHint(kept.id)) }
                 return LCDRow(title: episode.title, hint: episodeHint(episode))
             }
@@ -1290,8 +1291,8 @@ final class AppModel {
         // The episode chosen last plays when it arrives, also one chosen again while it is on its
         // way. Asked for twice, it is still downloaded once.
         playWhenDownloaded = episode.id
-        notice = "Downloading \(episode.title)"
         podcasts.download(episode, from: show)
+        notice = podcasts.isWaiting(episode) ? "\(episode.title) is in line to download." : "Downloading \(episode.title)"
     }
 
     /// A finished download becomes an owned file in the library, under Podcasts and the show's name.

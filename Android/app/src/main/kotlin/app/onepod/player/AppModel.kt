@@ -819,6 +819,7 @@ class AppModel(context: Context) {
                 val kept = ownedTrack(episode)
                 when {
                     fraction != null -> LCDRow(title = episode.title, hint = "${(fraction * 100).toInt()}%", progress = fraction)
+                    podcasts.isWaiting(episode) -> LCDRow(title = episode.title, hint = "Waiting")
                     kept != null -> LCDRow(title = episode.title, hint = listenHint(kept.id))
                     else -> LCDRow(title = episode.title, hint = episodeHint(episode))
                 }
@@ -1490,8 +1491,8 @@ class AppModel(context: Context) {
         // The episode chosen last plays when it arrives, also one chosen again while it is on its
         // way. Asked for twice, it is still downloaded once.
         playWhenDownloaded = episode.id
-        notice = "Downloading ${episode.title}"
         podcasts.download(episode, show)
+        notice = if (podcasts.isWaiting(episode)) "${episode.title} is in line to download." else "Downloading ${episode.title}"
     }
 
     /** A finished download becomes an owned file in the library, under Podcasts and the show's name. */

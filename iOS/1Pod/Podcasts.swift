@@ -51,7 +51,10 @@ final class PodcastLibrary {
     @ObservationIgnored private lazy var downloader = Downloader { [weak self] event in
         MainActor.assumeIsolated { self?.handle(event) }
     }
-    @ObservationIgnored private var active: [String: (episode: PodcastEpisode, show: PodcastRef)] = [:]
+    /// Episodes chosen for download, in the order chosen. Three download at once and the rest wait
+    /// their turn: the system lets four connections to one server run at once, and a download kept
+    /// waiting behind them for longer than its timeout failed without having started.
+    private var line = DownloadLine<(episode: PodcastEpisode, show: PodcastRef)>(lanes: 3)
 
     private struct Saved: Codable {
         var subscriptions: [PodcastShow] = []
@@ -235,12 +238,29 @@ final class PodcastLibrary {
         save()
     }
 
+    /// Downloads an episode, or puts it in line when three are downloading. One already on its way
+    /// or in line is not asked for again.
     func download(_ episode: PodcastEpisode, from show: PodcastRef) {
-        guard progress[episode.id] == nil else { return }
+        if case .started(let entry) = line.add(episode.id, (episode, show)) { start(entry) }
+    }
+
+    /// Whether an episode is waiting for its turn to download.
+    func isWaiting(_ episode: PodcastEpisode) -> Bool {
+        line.isWaiting(episode.id)
+    }
+
+    private func start(_ entry: DownloadLine<(episode: PodcastEpisode, show: PodcastRef)>.Entry) {
+        let episode = entry.job.episode
         progress[episode.id] = 0
-        active[episode.id] = (episode, show)
         let name = UUID().uuidString + "-" + episodeFileName(title: episode.title, audio: episode.audio)
         downloader.start(id: episode.id, request: Self.request(secureURL(episode.audio)), destination: scratch.appendingPathComponent(name))
+    }
+
+    /// Takes a download that ended out of the line, and starts the next in its place.
+    private func ended(_ id: String) -> (episode: PodcastEpisode, show: PodcastRef)? {
+        guard let entry = line.running.first(where: { $0.key == id }) else { return nil }
+        for next in line.finish(entry.ticket) { start(next) }
+        return entry.job
     }
 
     private func handle(_ event: Downloader.Event) {
@@ -249,12 +269,12 @@ final class PodcastLibrary {
             if let current = progress[id], fraction - current >= 0.01 { progress[id] = fraction }
         case .finished(let id, let url):
             progress[id] = nil
-            guard let item = active.removeValue(forKey: id) else { return }
+            guard let item = ended(id) else { return }
             onDownloaded?(item.episode, item.show, url)
             try? FileManager.default.removeItem(at: url)
         case .failed(let id):
             progress[id] = nil
-            if let item = active.removeValue(forKey: id) { onFailed?(item.episode) }
+            if let item = ended(id) { onFailed?(item.episode) }
         }
     }
 
