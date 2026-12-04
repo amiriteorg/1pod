@@ -446,7 +446,7 @@ class MusicServer internal constructor(
         into.mkdirs()
         val suffix = song.suffix.filter { Character.isLetterOrDigit(it) || isNumber(it) }
         val destination = File(into, UUID.randomUUID().toString().uppercase() + "." + suffix.ifEmpty { "mp3" })
-        val status = Requests.download(url, destination, headers = headers, timeout = timeout)
+        val status = Requests.download(url, destination, headers = headers, timeout = timeout, sameServer = true)
         if (status != 200) {
             destination.delete()
             throw IOException("The server answered $status.")
@@ -455,7 +455,7 @@ class MusicServer internal constructor(
     }
 
     /** One request with what goes with every request here. */
-    private suspend fun send(url: String): WebReply = Requests.data(url, headers = headers, timeout = timeout)
+    private suspend fun send(url: String): WebReply = Requests.data(url, headers = headers, timeout = timeout, sameServer = true)
 
     companion object {
         /** How many covers are asked of the server at once. More would only wait in line there. */

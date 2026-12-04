@@ -34,6 +34,8 @@ final class CloudLibrary {
     /// Files being fetched now, by their path on the server.
     @ObservationIgnored private var fetching: [String: Task<URL, Error>] = [:]
     @ObservationIgnored private let cache: URL
+    /// Every request goes through this, so a redirect is followed only on the same server.
+    @ObservationIgnored private let session = URLSession(configuration: .default, delegate: SameServerRedirects(), delegateQueue: nil)
 
     init() {
         cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("1Pod-nextcloud", isDirectory: true)
@@ -61,7 +63,7 @@ final class CloudLibrary {
             begin.httpMethod = "POST"
             // Nextcloud lists this under Devices & sessions, so the listener can recognise and revoke it.
             begin.setValue("1Pod (\(UIDevice.current.model))", forHTTPHeaderField: "User-Agent")
-            guard let (data, _) = try? await URLSession.shared.data(for: begin), let flow = parseCloudLoginStart(data, server: server) else {
+            guard let (data, _) = try? await session.data(for: begin), let flow = parseCloudLoginStart(data, server: server) else {
                 note = "Could not reach a Nextcloud server at that address."
                 return
             }
@@ -75,7 +77,7 @@ final class CloudLibrary {
             for _ in 0..<600 {
                 try? await Task.sleep(for: .seconds(2))
                 if Task.isCancelled { return }
-                guard let (reply, response) = try? await URLSession.shared.data(for: poll),
+                guard let (reply, response) = try? await session.data(for: poll),
                       (response as? HTTPURLResponse)?.statusCode == 200,
                       let found = parseCloudLoginResult(reply, server: server)
                 else { continue }
@@ -135,7 +137,7 @@ final class CloudLibrary {
         request.setValue("application/xml", forHTTPHeaderField: "Content-Type")
         request.setValue(account.authorization, forHTTPHeaderField: "Authorization")
         request.httpBody = cloudListingBody
-        guard let (data, response) = try? await URLSession.shared.data(for: request), (response as? HTTPURLResponse)?.statusCode == 207 else { return nil }
+        guard let (data, response) = try? await session.data(for: request), (response as? HTTPURLResponse)?.statusCode == 207 else { return nil }
         let folder = await Task.detached { parseCloudFolder(data, account: account, path: path) }.value
         pictures[path] = folder.pictures
         return folder.items
@@ -230,7 +232,7 @@ final class CloudLibrary {
         guard let account else { return nil }
         var request = URLRequest(url: cloudFilesURL(account: account, path: picture.path), timeoutInterval: 30)
         request.setValue(account.authorization, forHTTPHeaderField: "Authorization")
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await session.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               data.count < EmbeddedArtwork.maxBytes
         else { return nil }
@@ -270,10 +272,11 @@ final class CloudLibrary {
         if FileManager.default.fileExists(atPath: destination.path) { return destination }
         if let running = fetching[item.path] { return try await running.value }
         guard let account else { throw URLError(.userAuthenticationRequired) }
+        let session = session
         let fetch = Task { () throws -> URL in
             var request = URLRequest(url: cloudFilesURL(account: account, path: item.path), timeoutInterval: 60)
             request.setValue(account.authorization, forHTTPHeaderField: "Authorization")
-            let (temporary, response) = try await URLSession.shared.download(for: request)
+            let (temporary, response) = try await session.download(for: request)
             guard (response as? HTTPURLResponse)?.statusCode == 200 else {
                 try? FileManager.default.removeItem(at: temporary)
                 throw URLError(.badServerResponse)
@@ -303,6 +306,19 @@ final class CloudLibrary {
 }
 
 /// The account lives in the keychain, on this device only, and is not part of any backup that leaves it.
+/// Follows a redirect only to HTTPS on the host the request was sent to. Anywhere else the
+/// redirect itself is the answer, which every caller takes as a failure, so the password or token a
+/// request carries for the listener's server is never sent to another.
+final class SameServerRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        guard let next = request.url, let asked = task.originalRequest?.url, sameServer(next, asked) else {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
+    }
+}
+
 private enum CloudKeychain {
     private static let query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,

@@ -38,6 +38,9 @@ final class MusicServer {
 
     @ObservationIgnored private let cache: URL
     @ObservationIgnored private let session: URLSession
+    /// For a station's own address, which is not the server's: its redirects lead where they lead.
+    /// Nothing about the account goes with it.
+    @ObservationIgnored private let stations: URLSession
     @ObservationIgnored private let covers = CoverCache(megabytes: 48)
     @ObservationIgnored private var coverAsked: Set<String> = []
     /// Covers waiting for the server, the newest last. The newest is what is on screen now, so it goes first.
@@ -56,7 +59,9 @@ final class MusicServer {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 30
         configuration.httpAdditionalHeaders = ["User-Agent": "1Pod (\(UIDevice.current.model))"]
-        session = URLSession(configuration: configuration)
+        // A redirect is followed only on the same server: every address carries the token.
+        session = URLSession(configuration: configuration, delegate: SameServerRedirects(), delegateQueue: nil)
+        stations = URLSession(configuration: configuration)
         account = ServerKeychain.load()
     }
 
@@ -249,7 +254,7 @@ final class MusicServer {
     /// The addresses in a list a station points at, such as a .pls or .m3u file, or nothing when
     /// it is not one. The station is asked, not the server, and only the start of the answer is read.
     func addresses(inListAt url: URL) async -> [URL] {
-        guard url.scheme == "https", let (bytes, response) = try? await session.bytes(from: url) else { return [] }
+        guard url.scheme == "https", let (bytes, response) = try? await stations.bytes(from: url) else { return [] }
         // A station that answers with sound instead would go on for ever.
         defer { bytes.task.cancel() }
         guard let reply = response as? HTTPURLResponse, reply.statusCode == 200,

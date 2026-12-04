@@ -44,6 +44,19 @@ class MusicServerTests {
         assertNull(musicServerURL("https://"))
     }
 
+    @Test fun testARedirectIsFollowedOnlyToTheSameServer() {
+        val asked = "https://music.example.org/rest/ping.view?u=me&t=token"
+        fun follows(text: String) = sameServer(text, asked)
+        assertTrue(follows("https://music.example.org/rest/ping"))
+        assertTrue(follows("https://MUSIC.example.org/navidrome/rest/ping"), "the host in any case")
+        assertFalse(follows("http://music.example.org/rest/ping"), "not over plain HTTP")
+        assertFalse(follows("https://elsewhere.example.net/collect"))
+        assertFalse(follows("https://example.org/rest/ping"), "not the domain above it")
+        assertFalse(follows("https://music.example.org.elsewhere.net/rest/ping"))
+        assertFalse(follows("https://me:token@elsewhere.example.net/"))
+        assertFalse(follows("ftp://music.example.org/rest/ping"))
+    }
+
     @Test fun testThePasswordIsTurnedIntoATokenAndNotKept() {
         // The example from the API's own documentation: password "sesame", salt "c19b2d".
         val made = assertNotNull(ServerAccount.of(server = account.server, user = " ana ", password = "sesame", salt = "c19b2d"))

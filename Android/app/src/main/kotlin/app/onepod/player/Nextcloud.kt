@@ -170,7 +170,7 @@ class CloudLibrary internal constructor(
             try {
                 // Nextcloud lists this under Devices & sessions, so the listener can recognise and revoke it.
                 val begin = tryOrNull {
-                    Requests.data(cloudLoginStartURL(server), "POST", listOf(userAgent), ByteArray(0), timeout = 20.0)
+                    Requests.data(cloudLoginStartURL(server), "POST", listOf(userAgent), ByteArray(0), timeout = 20.0, sameServer = true)
                 }
                 val flow = begin?.let { parseCloudLoginStart(it.body, server) }
                 if (flow == null) {
@@ -184,7 +184,7 @@ class CloudLibrary internal constructor(
                 // The server keeps the sign-in open for twenty minutes.
                 repeat(600) {
                     delay(2000)
-                    val reply = tryOrNull { Requests.data(flow.poll, "POST", form, token, timeout = 20.0) }
+                    val reply = tryOrNull { Requests.data(flow.poll, "POST", form, token, timeout = 20.0, sameServer = true) }
                     if (reply == null || reply.status != 200) return@repeat
                     val found = parseCloudLoginResult(reply.body, server) ?: return@repeat
                     keychain.save(found)
@@ -245,7 +245,7 @@ class CloudLibrary internal constructor(
             "Content-Type" to "application/xml",
             "Authorization" to account.authorization,
         )
-        val reply = tryOrNull { Requests.data(cloudFilesURL(account, path), "PROPFIND", headers, cloudListingBody, timeout = 30.0) }
+        val reply = tryOrNull { Requests.data(cloudFilesURL(account, path), "PROPFIND", headers, cloudListingBody, timeout = 30.0, sameServer = true) }
         if (reply == null || reply.status != 207) return null
         val folder = withContext(Dispatchers.Default) { parseCloudFolder(reply.body, account, path) }
         pictures[path] = folder.pictures
@@ -352,6 +352,7 @@ class CloudLibrary internal constructor(
                 headers = listOf(userAgent, "Authorization" to account.authorization),
                 timeout = 30.0,
                 limit = EmbeddedArtwork.maxBytes - 1,
+                sameServer = true,
             )
         }
         if (reply == null || reply.status != 200) return null
@@ -396,6 +397,7 @@ class CloudLibrary internal constructor(
                     destination,
                     headers = listOf(userAgent, "Authorization" to account.authorization),
                     timeout = 60.0,
+                    sameServer = true,
                 )
                 if (status != 200) {
                     destination.delete()
