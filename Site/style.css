@@ -156,6 +156,7 @@ footer a { text-underline-offset: 3px; }
 .text p, .text li { color: #d9d7dc; }
 .text li { margin-bottom: 6px; }
 .text a { text-underline-offset: 3px; }
+.text code { font-size: 0.86em; overflow-wrap: anywhere; color: var(--text); }
 .text table { width: 100%; border-collapse: collapse; margin: 14px 0; font-size: 17px; }
 .text th, .text td { text-align: left; vertical-align: top; padding: 9px 12px 9px 0; border-top: 1px solid var(--rule); color: #d9d7dc; }
 .text th { color: var(--text); font-weight: 600; }
