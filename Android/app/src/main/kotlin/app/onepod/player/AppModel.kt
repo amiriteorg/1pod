@@ -257,6 +257,15 @@ class AppModel(context: Context) {
     /** Stations whose answer has been looked at for a list already. */
     private val radioInspected = HashSet<String>()
     private var tuning: Job? = null
+
+    /**
+     * Goes up whenever the listener starts something: a song, a station, a skip. A start that waits
+     * for a file or for a station's list goes ahead only if nothing was started meanwhile.
+     */
+    private var startTicket = 0
+
+    /** A Nextcloud file being fetched to be played. */
+    private var pendingStart: Job? = null
     private var lastReconnect = 0L
 
     /** What the station says it is playing. */
@@ -988,6 +997,20 @@ class AppModel(context: Context) {
     }
 
     /**
+     * The listener started something. A start still waiting for a file, a station's list or an
+     * episode's download is let go, so it cannot take over when it arrives.
+     */
+    private fun newStart(): Int {
+        startTicket += 1
+        pendingStart?.cancel()
+        pendingStart = null
+        tuning?.cancel()
+        tuning = null
+        playWhenDownloaded = null
+        return startTicket
+    }
+
+    /**
      * Shuffle was switched while a list plays. The song playing goes on; what follows it is the
      * rest of its list in the new order, or back in the order it was shown.
      */
@@ -1700,7 +1723,8 @@ class AppModel(context: Context) {
             return
         }
         // The episode chosen last plays when it arrives, also one chosen again while it is on its
-        // way. Asked for twice, it is still downloaded once.
+        // way. Asked for twice, it is still downloaded once. Anything started meanwhile wins.
+        newStart()
         playWhenDownloaded = episode.id
         podcasts.download(episode, show)
         notice = if (podcasts.isWaiting(episode)) "${episode.title} is in line to download." else "Downloading ${episode.title}"
@@ -2599,12 +2623,15 @@ class AppModel(context: Context) {
         }
         // The address is a list that names the stream. It is read before anything plays.
         notice = "Tuning to ${station.name}…"
+        val ticket = newStart()
         tuning = task {
             var choices = emptyList<String>()
             for (url in direct) {
                 if (choices.isNotEmpty()) break
                 choices = server.addresses(inListAt = url)
             }
+            // Something else was started meanwhile, or the listener signed out: this station is let go.
+            if (startTicket != ticket || server.account == null) return@task
             notice = ""
             radioInspected.add(track.id.rawValue)
             // Where the list could not be read, the player is given it as it is.
@@ -2824,6 +2851,8 @@ class AppModel(context: Context) {
                 folderLine = folderLine.clear().first
                 cloudJob?.cancel()
                 cloudJob = null
+                pendingStart?.cancel()
+                pendingStart = null
                 // A file from Nextcloud that is still loaded is put away, as a song from the music
                 // server is: its copy on the phone went with the account.
                 val fromCloud = playback.track?.let { cloudTracks[it.id.rawValue] != null } ?: false
@@ -2867,8 +2896,13 @@ class AppModel(context: Context) {
     private fun playCloud(item: CloudItem, siblings: List<CloudItem>) {
         notice = if (cloud.isLocal(item)) "" else "Fetching ${item.name}"
         cloudSiblings = siblings
-        task {
+        val ticket = newStart()
+        pendingStart = task {
             val file = tryOrNull { cloud.file(item) }
+            // Something else was started while it came, or the listener signed out: it does not
+            // take over. It stays fetched, for when it is chosen again.
+            if (startTicket != ticket || cloud.account == null) return@task
+            pendingStart = null
             val track = file?.let { cloudTrack(item, it) }
             if (file == null || track == null) {
                 notice = "Could not fetch ${item.name}."
@@ -3315,6 +3349,7 @@ class AppModel(context: Context) {
             }
             request is TransportRequest.Play -> {
                 val id = request.id
+                newStart()
                 stayAwake()
                 // A track plays on through the list it was chosen from, in the order Shuffle gives.
                 val source = queueForNextPlay
@@ -3387,6 +3422,7 @@ class AppModel(context: Context) {
                 }
             }
             request is TransportRequest.Skip -> {
+                newStart()
                 stayAwake()
                 recordBookProgress(force = true)
                 if (request.delta > 0) countIfHeard()

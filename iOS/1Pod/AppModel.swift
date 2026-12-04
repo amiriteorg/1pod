@@ -79,6 +79,11 @@ final class AppModel {
     /// Stations whose answer has been looked at for a list already.
     @ObservationIgnored private var radioInspected: Set<String> = []
     @ObservationIgnored private var tuning: Task<Void, Never>?
+    /// Goes up whenever the listener starts something: a song, a station, a skip. A start that waits
+    /// for a file or for a station's list goes ahead only if nothing was started meanwhile.
+    @ObservationIgnored private var startTicket = 0
+    /// A Nextcloud file being fetched to be played.
+    @ObservationIgnored private var pendingStart: Task<Void, Never>?
     @ObservationIgnored private var lastReconnect = Date.distantPast
     /// What the station says it is playing.
     private(set) var radioTitle = ""
@@ -796,6 +801,19 @@ final class AppModel {
         send(.play(track.id))
     }
 
+    /// The listener started something. A start still waiting for a file, a station's list or an
+    /// episode's download is let go, so it cannot take over when it arrives.
+    @discardableResult
+    private func newStart() -> Int {
+        startTicket += 1
+        pendingStart?.cancel()
+        pendingStart = nil
+        tuning?.cancel()
+        tuning = nil
+        playWhenDownloaded = nil
+        return startTicket
+    }
+
     /// Shuffle was switched while a list plays. The song playing goes on; what follows it is the
     /// rest of its list in the new order, or back in the order it was shown.
     private func reorderQueue() {
@@ -1481,7 +1499,8 @@ final class AppModel {
             return
         }
         // The episode chosen last plays when it arrives, also one chosen again while it is on its
-        // way. Asked for twice, it is still downloaded once.
+        // way. Asked for twice, it is still downloaded once. Anything started meanwhile wins.
+        newStart()
         playWhenDownloaded = episode.id
         podcasts.download(episode, from: show)
         notice = podcasts.isWaiting(episode) ? "\(episode.title) is in line to download." : "Downloading \(episode.title)"
@@ -2512,10 +2531,12 @@ final class AppModel {
         }
         // The address is a list that names the stream. It is read before anything plays.
         notice = "Tuning to \(station.name)…"
+        let ticket = newStart()
         tuning = Task { [weak self] in
             var choices: [URL] = []
             for url in direct where choices.isEmpty { choices = await self?.server.addresses(inListAt: url) ?? [] }
-            guard let self, !Task.isCancelled else { return }
+            // Something else was started meanwhile, or the listener signed out: this station is let go.
+            guard let self, !Task.isCancelled, self.startTicket == ticket, self.server.account != nil else { return }
             self.notice = ""
             self.radioInspected.insert(track.id.rawValue)
             // Where the list could not be read, the player is given it as it is.
@@ -2711,6 +2732,8 @@ final class AppModel {
             folderLine.clear()
             cloudJob?.cancel()
             cloudJob = nil
+            pendingStart?.cancel()
+            pendingStart = nil
             // A file from Nextcloud that is still loaded is put away, as a song from the music
             // server is: its copy on the phone went with the account.
             let fromCloud = playback.track.map { cloudTracks[$0.id.rawValue] != nil } ?? false
@@ -2754,8 +2777,14 @@ final class AppModel {
     private func playCloud(_ item: CloudItem, among siblings: [CloudItem]) {
         notice = cloud.isLocal(item) ? "" : "Fetching \(item.name)"
         cloudSiblings = siblings
-        Task {
-            guard let file = try? await cloud.file(for: item), let track = cloudTrack(item, file: file) else {
+        let ticket = newStart()
+        pendingStart = Task {
+            let file = try? await cloud.file(for: item)
+            // Something else was started while it came, or the listener signed out: it does not
+            // take over. It stays fetched, for when it is chosen again.
+            guard startTicket == ticket, !Task.isCancelled, cloud.account != nil else { return }
+            pendingStart = nil
+            guard let file, let track = cloudTrack(item, file: file) else {
                 notice = "Could not fetch \(item.name)."
                 return
             }
@@ -3161,6 +3190,7 @@ final class AppModel {
                 return
             }
         case .play(let id):
+            newStart()
             stayAwake()
             // A track plays on through the list it was chosen from, in the order Shuffle gives.
             let source = queueForNextPlay
@@ -3225,6 +3255,7 @@ final class AppModel {
                 recordBookProgress(force: true)
             }
         case .skip(let delta):
+            newStart()
             stayAwake()
             recordBookProgress(force: true)
             if delta > 0 { countIfHeard() }
