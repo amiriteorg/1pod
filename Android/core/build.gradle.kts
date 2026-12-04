@@ -10,6 +10,9 @@ kotlin { jvmToolchain(17) }
 
 dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
+    // The library index. Bundles its own SQLite, as the iPhone app does, and runs the same code on
+    // Android and on the JVM.
+    implementation("androidx.sqlite:sqlite-bundled:2.7.1")
     testImplementation(kotlin("test-junit"))
     testImplementation("junit:junit:4.13.2")
 }
