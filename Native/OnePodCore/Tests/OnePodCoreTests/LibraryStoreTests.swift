@@ -45,11 +45,61 @@ final class LibraryStoreTests: XCTestCase {
         let second = try store.import([file])
         XCTAssertEqual(first.added, second.duplicates)
         XCTAssertEqual(try store.ownedTracks().count, 1)
+        // A new modification time on the same bytes is still the same file.
         let renamedTime = ImportSource(relativePath: "glass.mp3", modifiedAtMillis: 99, fileURL: file.fileURL)
         let third = try store.import([renamedTime])
-        XCTAssertEqual(third.added.count, 1)
+        XCTAssertEqual(third.duplicates, first.added)
+        // Another file at that path is another track.
+        let replaced = ImportSource(relativePath: "glass.mp3", modifiedAtMillis: 120, fileURL: Fixture.audio.appendingPathComponent("orbit.flac"))
+        let fourth = try store.import([replaced])
+        XCTAssertEqual(fourth.added.count, 1)
         XCTAssertEqual(try store.ownedTracks().count, 2)
-        XCTAssertNotEqual(third.added[0], first.added[0])
+        XCTAssertNotEqual(fourth.added[0], first.added[0])
+    }
+
+    func testTheSameFileUnderAnotherPathIsAlreadyInTheLibrary() throws {
+        let root = try Fixture.makeRoot()
+        let store = try LibraryStore(root: root)
+        // A folder added from Nextcloud, then the folder above it: the same file, one level deeper.
+        let first = try store.import([source("Rips/glass.mp3", file: "glass.mp3", modified: 10)])
+        let second = try store.import([source("Music/Rips/glass.mp3", file: "glass.mp3", modified: 20)])
+        XCTAssertEqual(second.duplicates, first.added)
+        XCTAssertEqual(importNotice(second), "1 already in your collection")
+        XCTAssertEqual(try store.ownedTracks().map(\.id), first.added)
+
+        // A song from Nextcloud, and the same song kept from the music server, filed by its names.
+        let shout = AudioTags(title: "Shout", artist: "Tears for Fears", album: "Songs from the Big Chair", disc: 1, trackNumber: 1)
+        let flac = Fixture.audio.appendingPathComponent("orbit.flac")
+        let cloud = try store.import([ImportSource(relativePath: "Big Chair/01 Shout.flac", modifiedAtMillis: 5, fileURL: flac, tags: shout)])
+        XCTAssertEqual(cloud.added.count, 1)
+        let kept = try store.import([ImportSource(relativePath: "Tears for Fears/Songs from the Big Chair/01 Shout.flac", modifiedAtMillis: 0, fileURL: flac, tags: shout)])
+        XCTAssertEqual(kept.duplicates, cloud.added)
+        // Other bytes with the same names are another file, and so are the same bytes named otherwise.
+        let mp3 = Fixture.audio.appendingPathComponent("glass.mp3")
+        XCTAssertEqual(try store.import([ImportSource(relativePath: "Big Chair/01 Shout.mp3", modifiedAtMillis: 5, fileURL: mp3, tags: shout)]).added.count, 1)
+        var live = shout
+        live.title = "Shout (Live)"
+        XCTAssertEqual(try store.import([ImportSource(relativePath: "Live/01 Shout.flac", modifiedAtMillis: 5, fileURL: flac, tags: live)]).added.count, 1)
+        XCTAssertEqual(try store.ownedTracks().count, 4)
+
+        // When the library's own file is gone, the new one is not turned away.
+        try FileManager.default.removeItem(at: store.fileURL(for: first.added[0]))
+        let again = try store.import([source("Elsewhere/Rips/glass.mp3", file: "glass.mp3", modified: 30)])
+        XCTAssertEqual(again.added.count, 1)
+        XCTAssertEqual(try store.ownedTracks().filter { $0.title == "glass" && $0.available }.map(\.id), again.added)
+    }
+
+    func testAFileAlreadyInTheLibraryTakesTheCoverItCameWith() throws {
+        let root = try Fixture.makeRoot()
+        let store = try LibraryStore(root: root)
+        let first = try XCTUnwrap(store.import([source("Rips/glass.mp3", file: "glass.mp3", modified: 10)]).added.first)
+        XCTAssertEqual(try store.hasArtwork(first), false)
+        // Picked again from the folder above, where a cover lies beside it.
+        var tags = readTags(file: Fixture.audio.appendingPathComponent("glass.mp3"))
+        tags.artwork = try XCTUnwrap(EmbeddedArtwork(mime: "", bytes: Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3])))
+        let again = try store.import([ImportSource(relativePath: "Music/Rips/glass.mp3", modifiedAtMillis: 10, fileURL: Fixture.audio.appendingPathComponent("glass.mp3"), tags: tags)])
+        XCTAssertEqual(again.duplicates, [first])
+        XCTAssertEqual(try store.hasArtwork(first), true)
     }
 
     func testInterruptedImportRecoversOrDisappears() throws {

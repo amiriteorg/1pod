@@ -517,6 +517,8 @@ class LibraryStore internal constructor(
             ON tracks(relative_path, byte_length, modified_millis);
             """.trimIndent(),
         )
+        // Finds a file the library has under another path. Without it every import read every row.
+        sql.execute("CREATE INDEX IF NOT EXISTS tracks_size ON tracks(byte_length);")
         sql.execute(
             """
             CREATE TABLE IF NOT EXISTS artwork (
@@ -585,11 +587,18 @@ class LibraryStore internal constructor(
             val settledRow = settled.firstOrNull()
             if (settledRow != null && settledRow[1].optionalString == null) return ImportItemResult.Duplicate(id)
         }
+        // Read before the file moves: a staged copy is gone from where it was once it is taken.
+        val tags = source.tags ?: readTags(file = source.file)
+        val described = describeTrack(source.relativePath, tags)
+        // The same file under another path: a folder added again from the folder above it, or a
+        // song that came in another way before. A cover it brings goes to a track that has none.
+        sameFile(counted, described)?.let { id ->
+            if (tags.artwork != null && hasArtwork(id) != true) rememberArtwork(tags.artwork, id)
+            return ImportItemResult.Duplicate(id)
+        }
         val id = mintID()
         val partialName = "incoming/${id.rawValue}.partial"
         val finalName = "owned/${id.rawValue}.${format.rawValue}"
-        // Read before the file moves: a staged copy is gone from where it was once it is taken.
-        val tags = source.tags ?: readTags(file = source.file)
         val byteLength = try {
             if (source.staged) files.adoptPartial(source.file, partialName) else files.writePartial(source.file, partialName)
         } catch (error: Exception) {
@@ -601,7 +610,6 @@ class LibraryStore internal constructor(
             throw ImportFailure(ImportFailureReason.unreadable)
         }
         if (crashAt == CrashPoint.afterPartial) throw LibraryError.Interrupted
-        val described = describeTrack(source.relativePath, tags)
         val addedAt = System.currentTimeMillis()
         sql.run(
             """
@@ -624,6 +632,31 @@ class LibraryStore internal constructor(
         sql.run("UPDATE tracks SET pending_partial = NULL WHERE id = ?", listOf(Bind.Text(id.rawValue)))
         rememberArtwork(tags.artwork, id)
         return ImportItemResult.Added(id)
+    }
+
+    /**
+     * The track the library already holds for a file at another path: one of the same size, with
+     * the same title, artist, album, disc and number as the file's tags describe. A track whose
+     * own file is gone does not count, so the new file can take its place.
+     */
+    private fun sameFile(byteLength: Long, described: DescribedTrack): TrackID? {
+        val rows = sql.query(
+            """
+            SELECT id, stored_name FROM tracks
+            WHERE byte_length = ? AND title = ? AND artist = ? AND album = ? AND disc = ? AND track_number = ?
+              AND pending_partial IS NULL
+            ORDER BY added_at
+            """.trimIndent(),
+            listOf(
+                Bind.Integer(byteLength), Bind.Text(described.title), Bind.Text(described.artist), Bind.Text(described.album),
+                Bind.Integer(described.disc.toLong()), Bind.Integer(described.trackNumber.toLong()),
+            ),
+        )
+        for (row in rows) {
+            if (!files.exists(row[1].string)) continue
+            TrackID.of(row[0].string)?.let { return it }
+        }
+        return null
     }
 
     private fun rememberArtwork(found: EmbeddedArtwork?, id: TrackID) {
