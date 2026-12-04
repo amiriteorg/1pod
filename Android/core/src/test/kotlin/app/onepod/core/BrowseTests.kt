@@ -1,0 +1,244 @@
+package app.onepod.core
+
+import java.io.ByteArrayOutputStream
+import java.io.File
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+// Ported from Native/OnePodCore/Tests/OnePodCoreTests/BrowseTests.swift.
+
+class BrowseTests {
+    // MARK: Genre and compilation in tags
+
+    @Test fun testGenresAreReadTheWayTaggersWriteThem() {
+        assertEquals("Rock", cleanGenre("Rock"))
+        assertEquals("Rock", cleanGenre("(17)"))
+        assertEquals("Rock", cleanGenre("17"))
+        assertEquals("Classic", cleanGenre("(17)Classic"), "the name after the number is the one meant")
+        assertEquals("Pop", cleanGenre("(13)(17)"))
+        assertEquals("Indie", cleanGenre("Indie\u0000Folk"), "several genres: the first")
+        assertEquals("Jazz", cleanGenre(" Jazz ; Soul"))
+        assertEquals("Remix", cleanGenre("RX"))
+        assertEquals("Cover", cleanGenre("(CR)"))
+        assertEquals("R&B/Soul", cleanGenre("R&B/Soul"), "a slash is part of a genre's name")
+        assertNull(cleanGenre("  "))
+        assertNull(cleanGenre("(255)"), "a number past the list is no genre")
+    }
+
+    private fun frame(id: String, text: String): ByteArray {
+        val body = byteArrayOf(3) + text.toByteArray(Charsets.UTF_8) + byteArrayOf(0)
+        val size = body.size
+        val header = id.toByteArray(Charsets.UTF_8) + byteArrayOf(
+            (size ushr 24).toByte(), ((size shr 16) and 0xFF).toByte(), ((size shr 8) and 0xFF).toByte(), (size and 0xFF).toByte(), 0, 0,
+        )
+        return header + body
+    }
+
+    private fun id3(frames: ByteArray, version: Int = 3): ByteArray {
+        val size = frames.size
+        val synchsafe = byteArrayOf(((size shr 21) and 0x7F).toByte(), ((size shr 14) and 0x7F).toByte(), ((size shr 7) and 0x7F).toByte(), (size and 0x7F).toByte())
+        return "ID3".toByteArray(Charsets.UTF_8) + byteArrayOf(version.toByte(), 0, 0) + synchsafe + frames
+    }
+
+    @Test fun testGenreAndCompilationComeFromID3VorbisAndTheOldTag() {
+        val tagged = readTags(prefix = id3(frame("TIT2", "Song") + frame("TCON", "(17)") + frame("TCMP", "1")))
+        assertEquals("Rock", tagged.genre)
+        assertEquals(true, tagged.compilation)
+
+        val plain = readTags(prefix = id3(frame("TIT2", "Song") + frame("TCON", "Trip-Hop")))
+        assertEquals("Trip-Hop", plain.genre)
+        assertNull(plain.compilation)
+
+        // ID3v1 at the end of a file: the genre is its last byte.
+        var old = ByteArray(4096)
+        var tail = "TAG".toByteArray(Charsets.UTF_8) + "Old Song".toByteArray(Charsets.UTF_8) + ByteArray(22)
+        tail += ByteArray(30) + ByteArray(30) + ByteArray(4) + ByteArray(30)
+        tail += byteArrayOf(13)
+        assertEquals(128, tail.size)
+        old += tail
+        assertEquals("Pop", readTags(prefix = old).genre)
+
+        // FLAC with a Vorbis comment.
+        fun le32(value: Int): ByteArray = byteArrayOf((value and 0xFF).toByte(), ((value shr 8) and 0xFF).toByte(), ((value shr 16) and 0xFF).toByte(), ((value shr 24) and 0xFF).toByte())
+        val comments = listOf("TITLE=Flac Song", "GENRE=Jazz", "COMPILATION=1")
+        val vorbis = ByteArrayOutputStream()
+        vorbis.write(le32(6) + "vendor".toByteArray(Charsets.UTF_8) + le32(comments.size))
+        for (comment in comments) vorbis.write(le32(comment.toByteArray(Charsets.UTF_8).size) + comment.toByteArray(Charsets.UTF_8))
+        val vorbisBytes = vorbis.toByteArray()
+        var flac = "fLaC".toByteArray(Charsets.UTF_8)
+        flac += byteArrayOf(0, 0, 0, 34) + ByteArray(34)
+        flac += byteArrayOf(0x84.toByte(), ((vorbisBytes.size shr 16) and 0xFF).toByte(), ((vorbisBytes.size shr 8) and 0xFF).toByte(), (vorbisBytes.size and 0xFF).toByte()) + vorbisBytes
+        val read = readTags(prefix = flac)
+        assertEquals("Flac Song", read.title)
+        assertEquals("Jazz", read.genre)
+        assertEquals(true, read.compilation)
+
+        val described = describeTrack(relativePath = "A/b.flac", tags = read)
+        assertEquals("Jazz", described.genre)
+        assertTrue(described.compilation)
+    }
+
+    // MARK: A library from before genres were kept
+
+    @Test fun testALibraryFromBeforeGenresOpensAndReadsThemOnce() {
+        val root = Fixture.makeRoot()
+        try {
+            File(root, "owned").mkdirs()
+            File(root, "owned/old.mp3").writeBytes("audio".toByteArray(Charsets.UTF_8))
+            // The tables as version 1.2.1 left them.
+            val old = SQL(File(root, "index.sqlite").path)
+            old.execute(
+                """
+                CREATE TABLE tracks (
+                  id TEXT PRIMARY KEY NOT NULL, relative_path TEXT NOT NULL, byte_length INTEGER NOT NULL,
+                  modified_millis INTEGER NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL,
+                  album_artist TEXT NOT NULL, disc INTEGER NOT NULL, track_number INTEGER NOT NULL, format TEXT NOT NULL,
+                  stored_name TEXT NOT NULL, pending_partial TEXT, added_at INTEGER NOT NULL
+                );
+                CREATE TABLE meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+                INSERT INTO meta(key, value) VALUES('schema', '1'), ('art_reader', '3');
+                INSERT INTO tracks VALUES('old-1', 'Rips/old.mp3', 5, 1, 'Old Song', 'Old Band', 'Old Album', '', 1, 1, 'mp3', 'owned/old.mp3', NULL, 1);
+                """.trimIndent(),
+            )
+            old.close()
+
+            val store = LibraryStore(root)
+            val before = store.ownedTracks()
+            assertEquals(listOf("Old Song"), before.map { it.title }, "the library opens with its songs")
+            assertEquals("", before.firstOrNull()?.genre)
+            assertEquals(listOf("old-1"), store.detailsBacklog().map { it.id.rawValue }, "its songs are read once for genre")
+
+            assertTrue(store.settle(AudioTags(genre = "(17)", compilation = true), id("old-1")))
+            val after = store.ownedTracks()
+            assertEquals("Rock", after.firstOrNull()?.genre)
+            assertEquals(true, after.firstOrNull()?.compilation)
+            assertEquals("Old Song", after.firstOrNull()?.title, "a name the tags gave is kept")
+            assertTrue(store.detailsBacklog().isEmpty())
+            // Read again later, a genre already found is not changed.
+            assertFalse(store.settle(AudioTags(genre = "Pop"), id("old-1")))
+            store.close()
+
+            val reopened = LibraryStore(root)
+            assertEquals("Rock", reopened.ownedTracks().firstOrNull()?.genre)
+            assertTrue(reopened.detailsBacklog().isEmpty())
+            reopened.close()
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    // MARK: Browsing
+
+    private fun song(
+        id: String,
+        title: String,
+        album: String = "Album",
+        artist: String = "Artist",
+        albumArtist: String? = null,
+        genre: String = "",
+        compilation: Boolean = false,
+        path: String? = null,
+        folder: String = "Album",
+    ): Track {
+        var track = sampleTrack(id = id, title = title, album = album, artist = artist, folder = folder)
+        track = track.copy(albumArtist = albumArtist ?: artist, genre = genre, compilation = compilation)
+        if (path != null) track = track.copy(relativePath = path)
+        return track
+    }
+
+    @Test fun testSongsArtistsAndAlbumsReadAToZ() {
+        val tracks = listOf(
+            song("1", "Track 10", album = "Zebra", artist = "The Zombies"),
+            song("2", "Track 2", album = "apple", artist = "Abba"),
+            song("3", "The Ocean", album = "The Beach", artist = "Étienne"),
+            song("4", "an Angel", album = "Middle", artist = "Abba"),
+        )
+        val index = LibraryIndex(tracks)
+        assertEquals(listOf("an Angel", "The Ocean", "Track 2", "Track 10"), index.songs.map { it.title }, "without The or An, numbers by value")
+        assertEquals(listOf("Abba", "Étienne", "The Zombies"), index.artists, "each once; The is passed over, accents too")
+        assertEquals(listOf("apple", "The Beach", "Middle", "Zebra"), index.albums.map { it.title })
+
+        val rows = menuRows(page = Page.Songs(index = 0), tracks = tracks, collection = CollectionKind.owned, settings = PlayerSettings())
+        assertEquals(index.songs.map { it.title }, rows.map { it.title })
+        assertEquals(index.songs.map { it.title }, listedTracks(Page.Songs(index = 0), tracks).map { it.title }, "a song chosen there plays on A to Z")
+        assertEquals("Abba", menuRows(page = Page.Albums(index = 0), tracks = tracks, collection = CollectionKind.owned, settings = PlayerSettings()).firstOrNull()?.hint)
+    }
+
+    @Test fun testGenresCompilationsAndFoldersHaveTheirOwnPages() {
+        val tracks = listOf(
+            song("1", "Shout", album = "Big Chair", artist = "Tears for Fears", genre = "Rock"),
+            song("2", "Mad World", album = "The Hurting", artist = "Tears for Fears", genre = "rock"),
+            song("3", "So What", album = "Kind of Blue", artist = "Miles Davis", genre = "Jazz"),
+            song("4", "Hits One", album = "Now 50", artist = "Someone", albumArtist = "Various Artists"),
+            song("5", "Marked", album = "Mixed", artist = "Another", compilation = true),
+            song("6", "Ten", path = "Rips/10 Ten.mp3", folder = "Rips"),
+            song("7", "Two", path = "Rips/2 Two.mp3", folder = "Rips"),
+        )
+        val index = LibraryIndex(tracks)
+        assertEquals(listOf("Jazz", "Rock"), index.genres, "Rock and rock are one genre")
+        assertEquals(listOf("Mad World", "Shout"), index.songsInGenre("ROCK").map { it.title })
+        assertEquals(listOf("Big Chair", "The Hurting"), index.albumsInGenre("Rock").map { it.title })
+        assertEquals(listOf("Mixed", "Now 50"), index.compilations.map { it.title })
+        assertEquals(listOf("Two", "Ten"), index.songsInFolder("Rips").map { it.title }, "2 before 10")
+
+        val music = menuRows(page = Page.Music(index = 0), tracks = tracks, collection = CollectionKind.owned, settings = PlayerSettings())
+        assertEquals(listOf("Album Shelf", "Playlists", "Artists", "Albums", "Compilations", "Songs", "Genres", "Folders", "Search", "Shuffle Songs"), music.map { it.title })
+        val bare = menuRows(page = Page.Music(index = 0), tracks = listOf(song("8", "Plain")), collection = CollectionKind.owned, settings = PlayerSettings())
+        assertFalse(bare.any { it.title == "Genres" || it.title == "Compilations" }, "no empty pages")
+
+        var state = NavigationState(surface = Surface.player, page = Page.Music(index = 6), collection = CollectionKind.owned, selectedTrackID = tracks[0].id)
+        state = reduce(state, NavCommand.Select, tracks).state
+        assertEquals(Page.Genres(index = 0), state.page)
+        state = reduce(state, NavCommand.Wheel(1), tracks).state
+        state = reduce(state, NavCommand.Select, tracks).state
+        assertEquals(Page.Genre("Rock", index = 0), state.page)
+        assertEquals(listOf("All songs", "Big Chair", "The Hurting"), menuRows(page = state.page, tracks = tracks, collection = CollectionKind.owned, settings = PlayerSettings()).map { it.title })
+        state = reduce(state, NavCommand.Select, tracks).state
+        assertEquals(Page.GenreSongs("Rock", index = 0), state.page)
+        val played = reduce(state, NavCommand.Select, tracks)
+        assertEquals(TransportRequest.Play(id("2")), played.effect.transport)
+        assertEquals(listOf("Mad World", "Shout"), listedTracks(state.page, tracks).map { it.title })
+
+        // After an import, MENU goes back to Music with Songs highlighted, wherever Songs now is.
+        val imported = reduce(NavigationState(surface = Surface.player, page = Page.ImportMusic(index = 0), collection = CollectionKind.demo, selectedTrackID = null), NavCommand.ImportFinished(added = 3), tracks)
+        assertEquals(Page.Music(index = 5), imported.state.backStack.lastOrNull())
+    }
+
+    @Test fun testTheIndexIsKeptWhileTheSameListIsAskedAbout() {
+        val tracks = (0 until 2000).map { song("s$it", "Song $it") }
+        val first = LibraryIndex.of(tracks)
+        val started = System.nanoTime()
+        repeat(200) { LibraryIndex.of(tracks) }
+        assertTrue((System.nanoTime() - started) / 1e9 < 0.05, "asked again about the same list, nothing is sorted again")
+        assertEquals(first.songs.size, LibraryIndex.of(tracks).songs.size)
+        val changed = tracks.toMutableList()
+        changed[0] = changed[0].copy(title = "Aardvark")
+        assertEquals("Aardvark", LibraryIndex.of(changed).songs.firstOrNull()?.title, "a changed list is sorted afresh")
+    }
+}
+
+class RecentItemsTests {
+    @Test fun testTheLastUsedAreKeptAndTheLeastRecentlyUsedGoFirst() {
+        val recent = RecentItems<Int>(capacity = 3)
+        recent.set(1, "a")
+        recent.set(2, "b")
+        recent.set(3, "c")
+        assertEquals(1, recent.value("a"), "using one makes it the newest")
+        recent.set(4, "d")
+        assertNull(recent.value("b"), "the least recently used went")
+        assertEquals(listOf<Int?>(1, 3, 4), listOf(recent.value("a"), recent.value("c"), recent.value("d")))
+        recent.set(5, "c")
+        assertEquals(3, recent.count, "setting one again does not add a second")
+        assertEquals(5, recent.value("c"))
+        recent.remove("c")
+        assertNull(recent.value("c"), "one taken out is gone")
+        recent.set(6, "e")
+        assertEquals(listOf<Int?>(1, 4, 6), listOf(recent.value("a"), recent.value("d"), recent.value("e")), "and leaves its place to another")
+        recent.removeAll()
+        assertEquals(0, recent.count)
+        assertEquals(1, RecentItems<Int>(capacity = 0).capacity)
+    }
+}
