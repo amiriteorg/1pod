@@ -3353,22 +3353,32 @@ class AppModel(context: Context) {
         return text
     }
 
-    /** Checks every linked folder can still be read: its tree address still has its permission and answers. */
+    /**
+     * Checks every linked folder can still be read: its tree address still has its permission and
+     * answers. Asking a folder's provider can wait on the network, for a cloud provider, and this
+     * runs while the app starts, so the providers are asked off the main thread. The library is
+     * read and told on it.
+     */
     private fun refreshLinks() {
-        for (folder in attempt { store.linkedFolders() } ?: emptyList()) {
-            val uri = try {
-                String(folder.bookmark, Charsets.UTF_8).toUri().takeIf { DocumentsContract.isTreeUri(it) }
-            } catch (_: Exception) {
-                null
+        val folders = attempt { store.linkedFolders() } ?: emptyList()
+        if (folders.isEmpty()) return
+        task {
+            val probes = withContext(Dispatchers.IO) {
+                folders.map { folder ->
+                    val uri = try {
+                        String(folder.bookmark, Charsets.UTF_8).toUri().takeIf { DocumentsContract.isTreeUri(it) }
+                    } catch (_: Exception) {
+                        null
+                    }
+                    // Null when the folder has no tree address to ask about.
+                    Pair(folder, uri?.let { PickedDocuments.readable(app, it) })
+                }
             }
-            if (uri == null) {
-                attempt { store.applyProbe(folder.id, null) }
-                continue
+            for ((folder, readable) in probes) {
+                attempt { store.applyProbe(folder.id, readable?.let { LinkProbe(readable = it, stale = false) }) }
             }
-            val readable = PickedDocuments.readable(app, uri)
-            attempt { store.applyProbe(folder.id, LinkProbe(readable = readable, stale = false)) }
+            attempt { store.reconnectNotice() }?.let { notice = it }
         }
-        attempt { store.reconnectNotice() }?.let { notice = it }
     }
 
     /**
