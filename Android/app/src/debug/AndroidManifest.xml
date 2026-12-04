@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug builds only: puts the stand-in player state into RootView until AppModel is ported. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <provider
+            android:name=".StandInInstaller"
+            android:authorities="${applicationId}.standin"
+            android:exported="false" />
+    </application>
+</manifest>
