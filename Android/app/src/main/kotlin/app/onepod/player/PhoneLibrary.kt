@@ -510,36 +510,3 @@ class PhoneLibrary(context: Context) {
             if (item.albumID != 0L) "album-${item.albumID}" else "track-${item.persistentID}"
     }
 }
-
-// Copies of two small types other ports own, so this file builds on its own: CoverState from
-// Library.swift (the covers port, Library.kt) and PageClock from LCDScreens.swift (the LCD port).
-// Each is ported whole and as those ports name them. When their files are merged, delete these.
-
-/**
- * Where a cover stands for the screen: decoded and ready, being decoded off the main thread, or
- * not there. While one is being decoded nothing else is looked for.
- */
-sealed interface CoverState {
-    val image: ImageBitmap? get() = null
-
-    data class Ready(override val image: ImageBitmap) : CoverState
-    data object Pending : CoverState
-    data object None : CoverState
-}
-
-/**
- * When the page that is sliding in will have arrived. What is still loading waits for that, so
- * nothing on a page changes while it moves.
- */
-object PageClock {
-    const val slide = 0.3
-    private var arrives = 0L
-
-    fun pageChanged() {
-        arrives = SystemClock.uptimeMillis() + ((slide + 0.04) * 1000).toLong()
-    }
-
-    suspend fun settled() {
-        while (arrives > SystemClock.uptimeMillis()) delay(max(5L, arrives - SystemClock.uptimeMillis()))
-    }
-}

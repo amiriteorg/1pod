@@ -14,19 +14,21 @@ import kotlin.math.max
 object PageClock {
     const val slide = 0.3
 
-    /** When the slide under way ends, in milliseconds since 1970. */
+    /** When the slide under way ends, on a clock that never jumps (`System.nanoTime`, in milliseconds). */
     @Volatile
     private var arrives = 0L
 
     fun pageChanged() {
-        arrives = System.currentTimeMillis() + ((slide + 0.04) * 1000).toLong()
+        arrives = now() + ((slide + 0.04) * 1000).toLong()
     }
 
     suspend fun settled() {
         while (true) {
-            val left = arrives - System.currentTimeMillis()
+            val left = arrives - now()
             if (left <= 0) return
             delay(max(5L, left))
         }
     }
+
+    private fun now(): Long = System.nanoTime() / 1_000_000
 }
