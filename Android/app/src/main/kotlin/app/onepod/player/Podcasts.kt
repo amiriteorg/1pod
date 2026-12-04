@@ -1,0 +1,421 @@
+package app.onepod.player
+
+import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
+import app.onepod.core.PodcastEpisode
+import app.onepod.core.PodcastRef
+import app.onepod.core.PodcastShow
+import app.onepod.core.TrackID
+import app.onepod.core.coverCacheKey
+import app.onepod.core.episodeFileName
+import app.onepod.core.parsePodcastFeed
+import app.onepod.core.parsePodcastSearch
+import app.onepod.core.podcastSearchURL
+import app.onepod.core.secureURL
+import app.onepod.core.standardCompare
+import app.onepod.core.storedJson
+import java.io.File
+import java.net.URL
+import java.util.UUID
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.math.min
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+
+// Ported from iOS/1Pod/Podcasts.swift.
+
+/**
+ * Podcasts are the one part of the player that uses the network, and only when asked:
+ * a directory search, a feed refresh, or an episode download. A downloaded episode is
+ * handed to the library and from then on is an owned file like any other. Runs on the main thread.
+ */
+class PodcastLibrary internal constructor(
+    root: File,
+    /** Where downloads are put while they are under way: the phone's temporary files. */
+    temporary: File,
+    private val scope: CoroutineScope,
+) {
+    constructor(context: Context, root: File) : this(root, File(context.cacheDir, "tmp"), mainScope())
+
+    var subscriptions by mutableStateOf<List<PodcastShow>>(emptyList())
+        private set
+    var episodes by mutableStateOf<Map<String, List<PodcastEpisode>>>(emptyMap())
+        private set
+    var loading by mutableStateOf<Set<String>>(emptySet())
+        private set
+    var failed by mutableStateOf<Set<String>>(emptySet())
+        private set
+    var progress by mutableStateOf<Map<String, Double>>(emptyMap())
+        private set
+    var owned by mutableStateOf<Map<String, String>>(emptyMap())
+        private set
+
+    /** Show covers that have been fetched, by feed. */
+    var covers by mutableStateOf<Map<String, ImageBitmap>>(emptyMap())
+        private set
+    private var coverAddress by mutableStateOf<Map<String, String>>(emptyMap())
+    private var showOfTrack by mutableStateOf<Map<String, String>>(emptyMap())
+
+    /** Name and author of every show met so far, by feed. */
+    private var known by mutableStateOf<Map<String, PodcastShow>>(emptyMap())
+
+    /** The feed's title for each downloaded episode. Kept here because a feed drops old episodes. */
+    private var titleOfTrack by mutableStateOf<Map<String, String>>(emptyMap())
+
+    /** Called when a show with downloaded episodes gets a new name or author. */
+    var onLabelsChanged: (() -> Unit)? = null
+
+    private var typed by mutableStateOf("")
+    var query: String
+        get() = typed
+        set(value) {
+            if (value != typed) {
+                typed = value
+                searchSoon()
+            }
+        }
+    var results by mutableStateOf<List<PodcastShow>>(emptyList())
+        private set
+    var searching by mutableStateOf(false)
+        private set
+    var searchNote by mutableStateOf("")
+        private set
+    var keyIndex by mutableIntStateOf(SearchKeys.start)
+
+    /** Called when a show's cover has arrived. */
+    var onCover: (() -> Unit)? = null
+
+    /** Called on the main thread with the episode, its show, and the downloaded file. The file is deleted when it returns. */
+    var onDownloaded: ((PodcastEpisode, PodcastRef, File) -> Unit)? = null
+    var onFailed: ((PodcastEpisode) -> Unit)? = null
+
+    private val file = File(root, "podcasts.json")
+    private val scratch = File(temporary, "1Pod-podcasts")
+    private val coverFolder = File(root, "PodcastCovers")
+    private val coverAsked = HashSet<String>()
+
+    /** Covers read back from the phone. Not observed: they are found while a view is being drawn. */
+    private val kept = HashMap<String, ImageBitmap>()
+    private var searchTask: Job? = null
+
+    /** When each feed was last read, in milliseconds since 1970. */
+    private val refreshed = HashMap<String, Long>()
+    private val downloader by lazy { Downloader(scope) { handle(it) } }
+    private val active = HashMap<String, Pair<PodcastEpisode, PodcastRef>>()
+
+    @Serializable
+    private data class Saved(
+        val subscriptions: List<PodcastShow> = emptyList(),
+        val episodes: Map<String, List<PodcastEpisode>> = emptyMap(),
+        val owned: Map<String, String> = emptyMap(),
+        val coverAddress: Map<String, String>? = null,
+        val showOfTrack: Map<String, String>? = null,
+        val known: Map<String, PodcastShow>? = null,
+        val titleOfTrack: Map<String, String>? = null,
+    )
+
+    /** The feed's title for a downloaded episode and the show it came from: Swift's `(title:, show:)`. */
+    data class Label(val title: String?, val show: PodcastShow?)
+
+    init {
+        scratch.mkdirs()
+        coverFolder.mkdirs()
+        val saved = try {
+            storedJson.decodeFromString(Saved.serializer(), file.readText())
+        } catch (_: Exception) {
+            null
+        }
+        if (saved != null) {
+            subscriptions = saved.subscriptions
+            episodes = saved.episodes
+            owned = saved.owned
+            coverAddress = saved.coverAddress ?: emptyMap()
+            val showOf = (saved.showOfTrack ?: emptyMap()).toMutableMap()
+            val knownShows = (saved.known ?: emptyMap()).toMutableMap()
+            titleOfTrack = saved.titleOfTrack ?: emptyMap()
+            for (show in subscriptions) if (knownShows[show.feed] == null) knownShows[show.feed] = show
+            // Downloads made before shows were recorded: find each one's show from the cached feeds.
+            for ((episode, track) in owned) {
+                if (showOf[track] != null) continue
+                episodes.entries.firstOrNull { entry -> entry.value.any { it.id == episode } }?.let { showOf[track] = it.key }
+            }
+            showOfTrack = showOf
+            known = knownShows
+        }
+    }
+
+    // MARK: Covers
+
+    /**
+     * The show's cover, or null while it is being fetched. It is kept on disk after the first
+     * fetch, and one kept is read and decoded here and now, so it is in place when the page slides in.
+     */
+    fun cover(feed: String): ImageBitmap? {
+        (covers[feed] ?: kept[feed])?.let { return it }
+        if (!coverAsked.add(feed)) return null
+        val local = File(coverFolder, coverCacheKey("podcast", feed) + ".jpg")
+        readOrNull(local)?.let { Lookup.picture(it) }?.let { image ->
+            kept[feed] = image
+            return image
+        }
+        val address = coverAddress[feed]
+        scope.launch {
+            val reply = address?.let { tryOrNull { Requests.data(secureURL(it), headers = headers, timeout = timeout) } }
+            val bytes = reply?.takeIf { it.status == 200 }?.body
+            val image = bytes?.let { withContext(Dispatchers.Default) { Lookup.picture(it) } }
+            if (bytes == null || image == null) {
+                // No address yet, or the fetch failed. Let a later request try again.
+                coverAsked.remove(feed)
+                return@launch
+            }
+            withContext(Dispatchers.IO) { writeAtomically(local, bytes) }
+            PageClock.settled()
+            covers = covers + (feed to image)
+            onCover?.invoke()
+        }
+        return null
+    }
+
+    /** Notes a show's name and author, so its episodes can be labelled with them. */
+    fun learn(show: PodcastShow) {
+        var entry = known[show.feed] ?: show
+        if (show.title.isNotEmpty()) entry = entry.copy(title = show.title)
+        if (show.author.isNotEmpty()) entry = entry.copy(author = show.author)
+        if (known[show.feed] == entry) return
+        known = known + (show.feed to entry)
+        if (show.feed in showOfTrack.values) onLabelsChanged?.invoke()
+    }
+
+    /** The feed's title and the show for a downloaded episode, or null for a track that is not one. */
+    fun label(id: TrackID): Label? {
+        val feed = showOfTrack[id.rawValue] ?: return null
+        val show = known[feed] ?: subscriptions.firstOrNull { it.feed == feed }
+        val title = titleOfTrack[id.rawValue] ?: (episodes[feed] ?: emptyList()).firstOrNull { owned[it.id] == id.rawValue }?.title
+        return Label(title, show)
+    }
+
+    /** Whether an owned track is a downloaded episode. Episodes are listed under Podcasts, not with the music. */
+    fun holds(id: TrackID): Boolean = showOfTrack[id.rawValue] != null
+
+    /** How many owned tracks are episodes. It changes when an episode is downloaded or let go. */
+    val heldCount: Int get() = showOfTrack.size
+
+    fun show(of: TrackID): String? = showOfTrack[of.rawValue]
+
+    /** The cover for a downloaded episode, found through the show it came from. */
+    fun cover(forTrack: TrackID): ImageBitmap? = showOfTrack[forTrack.rawValue]?.let { cover(it) }
+
+    private fun learnCover(address: String?, feed: String) {
+        if (address == null || coverAddress[feed] == address) return
+        coverAddress = coverAddress + (feed to address)
+        coverAsked.remove(feed)
+    }
+
+    // MARK: Shows
+
+    fun isSubscribed(show: PodcastRef): Boolean = subscriptions.any { it.feed == show.feed }
+
+    fun toggleSubscription(show: PodcastRef) {
+        val index = subscriptions.indexOfFirst { it.feed == show.feed }
+        if (index >= 0) {
+            subscriptions = subscriptions.filterIndexed { at, _ -> at != index }
+        } else {
+            val author = results.firstOrNull { it.feed == show.feed }?.author ?: ""
+            subscriptions = (subscriptions + PodcastShow(feed = show.feed, title = show.title, author = author))
+                .sortedWith { a, b -> standardCompare(a.title, b.title) }
+        }
+        save()
+    }
+
+    /** Fetches the feed unless it was read in the last ten minutes. */
+    fun refresh(show: PodcastRef, force: Boolean = false) {
+        if (show.feed in loading) return
+        if (!force) {
+            val last = refreshed[show.feed]
+            if (last != null && System.currentTimeMillis() - last < 600_000 && episodes[show.feed] != null) return
+        }
+        if (runCatching { URL(show.feed) }.isFailure) {
+            failed = failed + show.feed
+            return
+        }
+        loading = loading + show.feed
+        failed = failed - show.feed
+        scope.launch {
+            try {
+                val reply = Requests.data(secureURL(show.feed), headers = headers, timeout = timeout)
+                val feed = withContext(Dispatchers.Default) { parsePodcastFeed(reply.body) }
+                PageClock.settled()
+                if (feed.episodes.isEmpty()) {
+                    if (episodes[show.feed] == null) failed = failed + show.feed
+                    return@launch
+                }
+                episodes = episodes + (show.feed to feed.episodes)
+                refreshed[show.feed] = System.currentTimeMillis()
+                learn(PodcastShow(feed = show.feed, title = show.title.ifEmpty { feed.title }, author = feed.author))
+                learnCover(feed.artwork, show.feed)
+                save()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (episodes[show.feed] == null) failed = failed + show.feed
+            } finally {
+                loading = loading - show.feed
+            }
+        }
+    }
+
+    // MARK: Episodes
+
+    fun trackID(episode: PodcastEpisode): TrackID? = owned[episode.id]?.let { TrackID.of(it) }
+
+    fun remember(episode: PodcastEpisode, track: TrackID, from: PodcastRef) {
+        owned = owned + (episode.id to track.rawValue)
+        showOfTrack = showOfTrack + (track.rawValue to from.feed)
+        titleOfTrack = titleOfTrack + (track.rawValue to episode.title)
+        if (known[from.feed] == null) known = known + (from.feed to PodcastShow(feed = from.feed, title = from.title, author = ""))
+        save()
+    }
+
+    fun forget(episode: PodcastEpisode) {
+        owned = owned - episode.id
+        save()
+    }
+
+    /** The episode kept as this track was deleted from the phone. It can be downloaded again. */
+    fun forget(track: TrackID) {
+        if (showOfTrack[track.rawValue] == null && track.rawValue !in owned.values) return
+        owned = owned.filterValues { it != track.rawValue }
+        showOfTrack = showOfTrack - track.rawValue
+        titleOfTrack = titleOfTrack - track.rawValue
+        save()
+    }
+
+    fun download(episode: PodcastEpisode, from: PodcastRef) {
+        if (progress[episode.id] != null) return
+        progress = progress + (episode.id to 0.0)
+        active[episode.id] = episode to from
+        val name = UUID.randomUUID().toString().uppercase() + "-" + episodeFileName(episode.title, episode.audio)
+        downloader.start(episode.id, secureURL(episode.audio), headers, File(scratch, name))
+    }
+
+    private fun handle(event: Downloader.Event) {
+        when (event) {
+            is Downloader.Event.Progress -> {
+                val current = progress[event.id]
+                if (current != null && event.fraction - current >= 0.01) progress = progress + (event.id to event.fraction)
+            }
+            is Downloader.Event.Finished -> {
+                progress = progress - event.id
+                val item = active.remove(event.id) ?: return
+                onDownloaded?.invoke(item.first, item.second, event.file)
+                event.file.delete()
+            }
+            is Downloader.Event.Failed -> {
+                progress = progress - event.id
+                active.remove(event.id)?.let { onFailed?.invoke(it.first) }
+            }
+        }
+    }
+
+    // MARK: Search
+
+    /** Waits for typing to settle, then asks the directory. */
+    private fun searchSoon() {
+        searchTask?.cancel()
+        val term = trimmingSpaces(query)
+        val url = if (characterCount(term) >= 2) podcastSearchURL(term) else null
+        if (url == null) {
+            results = emptyList()
+            searching = false
+            searchNote = ""
+            return
+        }
+        searching = true
+        searchTask = scope.launch {
+            delay(650)
+            try {
+                val reply = Requests.data(url, headers = headers, timeout = timeout)
+                val found = withContext(Dispatchers.Default) { parsePodcastSearch(reply.body) }
+                results = found
+                found.forEach {
+                    learn(it)
+                    learnCover(it.artwork, it.feed)
+                }
+                searchNote = if (found.isEmpty()) "No shows found." else ""
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                results = emptyList()
+                searchNote = "Could not reach the directory."
+            }
+            searching = false
+        }
+    }
+
+    private fun save() {
+        // Cover addresses are kept only for shows that are subscribed or have downloads.
+        val keptFeeds = subscriptions.map { it.feed }.toSet() + showOfTrack.values
+        val saved = Saved(
+            subscriptions = subscriptions,
+            episodes = episodes,
+            owned = owned,
+            coverAddress = coverAddress.filterKeys { it in keptFeeds },
+            showOfTrack = showOfTrack,
+            known = known.filterKeys { it in keptFeeds },
+            titleOfTrack = titleOfTrack,
+        )
+        writeAtomically(file, storedJson.encodeToString(Saved.serializer(), saved).toByteArray(Charsets.UTF_8))
+    }
+
+    private companion object {
+        /** Seconds a podcast request waits with nothing arriving. */
+        const val timeout = 30.0
+
+        val headers = listOf("User-Agent" to "1Pod/0.1")
+    }
+}
+
+/** Runs episode downloads and reports them on the main thread. */
+private class Downloader(private val scope: CoroutineScope, private val report: (Event) -> Unit) {
+    sealed interface Event {
+        data class Progress(val id: String, val fraction: Double) : Event
+        data class Finished(val id: String, val file: File) : Event
+        data class Failed(val id: String) : Event
+    }
+
+    fun start(id: String, address: String, headers: List<Pair<String, String>>, destination: File) {
+        scope.launch {
+            var shown = 0.0
+            try {
+                val status = Requests.download(address, destination, headers, timeout = 30.0) { written, expected ->
+                    if (expected <= 0) return@download
+                    val fraction = min(0.99, written.toDouble() / expected)
+                    // Told on the main thread only when it has moved enough to show.
+                    if (fraction - shown >= 0.01) {
+                        shown = fraction
+                        scope.launch { report(Event.Progress(id, fraction)) }
+                    }
+                }
+                if (status !in 200..299) {
+                    destination.delete()
+                    report(Event.Failed(id))
+                    return@launch
+                }
+                report(Event.Finished(id, destination))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                report(Event.Failed(id))
+            }
+        }
+    }
+}
