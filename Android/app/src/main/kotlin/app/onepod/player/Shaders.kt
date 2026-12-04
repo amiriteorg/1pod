@@ -8,6 +8,9 @@ import androidx.annotation.ChecksSdkIntAtLeast
 import androidx.annotation.RequiresApi
 
 // Ported from iOS/1Pod/Shaders.metal, as AGSL for RuntimeShader (Android 13, API 33, and up).
+// Composables hold a shader as `Any?` and only functions marked @RequiresApi(TIRAMISU) cast it to
+// RuntimeShader. 1.0.1's release build, once R8 had moved code about, failed on Android 10 with
+// "Failed resolution of: Landroid/graphics/RuntimeShader" where LCDGlass kept a RuntimeShader?.
 //
 // The maths and constants are the Metal ones. What differs:
 // - Metal's functions get their position in points. AGSL gets pixels, so each shader divides by

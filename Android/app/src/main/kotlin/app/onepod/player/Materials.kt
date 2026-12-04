@@ -509,17 +509,23 @@ private fun Plastic(layout: DeviceLayout, light: Light, picture: ImageBitmap, gr
             drawArt(picture, layout, grade.filter)
             return@Canvas
         }
-        val shell = layout.shell
-        val tilt = light.tilt
-        shader.setFloatUniform("shell", shell.left / density, shell.top / density, shell.width / density, shell.height / density)
-        shader.setFloatUniform("tilt", tilt.width, tilt.height)
-        shader.setFloatUniform("density", density)
-        drawRect(ShaderBrush(shader), topLeft = layout.art.topLeft, size = layout.art.size, colorFilter = grade.filter)
+        drawPlastic(shader, layout, light, grade)
     }
 }
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-private fun plasticShader(picture: ImageBitmap, layout: DeviceLayout): RuntimeShader =
+private fun DrawScope.drawPlastic(shader: Any, layout: DeviceLayout, light: Light, grade: FinishGrade) {
+    shader as RuntimeShader
+    val shell = layout.shell
+    val tilt = light.tilt
+    shader.setFloatUniform("shell", shell.left / density, shell.top / density, shell.width / density, shell.height / density)
+    shader.setFloatUniform("tilt", tilt.width, tilt.height)
+    shader.setFloatUniform("density", density)
+    drawRect(ShaderBrush(shader), topLeft = layout.art.topLeft, size = layout.art.size, colorFilter = grade.filter)
+}
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private fun plasticShader(picture: ImageBitmap, layout: DeviceLayout): Any =
     Shaders.colorEffect(RuntimeShader(Shaders.shellPlastic), artShader(picture, layout))
 
 /** The wheel stands off the board, so it shades the side away from the light. */
@@ -576,7 +582,7 @@ private fun Metal(layout: DeviceLayout, finish: ShellFinish, light: Light, pictu
 }
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-private fun metalShader(picture: ImageBitmap, layout: DeviceLayout): RuntimeShader =
+private fun metalShader(picture: ImageBitmap, layout: DeviceLayout): Any =
     Shaders.colorEffect(RuntimeShader(Shaders.classicFinish), artShader(picture, layout))
 
 /** The black glass over the display in the metal photograph. */
@@ -589,7 +595,8 @@ private fun classicWindow(layout: DeviceLayout): Rect {
 }
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-private fun DrawScope.drawClassicFinish(shader: RuntimeShader, layout: DeviceLayout, finish: ShellFinish, light: Light) {
+private fun DrawScope.drawClassicFinish(picked: Any, layout: DeviceLayout, finish: ShellFinish, light: Light) {
+    val shader = picked as RuntimeShader
     val d = density
     val window = classicWindow(layout)
     val shell = layout.shell
@@ -701,28 +708,34 @@ fun LightPass(
             plainLight(layout)
             return@Canvas
         }
-        val d = density
-        val shell = layout.shell
-        val lcd = layout.lcd
-        val wheel = layout.wheel
-        val tilt = light.tilt
-        shader.setFloatUniform("shell", shell.left / d, shell.top / d, shell.width / d, shell.height / d)
-        shader.setFloatUniform("radius", layout.cornerRadius / d)
-        shader.setFloatUniform("lcd", lcd.left / d, lcd.top / d, lcd.width / d, lcd.height / d)
-        shader.setFloatUniform("wheel", wheel.center.x / d, wheel.center.y / d, wheel.width / 2 / d)
-        shader.setFloatUniform("capRadius", layout.capRadius / d)
-        shader.setFloatUniform("tilt", tilt.width, tilt.height)
-        shader.setFloatUniform("press", press.offset.width / d, press.offset.height / d, press.depth)
-        shader.setFloatUniform("shine", if (metal) 0.12f else 1f)
-        shader.setFloatUniform("relief", if (metal) 0f else 1f)
-        shader.setFloatUniform("density", d)
-        // The shader leaves everything outside the housing unlit, so only the housing is drawn.
-        drawRect(ShaderBrush(shader), topLeft = shell.topLeft, size = shell.size)
+        drawLight(shader, layout, light, press, metal)
     }
 }
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-private fun lightShader(): RuntimeShader = RuntimeShader(Shaders.deviceLight)
+private fun DrawScope.drawLight(picked: Any, layout: DeviceLayout, light: Light, press: WheelPress, metal: Boolean) {
+    val shader = picked as RuntimeShader
+    val d = density
+    val shell = layout.shell
+    val lcd = layout.lcd
+    val wheel = layout.wheel
+    val tilt = light.tilt
+    shader.setFloatUniform("shell", shell.left / d, shell.top / d, shell.width / d, shell.height / d)
+    shader.setFloatUniform("radius", layout.cornerRadius / d)
+    shader.setFloatUniform("lcd", lcd.left / d, lcd.top / d, lcd.width / d, lcd.height / d)
+    shader.setFloatUniform("wheel", wheel.center.x / d, wheel.center.y / d, wheel.width / 2 / d)
+    shader.setFloatUniform("capRadius", layout.capRadius / d)
+    shader.setFloatUniform("tilt", tilt.width, tilt.height)
+    shader.setFloatUniform("press", press.offset.width / d, press.offset.height / d, press.depth)
+    shader.setFloatUniform("shine", if (metal) 0.12f else 1f)
+    shader.setFloatUniform("relief", if (metal) 0f else 1f)
+    shader.setFloatUniform("density", d)
+    // The shader leaves everything outside the housing unlit, so only the housing is drawn.
+    drawRect(ShaderBrush(shader), topLeft = shell.topLeft, size = shell.size)
+}
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private fun lightShader(): Any = RuntimeShader(Shaders.deviceLight)
 
 /** Below Android 13: only the shadow the bezel throws onto the LCD, which gives the glass its depth. */
 private fun DrawScope.plainLight(layout: DeviceLayout) {
@@ -777,10 +790,11 @@ fun LCDGlass(
 }
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-private fun panelShader(): RuntimeShader = RuntimeShader(Shaders.lcdPanel)
+private fun panelShader(): Any = RuntimeShader(Shaders.lcdPanel)
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-private fun panelEffect(shader: RuntimeShader, size: Size, tilt: Size, power: Float, density: Float): androidx.compose.ui.graphics.RenderEffect {
+private fun panelEffect(picked: Any, size: Size, tilt: Size, power: Float, density: Float): androidx.compose.ui.graphics.RenderEffect {
+    val shader = picked as RuntimeShader
     // Four device pixels to one LCD pixel on a 3x phone, three below that: about 280 across.
     val pitch = (if (density >= 3f) 4f else 3f) / max(density, 1f)
     shader.setFloatUniform("size", size.width / density, size.height / density)

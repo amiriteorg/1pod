@@ -669,10 +669,11 @@ private fun CameraScreen(extras: Extras, metrics: LCDMetrics, accent: LCDAccent)
 }
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-private fun sensorShader(): RuntimeShader = RuntimeShader(Shaders.sensorRaw)
+private fun sensorShader(): Any = RuntimeShader(Shaders.sensorRaw)
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-private fun sensorEffect(shader: RuntimeShader, size: Size, seed: Float, density: Float): androidx.compose.ui.graphics.RenderEffect {
+private fun sensorEffect(picked: Any, size: Size, seed: Float, density: Float): androidx.compose.ui.graphics.RenderEffect {
+    val shader = picked as RuntimeShader
     shader.setFloatUniform("size", size.width / density, size.height / density)
     shader.setFloatUniform("cells", 240f)
     shader.setFloatUniform("seed", seed)
