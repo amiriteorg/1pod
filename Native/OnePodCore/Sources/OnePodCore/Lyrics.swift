@@ -126,7 +126,7 @@ private struct LyricaHealth: Decodable {
 
 /// The artist and title to ask about, or nil when there is nothing worth asking: a name is
 /// missing, or the artist is the one given to a file with no tags. A file with no tags is never
-/// asked about, so its file name, which stands in for its title, is never sent.
+/// asked about. A file with an artist tag but no title tag is: its title is its file name.
 public func lyricsQuery(for track: Track) -> (artist: String, title: String)? {
     let artist = track.artist.trimmingCharacters(in: .whitespacesAndNewlines)
     let title = track.title.trimmingCharacters(in: .whitespacesAndNewlines)
