@@ -207,6 +207,42 @@ class BrowseTests {
         assertEquals(Page.Music(index = 5), imported.state.backStack.lastOrNull())
     }
 
+    @Test fun testANameInAnotherUnicodeFormIsTheSameName() {
+        // "é" as one scalar, and as "e" followed by a combining accent: the same text to Swift.
+        val artist = "Beyonc\u00E9"
+        val decomposed = "Beyonce\u0301"
+        val album = "D\u00E9j\u00E0 Vu"
+        val albumDecomposed = "De\u0301ja\u0300 Vu"
+        val genre = "\u00C9lectro"
+        val genreDecomposed = "E\u0301lectro"
+        val folder = "\u00C9t\u00E9"
+        val folderDecomposed = "E\u0301te\u0301"
+        val tracks = listOf(
+            song("1", "Halo", album = album, artist = artist, genre = genre, folder = folder),
+            song("2", "Irreplaceable", album = albumDecomposed, artist = decomposed, genre = genreDecomposed, folder = folderDecomposed),
+            song("3", "Single Ladies", album = "Other", artist = decomposed, genre = genre, folder = folder),
+        )
+        val albums = groupAlbums(tracks)
+        assertEquals(listOf(album, "Other"), albums.map { it.title }, "one album, under the first spelling")
+        assertEquals(listOf("Halo", "Irreplaceable"), albums.first().tracks.map { it.title })
+        val index = LibraryIndex(tracks)
+        assertEquals(listOf(artist), index.artists)
+        assertEquals(listOf(genre), index.genres)
+        assertEquals(3, index.songsInGenre(genreDecomposed).size)
+        assertEquals(2, index.albumsInGenre(genreDecomposed).size)
+        assertEquals(listOf(folder), index.folders)
+        assertEquals(3, index.songsInFolder(folderDecomposed).size)
+        for (name in listOf(artist, decomposed)) {
+            val rows = menuRows(page = Page.Artist(name, index = 0), tracks = tracks, collection = CollectionKind.owned, settings = PlayerSettings())
+            assertEquals(listOf(album, "Other", "All songs", "About this artist"), rows.map { it.title })
+            assertEquals(3, listedTracks(Page.ArtistSongs(name, index = 0), tracks).size)
+        }
+        assertEquals(2, listedTracks(Page.Album(AlbumKey(artist = decomposed, title = albumDecomposed), index = 0), tracks).size)
+        // Shuffled by album, the album's songs stay together.
+        val order = playOrder(tracks, from = 0, shuffle = ShuffleMode.albums).tracks.map { it.title }
+        assertEquals(1, kotlin.math.abs(order.indexOf("Halo") - order.indexOf("Irreplaceable")))
+    }
+
     @Test fun testTheIndexIsKeptWhileTheSameListIsAskedAbout() {
         val tracks = (0 until 2000).map { song("s$it", "Song $it") }
         val first = LibraryIndex.of(tracks)

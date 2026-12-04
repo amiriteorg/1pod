@@ -183,6 +183,38 @@ final class BrowseTests: XCTestCase {
         XCTAssertEqual(imported.state.backStack.last, .music(index: 5))
     }
 
+    func testANameInAnotherUnicodeFormIsTheSameName() {
+        // "é" as one scalar, and as "e" followed by a combining accent: the same text to Swift.
+        let artist = "Beyonc\u{E9}", decomposed = "Beyonce\u{301}"
+        let album = "D\u{E9}j\u{E0} Vu", albumDecomposed = "De\u{301}ja\u{300} Vu"
+        let genre = "\u{C9}lectro", genreDecomposed = "E\u{301}lectro"
+        let folder = "\u{C9}t\u{E9}", folderDecomposed = "E\u{301}te\u{301}"
+        let tracks = [
+            song("1", "Halo", album: album, artist: artist, genre: genre, folder: folder),
+            song("2", "Irreplaceable", album: albumDecomposed, artist: decomposed, genre: genreDecomposed, folder: folderDecomposed),
+            song("3", "Single Ladies", album: "Other", artist: decomposed, genre: genre, folder: folder),
+        ]
+        let albums = groupAlbums(tracks)
+        XCTAssertEqual(albums.map(\.title), [album, "Other"], "one album, under the first spelling")
+        XCTAssertEqual(albums.first?.tracks.map(\.title), ["Halo", "Irreplaceable"])
+        let index = LibraryIndex(tracks)
+        XCTAssertEqual(index.artists, [artist])
+        XCTAssertEqual(index.genres, [genre])
+        XCTAssertEqual(index.songs(inGenre: genreDecomposed).count, 3)
+        XCTAssertEqual(index.albums(inGenre: genreDecomposed).count, 2)
+        XCTAssertEqual(index.folders, [folder])
+        XCTAssertEqual(index.songs(inFolder: folderDecomposed).count, 3)
+        for name in [artist, decomposed] {
+            let rows = menuRows(page: .artist(name, index: 0), tracks: tracks, collection: .owned, settings: PlayerSettings())
+            XCTAssertEqual(rows.map(\.title), [album, "Other", "All songs", "About this artist"])
+            XCTAssertEqual(listedTracks(on: .artistSongs(name, index: 0), tracks: tracks).count, 3)
+        }
+        XCTAssertEqual(listedTracks(on: .album(AlbumKey(artist: decomposed, title: albumDecomposed), index: 0), tracks: tracks).count, 2)
+        // Shuffled by album, the album's songs stay together.
+        let order = playOrder(tracks, from: 0, shuffle: .albums).tracks.map(\.title)
+        XCTAssertEqual(abs((order.firstIndex(of: "Halo") ?? 0) - (order.firstIndex(of: "Irreplaceable") ?? 9)), 1)
+    }
+
     func testTheIndexIsKeptWhileTheSameListIsAskedAbout() {
         let tracks = (0..<2000).map { song("s\($0)", "Song \($0)") }
         let first = LibraryIndex.of(tracks)

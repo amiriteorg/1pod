@@ -51,6 +51,15 @@ private fun runs(text: String): List<String> {
     return out
 }
 
+/**
+ * Swift's `==` on two Strings, which compares them by canonical equivalence: "é" written as one
+ * scalar and as "e" with a combining accent are the same name. Kotlin's compares UTF-16 units.
+ */
+internal fun sameText(lhs: String, rhs: String): Boolean = lhs == rhs || canonicalForm(lhs) == canonicalForm(rhs)
+
+/** A name as a Swift Set or Dictionary of Strings tells names apart: by canonical form. */
+fun nameKey(name: String): String = canonicalForm(name)
+
 /** Swift's `max`: the second when it is not less than the first. A NaN second loses. */
 internal fun swiftMax(x: Double, y: Double): Double = if (y >= x) y else x
 

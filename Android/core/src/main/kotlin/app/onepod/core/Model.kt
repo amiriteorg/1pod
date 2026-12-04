@@ -197,7 +197,15 @@ data class Track(
 }
 
 @Serializable
-data class AlbumKey(val artist: String, val title: String)
+data class AlbumKey(val artist: String, val title: String) {
+    // Equal and hashed as Swift's struct of two Strings is: by canonical equivalence, so an album
+    // whose names are written in another Unicode form is the same album. The first spelling met is
+    // the one a map keeps, as a Swift dictionary does.
+    override fun equals(other: Any?): Boolean =
+        other is AlbumKey && sameText(artist, other.artist) && sameText(title, other.title)
+
+    override fun hashCode(): Int = 31 * canonicalForm(artist).hashCode() + canonicalForm(title).hashCode()
+}
 
 data class Album(val key: AlbumKey, val title: String, val artist: String, val tracks: List<Track>)
 

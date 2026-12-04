@@ -94,8 +94,10 @@ class LibraryIndex(tracks: List<Track>) {
     private val songsByFolder: Map<String, List<Track>>
 
     init {
+        // Names are kept by canonical form, as a Swift Set or Dictionary of Strings keeps them: the
+        // same name in another Unicode form is the same name, under the first spelling met.
         val seenArtists = HashSet<String>()
-        artists = sortedByName(tracks.map { it.artist }.filter { seenArtists.add(it) }) { it }
+        artists = sortedByName(tracks.map { it.artist }.filter { seenArtists.add(canonicalForm(it)) }) { it }
         val grouped = groupAlbums(tracks)
         albums = sortedByName(grouped) { it.title }
         compilations = albums.filter { album ->
@@ -106,9 +108,10 @@ class LibraryIndex(tracks: List<Track>) {
         val byGenre = LinkedHashMap<String, MutableList<Track>>()
         for (track in songs) {
             if (track.genre.isEmpty()) continue
-            val key = track.genre.lowercase()
+            val key = genreKey(track.genre)
             val counts = spellings.getOrPut(key) { LinkedHashMap() }
-            counts[track.genre] = (counts[track.genre] ?: 0) + 1
+            val spelling = counts.keys.firstOrNull { sameText(it, track.genre) } ?: track.genre
+            counts[spelling] = (counts[spelling] ?: 0) + 1
             byGenre.getOrPut(key) { mutableListOf() } += track
         }
         // A genre goes by the spelling most of its songs use; on a tie, the one with a capital.
@@ -136,27 +139,35 @@ class LibraryIndex(tracks: List<Track>) {
         for (album in albums) {
             val keys = mutableListOf<String>()
             for (track in album.tracks) {
-                if (track.genre.isNotEmpty() && track.genre.lowercase() !in keys) keys += track.genre.lowercase()
+                if (track.genre.isNotEmpty() && genreKey(track.genre) !in keys) keys += genreKey(track.genre)
             }
             for (key in keys) albumsByGenre.getOrPut(key) { mutableListOf() } += album
         }
         this.albumsByGenre = albumsByGenre
 
         val byFolder = LinkedHashMap<String, MutableList<Track>>()
-        for (track in tracks) byFolder.getOrPut(track.folder) { mutableListOf() } += track
+        val folderNames = LinkedHashMap<String, String>()
+        for (track in tracks) {
+            val key = canonicalForm(track.folder)
+            folderNames.getOrPut(key) { track.folder }
+            byFolder.getOrPut(key) { mutableListOf() } += track
+        }
         // Within a folder, in the order of the files' names, with numbers by their value: 1, 2, 10.
         songsByFolder = byFolder.mapValues { (_, list) -> sortedByName(list) { it.relativePath } }
-        folders = sortedByName(byFolder.keys.toList()) { it }
+        folders = sortedByName(folderNames.values.toList()) { it }
     }
 
     /** Swift's `songs(inGenre:)`. */
-    fun songsInGenre(genre: String): List<Track> = songsByGenre[genre.lowercase()] ?: emptyList()
+    fun songsInGenre(genre: String): List<Track> = songsByGenre[genreKey(genre)] ?: emptyList()
 
     /** Swift's `albums(inGenre:)`. */
-    fun albumsInGenre(genre: String): List<Album> = albumsByGenre[genre.lowercase()] ?: emptyList()
+    fun albumsInGenre(genre: String): List<Album> = albumsByGenre[genreKey(genre)] ?: emptyList()
 
     /** Swift's `songs(inFolder:)`. */
-    fun songsInFolder(folder: String): List<Track> = songsByFolder[folder] ?: emptyList()
+    fun songsInFolder(folder: String): List<Track> = songsByFolder[canonicalForm(folder)] ?: emptyList()
+
+    /** Swift's `genre.lowercased()` as a dictionary key: spellings that differ in case or Unicode form are one. */
+    private fun genreKey(genre: String): String = canonicalForm(genre.lowercase())
 
     companion object {
         private var cachedTracks: List<Track>? = null

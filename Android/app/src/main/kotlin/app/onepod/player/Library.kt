@@ -58,6 +58,7 @@ import app.onepod.core.EmbeddedArtwork
 import app.onepod.core.Page
 import app.onepod.core.RecentItems
 import app.onepod.core.TrackID
+import app.onepod.core.nameKey
 import app.onepod.core.sameServer
 import app.onepod.core.artistLookupURL
 import app.onepod.core.catalogueEntriesURL
@@ -1246,8 +1247,9 @@ private fun DrawScope.drawMagnifier(color: Color, line: Float) {
 @Composable
 fun ArtistInfoScreen(model: AppModel, name: String, metrics: LCDMetrics) {
     val m = metrics
-    val songs = model.tracks.filter { it.artist == name }
-    val albums = songs.map { it.album }.filter { it.isNotEmpty() }.toSet().size
+    val key = nameKey(name)
+    val songs = model.tracks.filter { nameKey(it.artist) == key }
+    val albums = songs.map { it.album }.filter { it.isNotEmpty() }.map(::nameKey).toSet().size
     with(m.density) {
         Column(
             Modifier

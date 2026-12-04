@@ -470,7 +470,7 @@ fun menuRows(page: Page, tracks: List<Track>, collection: CollectionKind, settin
             LibraryIndex.of(tracks).artists.map { MenuRow(it, "›", MenuAction.OpenArtist(it)) }
         is Page.Artist -> {
             val name = page.name
-            val songs = tracks.filter { it.artist == name }
+            val songs = tracks.filter { sameText(it.artist, name) }
             val albums = groupAlbums(songs)
             if (albums.size > 1) {
                 albums.map { MenuRow(it.title, "›", MenuAction.OpenAlbum(it.key)) } + listOf(
@@ -483,7 +483,7 @@ fun menuRows(page: Page, tracks: List<Track>, collection: CollectionKind, settin
             }
         }
         is Page.ArtistSongs ->
-            tracks.filter { it.artist == page.name }.map { MenuRow(it.title, it.format.label, MenuAction.Play(it.id)) }
+            tracks.filter { sameText(it.artist, page.name) }.map { MenuRow(it.title, it.format.label, MenuAction.Play(it.id)) }
         is Page.Folders ->
             LibraryIndex.of(tracks).folders.map { MenuRow(it, "›", MenuAction.OpenFolder(it)) }
         is Page.Folder ->
@@ -845,10 +845,10 @@ fun listedTracks(page: Page, tracks: List<Track>): List<Track> = when (page) {
     is Page.GenreSongs -> LibraryIndex.of(tracks).songsInGenre(page.name)
     is Page.Album -> groupAlbums(tracks).firstOrNull { it.key == page.key }?.tracks ?: emptyList()
     is Page.Artist -> {
-        val songs = tracks.filter { it.artist == page.name }
+        val songs = tracks.filter { sameText(it.artist, page.name) }
         if (groupAlbums(songs).size > 1) emptyList() else songs
     }
-    is Page.ArtistSongs -> tracks.filter { it.artist == page.name }
+    is Page.ArtistSongs -> tracks.filter { sameText(it.artist, page.name) }
     is Page.Folder -> LibraryIndex.of(tracks).songsInFolder(page.name)
     else -> emptyList()
 }
