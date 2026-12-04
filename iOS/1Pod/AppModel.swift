@@ -85,8 +85,9 @@ final class AppModel {
     /// Goes up whenever the listener starts something: a song, a station, a skip. A start that waits
     /// for a file or for a station's list goes ahead only if nothing was started meanwhile.
     @ObservationIgnored private var startTicket = 0
-    /// A Nextcloud file being fetched to be played.
+    /// A Nextcloud file being fetched to be played, and its path on the server.
     @ObservationIgnored private var pendingStart: Task<Void, Never>?
+    @ObservationIgnored private var pendingCloudPath: String?
     /// Set when a song chosen could not be played, so the menus go back to where it was chosen.
     @ObservationIgnored private var refusedPlay = false
     @ObservationIgnored private var lastReconnect = Date.distantPast
@@ -838,6 +839,7 @@ final class AppModel {
         startTicket += 1
         pendingStart?.cancel()
         pendingStart = nil
+        pendingCloudPath = nil
         tuning?.cancel()
         tuning = nil
         playWhenDownloaded = nil
@@ -2799,6 +2801,7 @@ final class AppModel {
             cloudJob = nil
             pendingStart?.cancel()
             pendingStart = nil
+            pendingCloudPath = nil
             // A file from Nextcloud that is still loaded is put away, as a song from the music
             // server is: its copy on the phone went with the account.
             let fromCloud = playback.track.map { cloudTracks[$0.id.rawValue] != nil } ?? false
@@ -2843,12 +2846,14 @@ final class AppModel {
         notice = cloud.isLocal(item) ? "" : "Fetching \(item.name)"
         cloudSiblings = siblings
         let ticket = newStart()
+        pendingCloudPath = item.path
         pendingStart = Task {
             let file = try? await cloud.file(for: item)
             // Something else was started while it came, or the listener signed out: it does not
             // take over. It stays fetched, for when it is chosen again.
             guard startTicket == ticket, !Task.isCancelled, cloud.account != nil else { return }
             pendingStart = nil
+            pendingCloudPath = nil
             guard let file, let track = cloudTrack(item, file: file) else {
                 notice = "Could not fetch \(item.name)."
                 return
@@ -2924,28 +2929,38 @@ final class AppModel {
             for (index, item) in files.enumerated() {
                 if Task.isCancelled { break }
                 folderLine.count(entry.ticket, done: index + 1, of: files.count)
-                let wasLocal = cloud.isLocal(item)
+                // A file fetched for this alone is moved into the library. One the player has, or
+                // is fetching to play, is copied, off the main thread, so it can go on playing.
+                var keep = cloud.isLocal(item) || cloud.isFetching(item)
                 guard let file = try? await cloud.file(for: item) else {
                     results.append(.failed(filename: item.name, reason: .unreadable))
                     continue
                 }
                 if Task.isCancelled { break }
+                keep = keep || playerWants(item)
                 let relative = parent.isEmpty ? item.path : String(item.path.dropFirst(parent.count + 1))
-                // A file fetched for this is moved into the library. One that was already here
-                // for playing is copied, off the main thread, so it can go on playing.
-                switch await Self.offMain({ Self.stage(file, into: scratch, take: !wasLocal) }) {
-                case .success(let ready):
+                switch await Self.offMain({ Self.stage(file, into: scratch, take: !keep) }) {
+                case .success(var ready):
                     var tags = ready.tags
                     // A song with no picture of its own takes the one lying beside it on the server.
                     if tags.artwork == nil { tags.artwork = await cloud.folderCover(for: item, within: path) }
+                    // Chosen to play while it was being read: it is copied after all.
+                    if !keep, playerWants(item) {
+                        keep = true
+                        guard case .success(let copy) = await Self.offMain({ Result { try stageCopy(of: file, into: scratch) } }) else {
+                            results.append(.failed(filename: item.name, reason: .unreadable))
+                            continue
+                        }
+                        ready.copy = copy
+                    }
                     let source = ImportSource(relativePath: relative, modifiedAtMillis: item.modifiedAtMillis, fileURL: ready.copy, staged: true, tags: tags)
                     let report = (try? store.import([source])) ?? ImportReport(results: [.failed(filename: item.name, reason: .unreadable)])
-                    if wasLocal { try? FileManager.default.removeItem(at: ready.copy) }
+                    if keep { try? FileManager.default.removeItem(at: ready.copy) }
                     results += report.results
                 case .failure(let error):
                     results.append(stagingFailure(filename: item.name, error: error))
                 }
-                if !wasLocal { cloud.forget(item) }
+                if !keep { cloud.forget(item) }
             }
             owned = Self.labelled((try? store.ownedTracks()) ?? owned, by: podcasts)
             guard !Task.isCancelled else { return }
@@ -2957,6 +2972,12 @@ final class AppModel {
             cloudJob = nil
             for next in folderLine.finish(entry.ticket) { addFolder(next) }
         }
+    }
+
+    /// Whether the player has a Nextcloud file, in what it plays or fetches next, or is fetching
+    /// it to be played.
+    private func playerWants(_ item: CloudItem) -> Bool {
+        pendingCloudPath == item.path || cloudTracks.values.contains { $0.item.path == item.path }
     }
 
     private func embeddedArt(in file: URL) -> EmbeddedArtwork? {

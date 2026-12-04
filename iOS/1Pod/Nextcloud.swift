@@ -353,6 +353,11 @@ final class CloudLibrary {
         FileManager.default.fileExists(atPath: local(item).path)
     }
 
+    /// Whether the file is on its way from the server, asked for by someone.
+    func isFetching(_ item: CloudItem) -> Bool {
+        fetching[item.path] != nil
+    }
+
     /// Fetches a file from the server unless it is already on the phone, and returns where it is.
     /// A file asked for again while it is on its way is fetched once: playing a song asks for the
     /// next one, and so does the song starting.

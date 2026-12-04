@@ -270,8 +270,9 @@ class AppModel(context: Context) {
      */
     private var startTicket = 0
 
-    /** A Nextcloud file being fetched to be played. */
+    /** A Nextcloud file being fetched to be played, and its path on the server. */
     private var pendingStart: Job? = null
+    private var pendingCloudPath: String? = null
 
     /** Set when a song chosen could not be played, so the menus go back to where it was chosen. */
     private var refusedPlay = false
@@ -1037,6 +1038,7 @@ class AppModel(context: Context) {
         startTicket += 1
         pendingStart?.cancel()
         pendingStart = null
+        pendingCloudPath = null
         tuning?.cancel()
         tuning = null
         playWhenDownloaded = null
@@ -2912,6 +2914,7 @@ class AppModel(context: Context) {
                 cloudJob = null
                 pendingStart?.cancel()
                 pendingStart = null
+                pendingCloudPath = null
                 // A file from Nextcloud that is still loaded is put away, as a song from the music
                 // server is: its copy on the phone went with the account.
                 val fromCloud = playback.track?.let { cloudTracks[it.id.rawValue] != null } ?: false
@@ -2956,12 +2959,14 @@ class AppModel(context: Context) {
         notice = if (cloud.isLocal(item)) "" else "Fetching ${item.name}"
         cloudSiblings = siblings
         val ticket = newStart()
+        pendingCloudPath = item.path
         pendingStart = task {
             val file = tryOrNull { cloud.file(item) }
             // Something else was started while it came, or the listener signed out: it does not
             // take over. It stays fetched, for when it is chosen again.
             if (startTicket != ticket || cloud.account == null) return@task
             pendingStart = null
+            pendingCloudPath = null
             val track = file?.let { cloudTrack(item, it) }
             if (file == null || track == null) {
                 notice = "Could not fetch ${item.name}."
@@ -3044,29 +3049,42 @@ class AppModel(context: Context) {
                 for ((index, item) in files.withIndex()) {
                     if (!isActive) break
                     folderLine = folderLine.count(entry.ticket, done = index + 1, of = files.size)
-                    val wasLocal = cloud.isLocal(item)
+                    // A file fetched for this alone is moved into the library. One the player has, or
+                    // is fetching to play, is copied, off the main thread, so it can go on playing.
+                    var keep = cloud.isLocal(item) || cloud.isFetching(item)
                     val file = tryOrNull { cloud.file(item) }
                     if (file == null) {
                         results.add(ImportItemResult.Failed(item.name, ImportFailureReason.unreadable))
                         continue
                     }
                     if (!isActive) break
+                    keep = keep || playerWants(item)
                     val relative = if (parent.isEmpty()) item.path else item.path.drop(parent.length + 1)
-                    // A file fetched for this is moved into the library. One that was already here
-                    // for playing is copied, off the main thread, so it can go on playing.
-                    offMain { stage(file, scratch, take = !wasLocal) }.fold(
-                        onSuccess = { ready ->
-                            var tags = ready.tags
-                            // A song with no picture of its own takes the one lying beside it on the server.
-                            if (tags.artwork == null) tags = tags.copy(artwork = cloud.folderCover(item, within = path))
-                            val source = ImportSource(relative, item.modifiedAtMillis, ready.copy, staged = true, tags = tags)
-                            val report = attempt { store.import(listOf(source)) } ?: ImportReport(listOf(ImportItemResult.Failed(item.name, ImportFailureReason.unreadable)))
-                            if (wasLocal) ready.copy.delete()
-                            results += report.results
-                        },
-                        onFailure = { error -> results.add(stagingFailure(item.name, error)) },
-                    )
-                    if (!wasLocal) cloud.forget(item)
+                    val staged = offMain { stage(file, scratch, take = !keep) }
+                    val ready = staged.getOrNull()
+                    if (ready == null) {
+                        results.add(stagingFailure(item.name, staged.exceptionOrNull() ?: IOException("Could not read ${item.name}.")))
+                    } else {
+                        var tags = ready.tags
+                        // A song with no picture of its own takes the one lying beside it on the server.
+                        if (tags.artwork == null) tags = tags.copy(artwork = cloud.folderCover(item, within = path))
+                        var copy = ready.copy
+                        // Chosen to play while it was being read: it is copied after all.
+                        if (!keep && playerWants(item)) {
+                            keep = true
+                            val copied = offMain { runCatching { stageCopy(file, scratch) } }.getOrNull()
+                            if (copied == null) {
+                                results.add(ImportItemResult.Failed(item.name, ImportFailureReason.unreadable))
+                                continue
+                            }
+                            copy = copied
+                        }
+                        val source = ImportSource(relative, item.modifiedAtMillis, copy, staged = true, tags = tags)
+                        val report = attempt { store.import(listOf(source)) } ?: ImportReport(listOf(ImportItemResult.Failed(item.name, ImportFailureReason.unreadable)))
+                        if (keep) copy.delete()
+                        results += report.results
+                    }
+                    if (!keep) cloud.forget(item)
                 }
                 owned = labelled(attempt { store.ownedTracks() } ?: owned, podcasts)
                 if (!isActive) return@task
@@ -3089,6 +3107,13 @@ class AppModel(context: Context) {
             }
         }
     }
+
+    /**
+     * Whether the player has a Nextcloud file, in what it plays or fetches next, or is fetching it
+     * to be played.
+     */
+    private fun playerWants(item: CloudItem): Boolean =
+        pendingCloudPath == item.path || cloudTracks.values.any { it.second.path == item.path }
 
     private fun embeddedArt(file: File): EmbeddedArtwork? = readTags(file).artwork
 

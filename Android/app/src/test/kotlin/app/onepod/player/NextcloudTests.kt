@@ -312,6 +312,23 @@ class NextcloudTests {
     }
 
     @Test
+    fun aFileOnItsWayIsKnownToBeFetched() {
+        val standIn = server as? KotlinNextcloud ?: return
+        val cloud = signedIn()
+        val song = CloudItem(path = "Album/02 Second.mp3", isFolder = false)
+        val held = java.util.concurrent.CountDownLatch(1)
+        standIn.hold = held
+        val fetched = main.run { main.scope.async { cloud.file(song) } }
+        main.until(what = "the file to be asked for") { standIn.waiting.get() == 1 }
+        assertTrue(main.run { cloud.isFetching(song) })
+        assertFalse(main.run { cloud.isLocal(song) })
+        held.countDown()
+        main.until(what = "the file") { fetched.isCompleted }
+        assertFalse(main.run { cloud.isFetching(song) })
+        assertTrue(main.run { cloud.isLocal(song) })
+    }
+
+    @Test
     fun aFileFetchedForOneAccountIsNotAnothers() {
         val cloud = signedIn()
         val song = CloudItem(path = "Album/01 First.mp3", isFolder = false)

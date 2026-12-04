@@ -497,6 +497,9 @@ class CloudLibrary internal constructor(
 
     fun isLocal(item: CloudItem): Boolean = local(item).exists()
 
+    /** Whether the file is on its way from the server, asked for by someone. */
+    fun isFetching(item: CloudItem): Boolean = fetching.containsKey(item.path)
+
     /**
      * Fetches a file from the server unless it is already on the phone, and returns where it is.
      * A file asked for again while it is on its way is fetched once: playing a song asks for the
