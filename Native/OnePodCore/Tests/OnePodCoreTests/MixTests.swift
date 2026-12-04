@@ -162,4 +162,54 @@ final class MixTests: XCTestCase {
         XCTAssertEqual(madePlaylists(tracks: owned, history: [:], day: day, scope: "owned", kept: &kept).tracks(.todaysMix), mine)
         XCTAssertNotNil(kept.lists["owned/todaysMix"])
     }
+
+    func testForgottenFavoritesAreLovedSongsNotHeardForSixtyDays() {
+        let day = dayNumber(2026, 12, 4)
+        let dayMillis: Int64 = 86_400_000
+        let start = Int64(day) * dayMillis
+        var tracks = library(9)
+        tracks[8].available = false
+        let history: PlayHistory = [
+            "song-0": PlayRecord(plays: 5, lastPlayedMillis: start - 90 * dayMillis),
+            "song-1": PlayRecord(plays: 3, lastPlayedMillis: start - 61 * dayMillis),
+            // Played often, but lately.
+            "song-2": PlayRecord(plays: 10, lastPlayedMillis: start - 10 * dayMillis),
+            // Played twice, but given four stars.
+            "song-3": PlayRecord(plays: 2, lastPlayedMillis: start - 100 * dayMillis, rating: 4),
+            // Neither played enough nor liked enough.
+            "song-4": PlayRecord(plays: 2, lastPlayedMillis: start - 200 * dayMillis, rating: 3),
+            // Five stars and never counted as heard.
+            "song-5": PlayRecord(plays: 0, lastPlayedMillis: 0, rating: 5),
+            // Exactly sixty days before today began is within the sixty days.
+            "song-6": PlayRecord(plays: 4, lastPlayedMillis: start - 60 * dayMillis),
+            "song-7": PlayRecord(plays: 4, lastPlayedMillis: start - 60 * dayMillis - 1),
+            "song-8": PlayRecord(plays: 9, lastPlayedMillis: 1),
+        ]
+        func ids(_ history: PlayHistory) -> [String] {
+            smartPlaylist(.forgottenFavorites, tracks: tracks, history: history, day: day).map(\.id.rawValue)
+        }
+        XCTAssertEqual(ids(history), ["song-0", "song-7", "song-1", "song-3", "song-5"], "most played first; the missing song is left off")
+        XCTAssertEqual(SmartPlaylist.forgottenFavorites.title, "Forgotten Favorites")
+
+        // Not a daily list: heard again today, a song leaves it at once.
+        var heard = history
+        recordPlay(&heard, track: tracks[0].id, atMillis: start + 3_600_000)
+        XCTAssertEqual(ids(heard), ["song-7", "song-1", "song-3", "song-5"])
+        var kept = DailyMixes()
+        XCTAssertEqual(madePlaylists(tracks: tracks, history: heard, day: day, kept: &kept).tracks(.forgottenFavorites).map(\.id.rawValue), ids(heard))
+        XCTAssertNil(kept.lists["forgottenFavorites"])
+
+        // On a tie, more stars first, then the one heard longest ago.
+        let ties: PlayHistory = [
+            "song-0": PlayRecord(plays: 3, lastPlayedMillis: start - 70 * dayMillis),
+            "song-1": PlayRecord(plays: 3, lastPlayedMillis: start - 80 * dayMillis),
+            "song-2": PlayRecord(plays: 3, lastPlayedMillis: start - 65 * dayMillis, rating: 4),
+        ]
+        XCTAssertEqual(ids(ties), ["song-2", "song-1", "song-0"])
+
+        // At most fifty.
+        let many = library(80)
+        let loved = Dictionary(uniqueKeysWithValues: many.map { ($0.id.rawValue, PlayRecord(plays: 3, lastPlayedMillis: 1)) })
+        XCTAssertEqual(smartPlaylist(.forgottenFavorites, tracks: many, history: loved, day: day).count, 50)
+    }
 }

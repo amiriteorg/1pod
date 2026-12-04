@@ -284,7 +284,7 @@ final class NavigationPlaybackTests: XCTestCase {
         let artists = smartPlaylist(.todaysMix, tracks: tracks, history: history, day: 20_000).map(\.artist)
         XCTAssertFalse(zip(artists, artists.dropFirst()).contains { $0 == $1 }, "no artist twice in a row: \(artists)")
         XCTAssertTrue(smartPlaylist(.todaysMix, tracks: [], history: [:], day: 1).isEmpty)
-        XCTAssertEqual(SmartPlaylist.allCases.map(\.title), ["Today's Mix", "Recently Added", "Most Played", "Recently Played", "Unplayed", "Lossless", "Top Rated"])
+        XCTAssertEqual(SmartPlaylist.allCases.map(\.title), ["Today's Mix", "Recently Added", "Most Played", "Recently Played", "Unplayed", "Lossless", "Top Rated", "Forgotten Favorites"])
     }
 
     func testCoverAndArtistLookupUseOnlyConfidentMatches() throws {

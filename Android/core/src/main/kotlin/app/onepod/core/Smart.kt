@@ -178,6 +178,7 @@ enum class SmartPlaylist(
     unplayed(Int.MAX_VALUE, "Unplayed"),
     lossless(Int.MAX_VALUE, "Lossless"),
     topRated(Int.MAX_VALUE, "Top Rated"),
+    forgottenFavorites(50, "Forgotten Favorites"),
 }
 
 /** Stars, play count and when a track was last heard. */
@@ -261,6 +262,24 @@ fun smartPlaylist(kind: SmartPlaylist, tracks: List<Track>, history: PlayHistory
                 else -> lhs.index.compareTo(rhs.index)
             }
         }.map { it.value }
+        SmartPlaylist.forgottenFavorites -> {
+            // Played three times or more, or given four stars or more, and not heard in the sixty
+            // days before today began. Most played first, then more stars, then the one heard longest ago.
+            val cutoff = (day.toDouble() - 60) * 86_400_000
+            playable.withIndex().filter {
+                val played = record(it.value)
+                (played.plays >= 3 || played.rating >= 4) && played.lastPlayedMillis.toDouble() < cutoff
+            }.sortedWith { lhs, rhs ->
+                val a = record(lhs.value)
+                val b = record(rhs.value)
+                when {
+                    a.plays != b.plays -> b.plays.compareTo(a.plays)
+                    a.rating != b.rating -> b.rating.compareTo(a.rating)
+                    a.lastPlayedMillis != b.lastPlayedMillis -> a.lastPlayedMillis.compareTo(b.lastPlayedMillis)
+                    else -> lhs.index.compareTo(rhs.index)
+                }
+            }.map { it.value }
+        }
         SmartPlaylist.todaysMix -> return weightedDraw(playable, history, day, limit = minOf(cap, 25))
     }
     return result.take(maxOf(0, cap))

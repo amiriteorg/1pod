@@ -171,4 +171,51 @@ class MixTests {
         assertEquals(mine, kept.made(owned, emptyMap(), day, scope = "owned").tracks(SmartPlaylist.todaysMix))
         assertNotNull(kept.mixes.lists["owned/todaysMix"])
     }
+
+    @Test fun testForgottenFavoritesAreLovedSongsNotHeardForSixtyDays() {
+        val day = dayNumber(2026, 12, 4)
+        val dayMillis = 86_400_000L
+        val start = day * dayMillis
+        val tracks = library(9).mapIndexed { index, track -> if (index == 8) track.copy(available = false) else track }
+        val history: PlayHistory = mapOf(
+            "song-0" to PlayRecord(plays = 5, lastPlayedMillis = start - 90 * dayMillis),
+            "song-1" to PlayRecord(plays = 3, lastPlayedMillis = start - 61 * dayMillis),
+            // Played often, but lately.
+            "song-2" to PlayRecord(plays = 10, lastPlayedMillis = start - 10 * dayMillis),
+            // Played twice, but given four stars.
+            "song-3" to PlayRecord(plays = 2, lastPlayedMillis = start - 100 * dayMillis, rating = 4),
+            // Neither played enough nor liked enough.
+            "song-4" to PlayRecord(plays = 2, lastPlayedMillis = start - 200 * dayMillis, rating = 3),
+            // Five stars and never counted as heard.
+            "song-5" to PlayRecord(plays = 0, lastPlayedMillis = 0, rating = 5),
+            // Exactly sixty days before today began is within the sixty days.
+            "song-6" to PlayRecord(plays = 4, lastPlayedMillis = start - 60 * dayMillis),
+            "song-7" to PlayRecord(plays = 4, lastPlayedMillis = start - 60 * dayMillis - 1),
+            "song-8" to PlayRecord(plays = 9, lastPlayedMillis = 1),
+        )
+        fun ids(history: PlayHistory): List<String> =
+            smartPlaylist(SmartPlaylist.forgottenFavorites, tracks, history, day).map { it.id.rawValue }
+        assertEquals(listOf("song-0", "song-7", "song-1", "song-3", "song-5"), ids(history), "most played first; the missing song is left off")
+        assertEquals("Forgotten Favorites", SmartPlaylist.forgottenFavorites.title)
+
+        // Not a daily list: heard again today, a song leaves it at once.
+        val heard = recordPlay(history, tracks[0].id, start + 3_600_000)
+        assertEquals(listOf("song-7", "song-1", "song-3", "song-5"), ids(heard))
+        val kept = Kept()
+        assertEquals(ids(heard), kept.made(tracks, heard, day).tracks(SmartPlaylist.forgottenFavorites).map { it.id.rawValue })
+        assertNull(kept.mixes.lists["forgottenFavorites"])
+
+        // On a tie, more stars first, then the one heard longest ago.
+        val ties: PlayHistory = mapOf(
+            "song-0" to PlayRecord(plays = 3, lastPlayedMillis = start - 70 * dayMillis),
+            "song-1" to PlayRecord(plays = 3, lastPlayedMillis = start - 80 * dayMillis),
+            "song-2" to PlayRecord(plays = 3, lastPlayedMillis = start - 65 * dayMillis, rating = 4),
+        )
+        assertEquals(listOf("song-2", "song-1", "song-0"), ids(ties))
+
+        // At most fifty.
+        val many = library(80)
+        val loved = many.associate { it.id.rawValue to PlayRecord(plays = 3, lastPlayedMillis = 1) }
+        assertEquals(50, smartPlaylist(SmartPlaylist.forgottenFavorites, many, loved, day).size)
+    }
 }
