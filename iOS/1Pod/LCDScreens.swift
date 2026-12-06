@@ -117,6 +117,7 @@ extension Page {
         case .mediaPlaylist(let ref, _): return "media-playlist/\(ref.id)"
         case .icons: return "icons"
         case .labs: return "labs"
+        case .watch: return "watch"
         case .nowPlaying: return "now"
         }
     }

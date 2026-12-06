@@ -157,6 +157,14 @@ final class AppModel {
     /// The listener's own playlists and On-The-Go.
     private(set) var playlists = UserPlaylists()
     private let playlistsFile: URL
+    /// The Apple Watch player: what the listener has put on it, each a list there, in the order
+    /// they were put on. Settings › Labs › Apple Watch lists them.
+    @ObservationIgnored let watch = WatchLink()
+    private(set) var watchPicks: [WatchPick] = []
+    /// What was last sent: how many files and bytes, and each pick's count, for the Watch page.
+    private(set) var watchSent: (files: Int, bytes: Int64, counts: [WatchPick: Int]) = (0, 0, [:])
+    private let watchFile: URL
+    @ObservationIgnored private var watchRefresh: Task<Void, Never>?
     /// The songs a song or album menu is about, from the hold that opened it.
     @ObservationIgnored private var heldTracks: [Track] = []
     /// What the Delete page asks about.
@@ -181,6 +189,7 @@ final class AppModel {
     var navigation: NavigationState {
         didSet {
             if navigation.page.screen != oldValue.page.screen { PageClock.pageChanged() }
+            if navigation.settings.shell != oldValue.settings.shell || navigation.collection != oldValue.collection { offerWatchSoon() }
         }
     }
     /// True when the last page change went deeper, false when it came back. The LCD slides to match.
@@ -198,6 +207,7 @@ final class AppModel {
             guard owned != oldValue else { return }
             mates = AlbumMates(owned)
             indexed = nil
+            offerWatchSoon()
         }
     }
     /// Which songs belong to one album, for lending each other a cover.
@@ -288,6 +298,10 @@ final class AppModel {
         self.mixesFile = root.appendingPathComponent("mixes.json")
         self.keptMixes = DailyMixes.read(try? Data(contentsOf: mixesFile))
         self.playlistsFile = root.appendingPathComponent("playlists.json")
+        self.watchFile = root.appendingPathComponent("watch.json")
+        if let data = try? Data(contentsOf: watchFile), let saved = try? JSONDecoder().decode(WatchChoice.self, from: data) {
+            self.watchPicks = saved.picks
+        }
         self.resumeFile = root.appendingPathComponent("episodes.json")
         if let data = try? Data(contentsOf: resumeFile), let saved = try? JSONDecoder().decode(ResumePoints.self, from: data) {
             self.resumePoints = saved
@@ -419,6 +433,7 @@ final class AppModel {
                         try? self.store.saveCheckpoint(self.playback.checkpoint)
                     } else if name == UIApplication.willEnterForegroundNotification {
                         self.handleMediaLibraryForeground()
+                        self.offerWatchSoon()
                     }
                     self.refreshPlayback()
                     self.gate.reset()
@@ -438,6 +453,21 @@ final class AppModel {
         system.install { [weak self] command in
             Task { @MainActor in self?.handleSession(command) }
         }
+        watch.onCommand = { [weak self] command in
+            switch command {
+            case .toggle: self?.handleSession(.remoteToggle)
+            case .next: self?.handleSession(.remoteNext)
+            case .previous: self?.handleSession(.remotePrevious)
+            case .ask: break
+            }
+        }
+        watch.nowPlaying = { [weak self] in
+            guard let self, let track = self.playback.track ?? self.currentTrack else { return nil }
+            let shown = self.info(for: track)
+            return (shown.title, shown.artist, self.playback.engine.isPlaying)
+        }
+        watch.onReady = { [weak self] in self?.offerWatchSoon() }
+        watch.start()
         publishNowPlaying()
         refreshLinks()
         refreshPlayback()
@@ -694,13 +724,15 @@ final class AppModel {
                 if let kept = ownedTrack(for: episode) { return LCDRow(title: episode.title, hint: listenHint(kept.id)) }
                 return LCDRow(title: episode.title, hint: episodeHint(episode))
             }
+            if list.contains(where: { ownedTrack(for: $0) != nil }) { rows.append(watchRow(.podcast(show.feed))) }
             return rows
         case .playlists:
             return playlistsEntries().map(\.row)
         case .genreMixes, .moodMixes:
             return mixLists(on: page).map { LCDRow(title: $0.mix.title, hint: "\($0.tracks.count)") }
         case .mix(let mix, _):
-            return mixTracks(mix).map { LCDRow(title: $0.title, hint: shownArtist($0.artist)) }
+            let list = mixTracks(mix)
+            return list.map { LCDRow(title: $0.title, hint: shownArtist($0.artist)) } + (list.isEmpty ? [] : [watchRow(.mix(mix))])
         case .onTheGo:
             return onTheGoEntries().map(\.row)
         case .userPlaylist(let id, _):
@@ -712,7 +744,8 @@ final class AppModel {
         case .confirmDelete:
             return deleteEntries().map(\.row)
         case .playlist(let kind, _):
-            return playlistTracks(kind).map { LCDRow(title: $0.title, hint: shownArtist($0.artist)) }
+            let list = playlistTracks(kind)
+            return list.map { LCDRow(title: $0.title, hint: shownArtist($0.artist)) } + (list.isEmpty ? [] : [watchRow(.smart(kind))])
         case .mediaPlaylist(let ref, _):
             return appleLibrary.playlistTracks(id: ref.id).map { LCDRow(title: $0.title, hint: shownArtist($0.artist)) }
         case .mediaLibrary:
@@ -727,8 +760,13 @@ final class AppModel {
             return serverEntries(place).map(\.row)
         case .icons:
             return Self.icons.map { LCDRow(title: $0.title, hint: $0.set == iconSet ? "✓" : "", thumb: .image(UIImage(named: "IconPreview-\($0.key)"))) }
+        case .watch:
+            return watchEntries().map(\.row)
         case .labs:
-            return [LCDRow(title: "Lyrics", hint: navigation.settings.lyricsServer == nil ? "Off" : "On")]
+            return [
+                LCDRow(title: "Lyrics", hint: navigation.settings.lyricsServer == nil ? "Off" : "On"),
+                LCDRow(title: "Apple Watch", hint: watchPicks.isEmpty ? "›" : "\(watchPicks.count) ›"),
+            ]
         case .podcastSearch, .search, .artistInfo, .about:
             return []
         default:
@@ -1194,6 +1232,8 @@ final class AppModel {
                 podcasts.refresh(show, force: true)
             } else if list.indices.contains(index - 1) {
                 play(list[index - 1], from: show)
+            } else if index == list.count + 1, list.contains(where: { ownedTrack(for: $0) != nil }) {
+                toggleWatch(.podcast(show.feed))
             }
             return true
 
@@ -1236,9 +1276,9 @@ final class AppModel {
         case .mix(let mix, let index):
             let list = mixTracks(mix)
             if isSelect {
-                if list.indices.contains(index) { play(list[index], in: list) }
+                if list.indices.contains(index) { play(list[index], in: list) } else if index == list.count, !list.isEmpty { pressFeedback(); toggleWatch(.mix(mix)) }
             } else {
-                moveRow(by: steps, count: list.count)
+                moveRow(by: steps, count: list.isEmpty ? 0 : list.count + 1)
             }
             return true
 
@@ -1309,9 +1349,9 @@ final class AppModel {
         case .playlist(let kind, let index):
             let list = playlistTracks(kind)
             if isSelect {
-                if list.indices.contains(index) { play(list[index], in: list) }
+                if list.indices.contains(index) { play(list[index], in: list) } else if index == list.count, !list.isEmpty { pressFeedback(); toggleWatch(.smart(kind)) }
             } else {
-                moveRow(by: steps, count: list.count)
+                moveRow(by: steps, count: list.isEmpty ? 0 : list.count + 1)
             }
             return true
 
@@ -1367,15 +1407,33 @@ final class AppModel {
             }
             return true
 
+        case .watch(let index):
+            let entries = watchEntries()
+            if isSelect {
+                pressFeedback()
+                if entries.indices.contains(index), let pick = entries[index].pick {
+                    takeOffWatch(pick)
+                } else if entries.indices.contains(index), entries[index].all {
+                    watchPicks = []
+                    saveWatch()
+                    notice = "Taken everything off Apple Watch"
+                }
+            } else {
+                moveRow(by: steps, count: entries.count)
+            }
+            return true
+
         case .labs(let index):
             if isSelect {
                 pressFeedback()
-                // Lyrics, the one row. Turning it on asks for the server's address first.
+                // Lyrics. Turning it on asks for the server's address first.
                 if index == 0 {
                     if navigation.settings.lyricsServer == nil { showLyricsSetup = true } else { turnOffLyrics() }
                 }
+                // Apple Watch: what is on the watch.
+                if index == 1 { open(.watch(index: 0)) }
             } else {
-                moveRow(by: steps, count: 1)
+                moveRow(by: steps, count: 2)
             }
             return true
 
@@ -1604,6 +1662,7 @@ final class AppModel {
         case markFinished(Bool)
         case confirm
         case cancel
+        case toggleWatch(WatchPick)
     }
 
     /// What the Delete page is about: songs to take off the phone, or a playlist.
@@ -1643,6 +1702,7 @@ final class AppModel {
         if songs.isEmpty {
             entries.append((LCDRow(title: "Hold the center on a song to add it."), .cancel))
         } else {
+            entries.append((watchRow(.onTheGo), .toggleWatch(.onTheGo)))
             entries.append((LCDRow(title: "Save as Playlist", hint: "+"), .saveOnTheGo))
             entries.append((LCDRow(title: "Clear On-The-Go"), .clearOnTheGo))
         }
@@ -1654,6 +1714,7 @@ final class AppModel {
         let songs = listedSongs(playlist.items)
         let list = songs.map(\.track)
         return songs.map { (LCDRow(title: $0.track.title, hint: shownArtist($0.track.artist)), SongAction.play($0.track, in: list)) }
+            + (list.isEmpty ? [] : [(watchRow(.playlist(id)), .toggleWatch(.playlist(id)))])
             + [(LCDRow(title: "Rename", hint: "›"), .rename(id)), (LCDRow(title: "Delete Playlist"), .askDeletePlaylist(id))]
     }
 
@@ -1661,6 +1722,7 @@ final class AppModel {
         let held = heldTracks
         guard !held.isEmpty else { return [] }
         var entries: [(row: LCDRow, action: SongAction)] = [(LCDRow(title: "Play Next"), .playNext)]
+        if let pick = heldWatchPick() { entries.append((watchRow(pick), .toggleWatch(pick))) }
         if held.allSatisfy(listable) {
             entries.append((LCDRow(title: "Add to On-The-Go"), .addToOnTheGo))
             entries.append((LCDRow(title: "Add to Playlist", hint: "›"), .addToPlaylist))
@@ -1720,6 +1782,9 @@ final class AppModel {
             leaveMenu()
         case .addToPlaylist:
             open(.addToPlaylist(index: 0))
+        case .toggleWatch(let pick):
+            toggleWatch(pick)
+            if case .songMenu = navigation.page { leaveMenu() } else if case .albumMenu = navigation.page { leaveMenu() }
         case .remove(let list, let place):
             playlists.remove(at: place, from: list)
             savePlaylists()
@@ -1795,6 +1860,7 @@ final class AppModel {
     }
 
     private func savePlaylists() {
+        if !watchPicks.isEmpty { offerWatchSoon() }
         if let data = try? JSONEncoder().encode(playlists) { try? data.write(to: playlistsFile, options: .atomic) }
     }
 
@@ -1935,6 +2001,7 @@ final class AppModel {
     private enum AudiobookDetailAction {
         case resume(AudiobookBookmark)
         case playPart(Track, at: TimeInterval)
+        case toggleWatch
         case nothing
     }
 
@@ -2022,6 +2089,7 @@ final class AppModel {
                 entries.append((LCDRow(title: part.title, hint: hint), .playPart(part, at: 0)))
             }
         }
+        entries.append((watchRow(.audiobook(key)), .toggleWatch))
         return entries
     }
 
@@ -2033,6 +2101,8 @@ final class AppModel {
             startAudiobook(target, in: book.tracks, at: mark.position)
         case .playPart(let track, let time):
             startAudiobook(track, in: book.tracks, at: time)
+        case .toggleWatch:
+            toggleWatch(.audiobook(key))
         case .nothing:
             break
         }
@@ -3270,6 +3340,137 @@ final class AppModel {
         if let reconnect = try? store.reconnectNotice() {
             notice = reconnect
         }
+    }
+
+    // MARK: Apple Watch
+
+    private struct WatchChoice: Codable {
+        var picks: [WatchPick]
+    }
+
+    private func saveWatch() {
+        if let data = try? JSONEncoder().encode(WatchChoice(picks: watchPicks)) {
+            try? data.write(to: watchFile, options: .atomic)
+        }
+        offerWatchSoon()
+    }
+
+    /// Puts it on the watch, or takes it off, and says which.
+    private func toggleWatch(_ pick: WatchPick) {
+        let adding = !watchPicks.contains(pick)
+        watchPicks = toggled(pick, in: watchPicks)
+        saveWatch()
+        if adding, !watch.hasWatch {
+            notice = "No Apple Watch is paired with this iPhone."
+        } else {
+            notice = adding ? "Added to Apple Watch" : "Taken off Apple Watch"
+        }
+    }
+
+    private func takeOffWatch(_ pick: WatchPick) {
+        guard watchPicks.contains(pick) else { return }
+        toggleWatch(pick)
+    }
+
+    /// The row on a list's page, or in a song or album menu, that puts it on the watch or shows
+    /// it is there.
+    private func watchRow(_ pick: WatchPick) -> LCDRow {
+        watchPicks.contains(pick) ? LCDRow(title: "On Apple Watch", hint: "✓") : LCDRow(title: "Add to Apple Watch", hint: "+")
+    }
+
+    /// What a song or album menu would put on the watch: the book, the album, or the one song.
+    private func heldWatchPick() -> WatchPick? {
+        let held = heldTracks
+        guard let first = held.first else { return nil }
+        switch navigation.page {
+        case .albumMenu(let key, _):
+            return held.allSatisfy(\.isAudiobook) ? .audiobook(audiobookKey(for: first)) : .album(key)
+        case .songMenu:
+            if held.count > 1 { return held.allSatisfy(\.isAudiobook) ? .audiobook(audiobookKey(for: first)) : .album(AlbumKey(artist: first.groupingArtist, title: first.album)) }
+            return first.isAudiobook ? .audiobook(audiobookKey(for: first)) : .song(first.id)
+        default:
+            return nil
+        }
+    }
+
+    /// What a pick is called on the watch and on the Watch page.
+    private func watchTitle(_ pick: WatchPick) -> String {
+        switch pick {
+        case .smart(let kind): return kind.title
+        case .mix(let mix): return mix.title
+        case .onTheGo: return "On-The-Go"
+        case .playlist(let id): return playlists.list(id)?.name ?? "Playlist"
+        case .album(let key): return key.title.isEmpty ? "Album" : key.title
+        case .song(let id): return resolve(id)?.title ?? "Song"
+        case .audiobook(let key): return key.title
+        case .podcast(let feed): return podcasts.subscriptions.first { $0.feed == feed }?.title ?? "Podcast"
+        }
+    }
+
+    /// The pick's tracks, as its page lists them now.
+    private func watchTracks(_ pick: WatchPick) -> [Track] {
+        switch pick {
+        case .smart(let kind): return playlistTracks(kind)
+        case .mix(let mix): return mixTracks(mix)
+        case .onTheGo: return onTheGoSongs.map(\.track)
+        case .playlist(let id): return playlists.list(id).map { listedSongs($0.items).map(\.track) } ?? []
+        case .album(let key): return groupAlbums(tracks).first { $0.key == key }?.tracks ?? []
+        case .song(let id): return resolve(id).map { [$0] } ?? []
+        case .audiobook(let key): return audiobooks.first { $0.key == key }?.tracks ?? []
+        case .podcast(let feed): return (podcasts.episodes[feed] ?? []).compactMap { ownedTrack(for: $0) }
+        }
+    }
+
+    /// Settings › Labs › Apple Watch: how much is on the watch, then each thing on it, a press
+    /// taking it off, and a way to take everything off.
+    private func watchEntries() -> [(row: LCDRow, pick: WatchPick?, all: Bool)] {
+        guard !watchPicks.isEmpty else {
+            return [
+                (LCDRow(title: "Nothing on Apple Watch yet"), nil, false),
+                (LCDRow(title: "Hold the center on an album"), nil, false),
+                (LCDRow(title: "or open a playlist or a book"), nil, false),
+            ]
+        }
+        let size = ByteCountFormatter.string(fromByteCount: watchSent.bytes, countStyle: .file)
+        var entries: [(row: LCDRow, pick: WatchPick?, all: Bool)] = [(LCDRow(title: "\(watchSent.files) on the watch", hint: size), nil, false)]
+        for pick in watchPicks {
+            entries.append((LCDRow(title: watchTitle(pick), hint: watchSent.counts[pick].map(String.init) ?? "–"), pick, false))
+        }
+        entries.append((LCDRow(title: "Take All Off"), nil, true))
+        return entries
+    }
+
+    /// Sends the watch the chosen list a moment from now, once a burst of changes has settled.
+    private func offerWatchSoon() {
+        watchRefresh?.cancel()
+        watchRefresh = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
+            self?.offerWatch()
+        }
+    }
+
+    /// What is on the watch, as lists of files on this iPhone, as much as the watch holds.
+    /// Nothing chosen sends nothing, and the watch lets its songs go.
+    private func offerWatch() {
+        var files: [TrackID: URL] = [:]
+        var sizes: [TrackID: Int64] = [:]
+        let wanted = watchPicks.map { WatchList(title: watchTitle($0), tracks: watchTracks($0)) }
+        let lists = watchLists(wanted, bytes: { track in
+            if let known = sizes[track.id] { return known }
+            guard let url = self.fileURL(track), url.isFileURL,
+                  let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize else { return nil }
+            files[track.id] = url
+            sizes[track.id] = Int64(size)
+            return Int64(size)
+        })
+        var counts: [WatchPick: Int] = [:]
+        for (pick, list) in zip(watchPicks, wanted) {
+            counts[pick] = lists.first { $0.title == list.title && Set($0.tracks.map(\.id)).isSubset(of: Set(list.tracks.map(\.id))) }?.tracks.count ?? 0
+        }
+        let distinct = Set(lists.flatMap { $0.tracks.map(\.id) })
+        watchSent = (distinct.count, distinct.reduce(0) { $0 + (sizes[$1] ?? 0) }, counts)
+        watch.offer(lists.map { list in (list.title, list.tracks.compactMap { track in files[track.id].map { (track, $0) } }) }, finish: navigation.settings.shell)
     }
 
     func fileURL(_ track: Track) -> URL? {
