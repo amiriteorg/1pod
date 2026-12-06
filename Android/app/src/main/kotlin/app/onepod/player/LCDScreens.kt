@@ -1519,10 +1519,12 @@ private fun LyricsLines(model: AppModel, track: Track, lyrics: Lyrics, m: LCDMet
                         lyrics.isTimed && sung != null && index < sung -> Theme.lcdSecondary
                         else -> Theme.lcdInk
                     }
-                    BasicText(
-                        line.text.ifEmpty { " " },
-                        style = m.lcd(14.5f * m.unit, strong = current).copy(color = color),
-                        modifier = Modifier
+                    val words = line.text.ifEmpty { " " }
+                    // A line too long for the screen goes on to a second row. Each line takes the
+                    // rows it needs in the bold face of the line being sung, so it keeps them when
+                    // it is sung and nothing below moves.
+                    Box(
+                        Modifier
                             .fillMaxWidth()
                             .onGloballyPositioned {
                                 tops[index] = it.positionInParent().y.roundToInt()
@@ -1541,7 +1543,10 @@ private fun LyricsLines(model: AppModel, track: Track, lyrics: Lyrics, m: LCDMet
                                 }
                             }
                             .padding(horizontal = (13 * m.unit).toDp(), vertical = (2 * m.unit).toDp()),
-                    )
+                    ) {
+                        BasicText(words, style = m.lcd(14.5f * m.unit, strong = true).copy(color = Color.Transparent))
+                        BasicText(words, style = m.lcd(14.5f * m.unit, strong = current).copy(color = color))
+                    }
                 }
             }
             if (lyrics.lines.size > m.rows) {
