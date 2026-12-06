@@ -28,10 +28,12 @@ What is in it:
 • Audiobooks: import .m4b files or multi-file audiobook folders (or play audiobooks from your iTunes library), with per-book resume bookmarks, embedded chapter navigation, 30-second skip when unchaptered, and 1.0×–2.0× playback speed
 • Your iPhone's iTunes library: play owned, downloaded, DRM-free music, audiobooks and synced playlists offline, plus an opt-in Cloud & Apple Music switch to play undownloaded iCloud and Apple Music library tracks directly inside 1Pod
 • Search across your songs that forgives a wrong letter
-• Playlists that build themselves: Today's Mix, Recently Added, Most Played, Top Rated and more
+• Playlists that build themselves: Today's Mix, Genre and Mood Mixes, Forgotten Favorites, Recently Added, Most Played, Top Rated and more
+• Apple Watch: put albums, playlists, mixes, audiobooks and podcasts on your watch from your iPhone, and play them on a small clip-on player with a round pad
 • Podcasts: search, follow, download and listen offline, kept apart from your music
 • Nextcloud: browse your own server, play from it, or add whole folders to the phone
 • Your own music server (Navidrome or any Subsonic server): stream your artists, albums, playlists and radio stations, or keep music on the phone
+• Lyrics, in Settings › Labs: a song's words on Now Playing from a Lyrica server you run yourself, with timed lines that follow the song
 • Two bodies, clear plastic that shows the parts inside or anodized metal, in seven colors each
 • Night dim for dark rooms
 • Extras: a camera, a clock with a stopwatch, and a game
@@ -39,6 +41,14 @@ What is in it:
 No account. No ads. No analytics. Nothing about you is collected.
 
 1Pod is an independent project and is not connected with Apple.
+
+**What's new in 1.4**
+• Apple Watch: 1Pod on your wrist, as a small clip-on player with a round pad, a three-way switch and a button that says what is playing. Choose Add to Apple Watch on an album, song, playlist, mix, audiobook or podcast on your iPhone, and it is copied to the watch, ready to play without your phone. With nothing on the watch, the pad works your iPhone's player
+• Mixes: Today's Mix holds all day and changes at midnight, and there are new Genre Mixes, Mood Mixes (Chill, Energy, Feel Good, Focus) and Forgotten Favorites
+• Lyrics, in Settings › Labs: a song's words on Now Playing from a Lyrica server you run yourself. Timed lines follow the song, and long lines wrap
+• Downloads wait their turn: keep several albums or Nextcloud folders at once, and podcast episodes download three at a time
+• Each song once: copies of an album in different folders or formats no longer repeat its songs
+• Fixes: a slow download no longer takes over after you have moved on, an import no longer changes what is playing, Nextcloud works with email and LDAP sign-ins, and a library that cannot be opened says so
 
 **What's new in 1.3**
 • Shuffle and repeat: shuffle songs or whole albums, repeat one song or the whole list, and Shuffle Songs in Music
@@ -106,7 +116,11 @@ A click-wheel player for the music files you already own. This build is the firs
 
 Controls: the screen is the player. Drag a thumb around the wheel to scroll, tap the center to choose, tap MENU at the top of the wheel to go back.
 
-The app uses the network only for user-initiated features: the podcast directory (iTunes Search API), the feeds and audio of podcasts the user opens, an optional cover and artist lookup (MusicBrainz, Wikidata, Cover Art Archive) that is off by default, and the user's own Nextcloud server or music server if they connect one. The app has no list of radio stations. If the user's music server lists some, a station is played from its own address when the user chooses it.
+The app uses the network only for user-initiated features: the podcast directory (iTunes Search API), the feeds and audio of podcasts the user opens, an optional cover and artist lookup (MusicBrainz, Wikidata, Cover Art Archive) that is off by default, and the user's own Nextcloud server, music server or lyrics server if they connect one. The app has no list of radio stations. If the user's music server lists some, a station is played from its own address when the user chooses it.
+
+Apple Watch: the watch app is a small player for songs the user puts on it from the iPhone. On the iPhone, hold the center on a song or album and choose Add to Apple Watch, or choose it at the end of a playlist's, mix's, audiobook's or podcast's page. The files are copied to the paired watch with WatchConnectivity. Settings › Labs › Apple Watch lists what is on the watch. On the watch, the round pad plays and pauses (center), changes the volume (top and bottom) and skips (sides). The switch on the top edge turns the player off, plays in order or shuffles. The button beside it says the song's title with the system speech synthesizer; held, it chooses which list to play. With nothing on the watch, the pad sends play, pause, next and previous to the iPhone's player. The watch app uses no network. To try it, import any audio file on the iPhone (Import › Add audio files), hold the center on it, and choose Add to Apple Watch.
+
+Lyrics (Settings › Labs › Lyrics) is off by default and needs a Lyrica server that the user runs themselves (an open-source lyrics server: https://github.com/Wilooper/Lyrica). 1Pod ships no lyrics and names no server. When the user opens a song's lyrics, only its artist and title are sent, and only to that server, over HTTPS. To review the app without a lyrics server, leave Lyrics off; nothing else depends on it.
 
 Nextcloud and music server sign-ins are optional and are not accounts with us. Nextcloud uses its standard login flow in the browser, on the user's own server. A music server is one the user runs, such as Navidrome, and is reached through the Subsonic API. Both are HTTPS only, and what is kept to sign in again is in the keychain. To review the app without a server, skip both: nothing else depends on them.
 
@@ -169,6 +183,10 @@ As of 2026-12-03, 09:57 CET, read from App Store Connect:
 Apple approved 1.0 with both bodies on 2026-12-01. Each update is reviewed again, so the points below still hold.
 
 **It looks like an iPod.** App Review guideline 5.2 covers apps that imitate an Apple product or use Apple's trade dress, and Apple has removed click-wheel players from the store before. Internal TestFlight testers need no review, so that part is safe. External testers and the store both go through review. The metal body is a photograph of an actual iPod classic, which is the most exposed part. The clear body is the project's own artwork. If review objects, shipping with the clear body only is the smallest change.
+
+**The Apple Watch player looks like an Apple product too.** It is a CC0 photograph of a small clip-on player of Apple's, cleaned and recolored, with two steel parts drawn on top. The same guideline 5.2 applies, and this is a closer likeness than the clear body on the iPhone. Neither the app nor the store text names the product it resembles. If review objects, the watch app can be pulled from the build and 1.4 shipped without it.
+
+**Lyrics.** 1Pod ships no lyrics and names no server; the listener connects a Lyrica server they run, as with a music server. Review could still ask whose lyrics those are (guideline 5.2.3). The feature is off by default, and the notes say so.
 
 **The photograph's license.** The metal body is a Wikimedia Commons photograph under CC BY 3.0. The credit is in `CREDITS.md` and on Settings › About, which is what the license asks for. CC BY does not cover trademark, so it does not help with the point above.
 
