@@ -1,128 +1,737 @@
 // !$*UTF8*$!
 {
 	archiveVersion = 1;
-	classes = {};
-	objectVersion = 56;
+	classes = {
+	};
+	objectVersion = 77;
 	objects = {
+
 /* Begin PBXBuildFile section */
-		B10000000000000000000200 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000100 /* AppModel.swift */; };
-		B10000000000000000000201 /* AVPlayerEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000101 /* AVPlayerEngine.swift */; };
-		B10000000000000000000202 /* DeviceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000102 /* DeviceView.swift */; };
-		B10000000000000000000203 /* Haptics.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000103 /* Haptics.swift */; };
-		B10000000000000000000210 /* Extras.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000110 /* Extras.swift */; };
-		B10000000000000000000211 /* LCDScreens.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000111 /* LCDScreens.swift */; };
-		B10000000000000000000215 /* Library.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000115 /* Library.swift */; };
-		B10000000000000000000212 /* Materials.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000112 /* Materials.swift */; };
-		B10000000000000000000214 /* Podcasts.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000114 /* Podcasts.swift */; };
-		B10000000000000000000216 /* Nextcloud.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000116 /* Nextcloud.swift */; };
-		B10000000000000000000217 /* MusicServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000117 /* MusicServer.swift */; };
-		B10000000000000000000218 /* AppleLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000118 /* AppleLibrary.swift */; };
-		B10000000000000000000213 /* Shaders.metal in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000113 /* Shaders.metal */; };
-		B10000000000000000000205 /* OnePodApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000105 /* OnePodApp.swift */; };
-		B10000000000000000000206 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000106 /* RootView.swift */; };
-		B10000000000000000000207 /* SystemAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000107 /* SystemAudio.swift */; };
-		B10000000000000000000208 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000108 /* Theme.swift */; };
-		B10000000000000000000209 /* WheelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000109 /* WheelView.swift */; };
-		B10000000000000000000011 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000010 /* Assets.xcassets */; };
-		B10000000000000000000403 /* SourceSans3-Bold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000303 /* SourceSans3-Bold.ttf */; };
-		B10000000000000000000404 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000304 /* PrivacyInfo.xcprivacy */; };
-		B10000000000000000000405 /* SourceSans3-Semibold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000305 /* SourceSans3-Semibold.ttf */; };
-		B10000000000000000000400 /* glass.mp3 in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000300 /* glass.mp3 */; };
-		B10000000000000000000401 /* orbit.flac in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000301 /* orbit.flac */; };
-		B10000000000000000000402 /* drift.m4a in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000302 /* drift.m4a */; };
-		B10000000000000000000016 /* OnePodCore in Frameworks */ = {isa = PBXBuildFile; productRef = B10000000000000000000015 /* OnePodCore */; };
+		0DC3EB02DB34BDB96C020A7D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 0B4B31BC8C99907B732209D4 /* Assets.xcassets */; };
+		1271C020E754D73DA9DA24F9 /* Nextcloud.swift in Sources */ = {isa = PBXBuildFile; fileRef = 511B7CD9B9198C689084A318 /* Nextcloud.swift */; };
+		15E74567DF0145815B7FD091 /* Podcasts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51DA0E8076FD5E3D7546D85F /* Podcasts.swift */; };
+		1632B4357F65F8B837953702 /* WatchProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3569E80E71F99087B005F53A /* WatchProtocol.swift */; };
+		19A41A7706DC00A6F1CE7252 /* ShufflePlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08F0339A7DADCEAB68F36017 /* ShufflePlayer.swift */; };
+		212B0A0E12CA062B0DC3AFDE /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8EB3C25ED852F047C06E6183 /* RootView.swift */; };
+		24B7F1013E4F75D7F65EB827 /* AVPlayerEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58CC9001DE4C51E84D653FCA /* AVPlayerEngine.swift */; };
+		25715B4A12E9C15B63BE0D51 /* ShuffleUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F71D1A10F4627D1DF5290E8E /* ShuffleUITests.swift */; };
+		30C7D2D89236E354916BCACD /* OnePodCore in Frameworks */ = {isa = PBXBuildFile; productRef = 30CB7B74C3DBFE9A19AA5C2E /* OnePodCore */; };
+		31764E1D13E1092B28894E8A /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8057DC8E6059507980D8D213 /* Theme.swift */; };
+		37805CB993BA69D0132220FA /* DeviceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1B282CA7BD75CC71F1125DD /* DeviceView.swift */; };
+		3CE0E11AC075B491C6DF59B5 /* SystemAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75060B3B3B5F5517D502943B /* SystemAudio.swift */; };
+		47E91DCBF5F278A928C4E315 /* Haptics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78CA8020EABAA50A6E22D592 /* Haptics.swift */; };
+		5CF969FC8CA6EC439A120AF7 /* AppleLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD52C67116471601B8FB6F94 /* AppleLibrary.swift */; };
+		6B41F9A1EFAF64EE0750F2DD /* SourceSans3-Semibold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 03D3B542E7F97CA2539A9C71 /* SourceSans3-Semibold.ttf */; };
+		6D0AB43017D8687225FFF5B0 /* WheelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D99D4CDD93146D472F1245EF /* WheelView.swift */; };
+		6D159CB647A4615986179796 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = DF61107CB0EEAEF028B4BCEE /* PrivacyInfo.xcprivacy */; };
+		6D65312D3FCFD2857C874C21 /* LCDScreens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C90013A9122D437EC442324 /* LCDScreens.swift */; };
+		7342BC01987BC36DE3C76497 /* SourceSans3-Bold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = F79C9D7F2310AD082DE4097B /* SourceSans3-Bold.ttf */; };
+		7548226AB922D2BFF16ED413 /* 1Pod Watch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = 1581437C360D91A2C333BAF3 /* 1Pod Watch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		76990DE94C8173FC76F51D8E /* OnePodWatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9935A6D56C9B1FC980DA2752 /* OnePodWatchApp.swift */; };
+		7AF2A9BA6FF54831D138A046 /* Materials.swift in Sources */ = {isa = PBXBuildFile; fileRef = 628B069D7A1D4D3B50007C8E /* Materials.swift */; };
+		85ABC0A7EF4AD1E180409C74 /* MusicServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F2CE21340A29021BFBE1CAD /* MusicServer.swift */; };
+		90300EFF9C41C99F06EC2006 /* SourceSans3-OFL.txt in Resources */ = {isa = PBXBuildFile; fileRef = 8CB1D2642F1A1D0279B2C95F /* SourceSans3-OFL.txt */; };
+		9A031A2CD09547805CC0D3BE /* Extras.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2709DF8908AC335BB8B46E8 /* Extras.swift */; };
+		9E287F8190601DB4EA0F7F02 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 7FA09CCCE1A41B04B6DFC2FC /* PrivacyInfo.xcprivacy */; };
+		BBF6688D69088087932A0669 /* WatchLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA4418FAF1594454C93904DB /* WatchLink.swift */; };
+		CE8953E70092FD10C51961E9 /* PhoneLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F80C3309CB6A634D1131194 /* PhoneLink.swift */; };
+		D557E06C7D19910EE2AE345D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BC9D7018B48F08ECD54F6926 /* Assets.xcassets */; };
+		E4A32116F746D8AC2E35A5DE /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E45F6547FA744FE86AF4039 /* AppModel.swift */; };
+		EA4746171DD01823D8DED1CC /* Shaders.metal in Sources */ = {isa = PBXBuildFile; fileRef = 5EA3E0BCED423EFB556E0F75 /* Shaders.metal */; };
+		EB1BF8B1C84F4144F7EDA395 /* OnePodCore in Frameworks */ = {isa = PBXBuildFile; productRef = 0745DECC5768BF78330D63AF /* OnePodCore */; };
+		F0781E276F79676C0A5A0FC4 /* ShuffleView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AF4BC2DD59B2C0D6195D01F /* ShuffleView.swift */; };
+		F7666C72CA38CD2AC525A505 /* OnePodApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CF2E2DF058A6E273F5AD7DF /* OnePodApp.swift */; };
+		FBB5D92913ADE361883312C6 /* Library.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41AF981BA339A325EA4FC905 /* Library.swift */; };
+		FFE0BD459F90A2278ABE1F4A /* WatchProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3569E80E71F99087B005F53A /* WatchProtocol.swift */; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		7BE9BEC1C2A7E177408AB6F4 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A114077D2239A730221D2BF0 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 80F495CD2A18D5196CB5263E;
+			remoteInfo = "1Pod Watch";
+		};
+		CB90A8DC539CC1FEE9AD39B4 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A114077D2239A730221D2BF0 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 80F495CD2A18D5196CB5263E;
+			remoteInfo = "1Pod Watch";
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		F4A5C5AA9BC34046D0E69A52 /* Embed Watch Content */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(CONTENTS_FOLDER_PATH)/Watch";
+			dstSubfolderSpec = 16;
+			files = (
+				7548226AB922D2BFF16ED413 /* 1Pod Watch.app in Embed Watch Content */,
+			);
+			name = "Embed Watch Content";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
-		B10000000000000000000013 /* 1Pod.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = 1Pod.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		B10000000000000000000012 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-		B10000000000000000000010 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
-		B10000000000000000000303 /* SourceSans3-Bold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "SourceSans3-Bold.ttf"; path = "Fonts/SourceSans3-Bold.ttf"; sourceTree = "<group>"; };
-		B10000000000000000000304 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
-		B10000000000000000000305 /* SourceSans3-Semibold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "SourceSans3-Semibold.ttf"; path = "Fonts/SourceSans3-Semibold.ttf"; sourceTree = "<group>"; };
-		B10000000000000000000100 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
-		B10000000000000000000101 /* AVPlayerEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AVPlayerEngine.swift; sourceTree = "<group>"; };
-		B10000000000000000000102 /* DeviceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceView.swift; sourceTree = "<group>"; };
-		B10000000000000000000103 /* Haptics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Haptics.swift; sourceTree = "<group>"; };
-		B10000000000000000000110 /* Extras.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Extras.swift; sourceTree = "<group>"; };
-		B10000000000000000000111 /* LCDScreens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LCDScreens.swift; sourceTree = "<group>"; };
-		B10000000000000000000115 /* Library.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Library.swift; sourceTree = "<group>"; };
-		B10000000000000000000112 /* Materials.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Materials.swift; sourceTree = "<group>"; };
-		B10000000000000000000114 /* Podcasts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Podcasts.swift; sourceTree = "<group>"; };
-		B10000000000000000000116 /* Nextcloud.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Nextcloud.swift; sourceTree = "<group>"; };
-		B10000000000000000000117 /* MusicServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicServer.swift; sourceTree = "<group>"; };
-		B10000000000000000000118 /* AppleLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleLibrary.swift; sourceTree = "<group>"; };
-		B10000000000000000000113 /* Shaders.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = Shaders.metal; sourceTree = "<group>"; };
-		B10000000000000000000105 /* OnePodApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnePodApp.swift; sourceTree = "<group>"; };
-		B10000000000000000000106 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
-		B10000000000000000000107 /* SystemAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemAudio.swift; sourceTree = "<group>"; };
-		B10000000000000000000108 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
-		B10000000000000000000109 /* WheelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WheelView.swift; sourceTree = "<group>"; };
-		B10000000000000000000300 /* glass.mp3 */ = {isa = PBXFileReference; lastKnownFileType = audio.mp3; name = glass.mp3; path = "../Assets/Audio/glass.mp3"; sourceTree = SOURCE_ROOT; };
-		B10000000000000000000301 /* orbit.flac */ = {isa = PBXFileReference; lastKnownFileType = file; name = orbit.flac; path = "../Assets/Audio/orbit.flac"; sourceTree = SOURCE_ROOT; };
-		B10000000000000000000302 /* drift.m4a */ = {isa = PBXFileReference; lastKnownFileType = audio.mp4; name = drift.m4a; path = "../Assets/Audio/drift.m4a"; sourceTree = SOURCE_ROOT; };
+		03D3B542E7F97CA2539A9C71 /* SourceSans3-Semibold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "SourceSans3-Semibold.ttf"; sourceTree = "<group>"; };
+		08F0339A7DADCEAB68F36017 /* ShufflePlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShufflePlayer.swift; sourceTree = "<group>"; };
+		0AF4BC2DD59B2C0D6195D01F /* ShuffleView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShuffleView.swift; sourceTree = "<group>"; };
+		0B4B31BC8C99907B732209D4 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		1581437C360D91A2C333BAF3 /* 1Pod Watch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "1Pod Watch.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		3569E80E71F99087B005F53A /* WatchProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchProtocol.swift; sourceTree = "<group>"; };
+		41AF981BA339A325EA4FC905 /* Library.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Library.swift; sourceTree = "<group>"; };
+		4E45F6547FA744FE86AF4039 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
+		511B7CD9B9198C689084A318 /* Nextcloud.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Nextcloud.swift; sourceTree = "<group>"; };
+		51DA0E8076FD5E3D7546D85F /* Podcasts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Podcasts.swift; sourceTree = "<group>"; };
+		58CC9001DE4C51E84D653FCA /* AVPlayerEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AVPlayerEngine.swift; sourceTree = "<group>"; };
+		5C90013A9122D437EC442324 /* LCDScreens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LCDScreens.swift; sourceTree = "<group>"; };
+		5CF2E2DF058A6E273F5AD7DF /* OnePodApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnePodApp.swift; sourceTree = "<group>"; };
+		5EA3E0BCED423EFB556E0F75 /* Shaders.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = Shaders.metal; sourceTree = "<group>"; };
+		628B069D7A1D4D3B50007C8E /* Materials.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Materials.swift; sourceTree = "<group>"; };
+		75060B3B3B5F5517D502943B /* SystemAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemAudio.swift; sourceTree = "<group>"; };
+		78CA8020EABAA50A6E22D592 /* Haptics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Haptics.swift; sourceTree = "<group>"; };
+		7F2CE21340A29021BFBE1CAD /* MusicServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicServer.swift; sourceTree = "<group>"; };
+		7FA09CCCE1A41B04B6DFC2FC /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		8057DC8E6059507980D8D213 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+		8CB1D2642F1A1D0279B2C95F /* SourceSans3-OFL.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "SourceSans3-OFL.txt"; sourceTree = "<group>"; };
+		8EB3C25ED852F047C06E6183 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
+		8F80C3309CB6A634D1131194 /* PhoneLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneLink.swift; sourceTree = "<group>"; };
+		9935A6D56C9B1FC980DA2752 /* OnePodWatchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnePodWatchApp.swift; sourceTree = "<group>"; };
+		A293F5EEE43C96811D64765D /* 1Pod Watch UITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "1Pod Watch UITests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
+		AD52C67116471601B8FB6F94 /* AppleLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleLibrary.swift; sourceTree = "<group>"; };
+		AF58A0F0347CE934CAECAAD2 /* 1Pod.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = 1Pod.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B1B282CA7BD75CC71F1125DD /* DeviceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceView.swift; sourceTree = "<group>"; };
+		BC9D7018B48F08ECD54F6926 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		C2709DF8908AC335BB8B46E8 /* Extras.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Extras.swift; sourceTree = "<group>"; };
+		D99D4CDD93146D472F1245EF /* WheelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WheelView.swift; sourceTree = "<group>"; };
+		DA4418FAF1594454C93904DB /* WatchLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchLink.swift; sourceTree = "<group>"; };
+		DF61107CB0EEAEF028B4BCEE /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		F53303BC262D59CAEE7A429B /* OnePodCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = OnePodCore; path = ../Native/OnePodCore; sourceTree = SOURCE_ROOT; };
+		F71D1A10F4627D1DF5290E8E /* ShuffleUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShuffleUITests.swift; sourceTree = "<group>"; };
+		F79C9D7F2310AD082DE4097B /* SourceSans3-Bold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "SourceSans3-Bold.ttf"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
+
 /* Begin PBXFrameworksBuildPhase section */
-		B10000000000000000000008 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (B10000000000000000000016 /* OnePodCore in Frameworks */,); runOnlyForDeploymentPostprocessing = 0; };
+		460C361ACFEFE9A4BE74C6CF /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				30C7D2D89236E354916BCACD /* OnePodCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B35CC0EAAF5E2B9873F63BB4 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				EB1BF8B1C84F4144F7EDA395 /* OnePodCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
+
 /* Begin PBXGroup section */
-		B10000000000000000000002 /* 1Pod */ = {isa = PBXGroup; children = (B10000000000000000000100 /* AppModel.swift */, B10000000000000000000101 /* AVPlayerEngine.swift */, B10000000000000000000102 /* DeviceView.swift */, B10000000000000000000103 /* Haptics.swift */, B10000000000000000000110 /* Extras.swift */, B10000000000000000000111 /* LCDScreens.swift */, B10000000000000000000115 /* Library.swift */, B10000000000000000000112 /* Materials.swift */, B10000000000000000000114 /* Podcasts.swift */, B10000000000000000000116 /* Nextcloud.swift */, B10000000000000000000117 /* MusicServer.swift */, B10000000000000000000118 /* AppleLibrary.swift */, B10000000000000000000113 /* Shaders.metal */, B10000000000000000000105 /* OnePodApp.swift */, B10000000000000000000106 /* RootView.swift */, B10000000000000000000107 /* SystemAudio.swift */, B10000000000000000000108 /* Theme.swift */, B10000000000000000000109 /* WheelView.swift */, B10000000000000000000012 /* Info.plist */, B10000000000000000000010 /* Assets.xcassets */, B10000000000000000000303 /* SourceSans3-Bold.ttf */, B10000000000000000000304 /* PrivacyInfo.xcprivacy */, B10000000000000000000305 /* SourceSans3-Semibold.ttf */,); path = 1Pod; sourceTree = "<group>"; };
-		B10000000000000000000003 /* Audio */ = {isa = PBXGroup; children = (B10000000000000000000300 /* glass.mp3 */, B10000000000000000000301 /* orbit.flac */, B10000000000000000000302 /* drift.m4a */,); name = Audio; sourceTree = "<group>"; };
-		B10000000000000000000004 /* Products */ = {isa = PBXGroup; children = (B10000000000000000000013 /* 1Pod.app */,); name = Products; sourceTree = "<group>"; };
-		B10000000000000000000001 = {isa = PBXGroup; children = (B10000000000000000000002 /* 1Pod */, B10000000000000000000003 /* Audio */, B10000000000000000000004 /* Products */,); sourceTree = "<group>"; };
+		075CECD2FE1C1D663EFE9D25 /* Fonts */ = {
+			isa = PBXGroup;
+			children = (
+				F79C9D7F2310AD082DE4097B /* SourceSans3-Bold.ttf */,
+				8CB1D2642F1A1D0279B2C95F /* SourceSans3-OFL.txt */,
+				03D3B542E7F97CA2539A9C71 /* SourceSans3-Semibold.ttf */,
+			);
+			path = Fonts;
+			sourceTree = "<group>";
+		};
+		155FC802E6F455C4FF9AFDD8 = {
+			isa = PBXGroup;
+			children = (
+				98B7184C0E2243965DA9CAFD /* 1Pod */,
+				8AB2BB1B8378D0206B33088A /* 1PodWatch */,
+				CCD2423841F7CBA43BEACCB6 /* 1PodWatchUITests */,
+				AF6A1FC3EBC1E7B53C22EAC5 /* Packages */,
+				5314A696A61FA09CBA27374F /* Shared */,
+				40919D46999928AC5ED98776 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		40919D46999928AC5ED98776 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A293F5EEE43C96811D64765D /* 1Pod Watch UITests.xctest */,
+				1581437C360D91A2C333BAF3 /* 1Pod Watch.app */,
+				AF58A0F0347CE934CAECAAD2 /* 1Pod.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		5314A696A61FA09CBA27374F /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				3569E80E71F99087B005F53A /* WatchProtocol.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		8AB2BB1B8378D0206B33088A /* 1PodWatch */ = {
+			isa = PBXGroup;
+			children = (
+				BC9D7018B48F08ECD54F6926 /* Assets.xcassets */,
+				9935A6D56C9B1FC980DA2752 /* OnePodWatchApp.swift */,
+				8F80C3309CB6A634D1131194 /* PhoneLink.swift */,
+				DF61107CB0EEAEF028B4BCEE /* PrivacyInfo.xcprivacy */,
+				08F0339A7DADCEAB68F36017 /* ShufflePlayer.swift */,
+				0AF4BC2DD59B2C0D6195D01F /* ShuffleView.swift */,
+			);
+			path = 1PodWatch;
+			sourceTree = "<group>";
+		};
+		98B7184C0E2243965DA9CAFD /* 1Pod */ = {
+			isa = PBXGroup;
+			children = (
+				AD52C67116471601B8FB6F94 /* AppleLibrary.swift */,
+				4E45F6547FA744FE86AF4039 /* AppModel.swift */,
+				0B4B31BC8C99907B732209D4 /* Assets.xcassets */,
+				58CC9001DE4C51E84D653FCA /* AVPlayerEngine.swift */,
+				B1B282CA7BD75CC71F1125DD /* DeviceView.swift */,
+				C2709DF8908AC335BB8B46E8 /* Extras.swift */,
+				78CA8020EABAA50A6E22D592 /* Haptics.swift */,
+				5C90013A9122D437EC442324 /* LCDScreens.swift */,
+				41AF981BA339A325EA4FC905 /* Library.swift */,
+				628B069D7A1D4D3B50007C8E /* Materials.swift */,
+				7F2CE21340A29021BFBE1CAD /* MusicServer.swift */,
+				511B7CD9B9198C689084A318 /* Nextcloud.swift */,
+				5CF2E2DF058A6E273F5AD7DF /* OnePodApp.swift */,
+				51DA0E8076FD5E3D7546D85F /* Podcasts.swift */,
+				7FA09CCCE1A41B04B6DFC2FC /* PrivacyInfo.xcprivacy */,
+				8EB3C25ED852F047C06E6183 /* RootView.swift */,
+				5EA3E0BCED423EFB556E0F75 /* Shaders.metal */,
+				75060B3B3B5F5517D502943B /* SystemAudio.swift */,
+				8057DC8E6059507980D8D213 /* Theme.swift */,
+				DA4418FAF1594454C93904DB /* WatchLink.swift */,
+				D99D4CDD93146D472F1245EF /* WheelView.swift */,
+				075CECD2FE1C1D663EFE9D25 /* Fonts */,
+			);
+			path = 1Pod;
+			sourceTree = "<group>";
+		};
+		AF6A1FC3EBC1E7B53C22EAC5 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				F53303BC262D59CAEE7A429B /* OnePodCore */,
+			);
+			name = Packages;
+			sourceTree = "<group>";
+		};
+		CCD2423841F7CBA43BEACCB6 /* 1PodWatchUITests */ = {
+			isa = PBXGroup;
+			children = (
+				F71D1A10F4627D1DF5290E8E /* ShuffleUITests.swift */,
+			);
+			path = 1PodWatchUITests;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
+
 /* Begin PBXNativeTarget section */
-		B10000000000000000000006 /* 1Pod */ = {
+		60F46042AD999DAF9BA08EB9 /* 1Pod */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = B10000000000000000000021 /* Build configuration list for PBXNativeTarget "1Pod" */;
-			buildPhases = (B10000000000000000000007 /* Sources */, B10000000000000000000008 /* Frameworks */, B10000000000000000000009 /* Resources */,);
-			buildRules = ();
-			dependencies = ();
+			buildConfigurationList = 9124C9EEE30954C01ED98D55 /* Build configuration list for PBXNativeTarget "1Pod" */;
+			buildPhases = (
+				012506ED5AAF63711F2E6E19 /* Sources */,
+				445666EE83D9F2E97C7BE95D /* Resources */,
+				460C361ACFEFE9A4BE74C6CF /* Frameworks */,
+				F4A5C5AA9BC34046D0E69A52 /* Embed Watch Content */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				3CC9E9EBFB72C515CF7AD1D4 /* PBXTargetDependency */,
+			);
 			name = 1Pod;
-			packageProductDependencies = (B10000000000000000000015 /* OnePodCore */,);
+			packageProductDependencies = (
+				30CB7B74C3DBFE9A19AA5C2E /* OnePodCore */,
+			);
 			productName = 1Pod;
-			productReference = B10000000000000000000013 /* 1Pod.app */;
+			productReference = AF58A0F0347CE934CAECAAD2 /* 1Pod.app */;
 			productType = "com.apple.product-type.application";
 		};
+		80F495CD2A18D5196CB5263E /* 1Pod Watch */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 0542B823ED7A32F8E7B67225 /* Build configuration list for PBXNativeTarget "1Pod Watch" */;
+			buildPhases = (
+				DBC394A09DFAD6DE939A7B84 /* Sources */,
+				E5279D9E4F46F27CD993592A /* Resources */,
+				B35CC0EAAF5E2B9873F63BB4 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = "1Pod Watch";
+			packageProductDependencies = (
+				0745DECC5768BF78330D63AF /* OnePodCore */,
+			);
+			productName = "1Pod Watch";
+			productReference = 1581437C360D91A2C333BAF3 /* 1Pod Watch.app */;
+			productType = "com.apple.product-type.application";
+		};
+		D42BEB8FFB48E836349803C4 /* 1Pod Watch UITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = E48067C79A172A61EF3A6F16 /* Build configuration list for PBXNativeTarget "1Pod Watch UITests" */;
+			buildPhases = (
+				074DB82D06EC15581FB366D5 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				F843E05B820903CB6D5AE396 /* PBXTargetDependency */,
+			);
+			name = "1Pod Watch UITests";
+			packageProductDependencies = (
+			);
+			productName = "1Pod Watch UITests";
+			productReference = A293F5EEE43C96811D64765D /* 1Pod Watch UITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
+
 /* Begin PBXProject section */
-		B10000000000000000000005 /* Project object */ = {
+		A114077D2239A730221D2BF0 /* Project object */ = {
 			isa = PBXProject;
-			attributes = {LastSwiftUpdateCheck = 1600; LastUpgradeCheck = 1600; };
-			buildConfigurationList = B10000000000000000000020 /* Build configuration list for PBXProject "1Pod" */;
-			compatibilityVersion = "Xcode 14.0";
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+					60F46042AD999DAF9BA08EB9 = {
+						ProvisioningStyle = Automatic;
+					};
+					80F495CD2A18D5196CB5263E = {
+						ProvisioningStyle = Automatic;
+					};
+					D42BEB8FFB48E836349803C4 = {
+						ProvisioningStyle = Automatic;
+						TestTargetID = 80F495CD2A18D5196CB5263E;
+					};
+				};
+			};
+			buildConfigurationList = A5A4CCDDA854D8AB77D4A961 /* Build configuration list for PBXProject "1Pod" */;
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
-			knownRegions = (en, Base,);
-			mainGroup = B10000000000000000000001;
-			packageReferences = (B10000000000000000000014 /* XCLocalSwiftPackageReference "../Native/OnePodCore" */,);
-			productRefGroup = B10000000000000000000004 /* Products */;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 155FC802E6F455C4FF9AFDD8;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				2844314688A2C9F62243645C /* XCLocalSwiftPackageReference "../Native/OnePodCore" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 40919D46999928AC5ED98776 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
-			targets = (B10000000000000000000006 /* 1Pod */,);
+			targets = (
+				60F46042AD999DAF9BA08EB9 /* 1Pod */,
+				80F495CD2A18D5196CB5263E /* 1Pod Watch */,
+				D42BEB8FFB48E836349803C4 /* 1Pod Watch UITests */,
+			);
 		};
 /* End PBXProject section */
+
 /* Begin PBXResourcesBuildPhase section */
-		B10000000000000000000009 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (B10000000000000000000011 /* Assets.xcassets in Resources */, B10000000000000000000403 /* SourceSans3-Bold.ttf in Resources */, B10000000000000000000404 /* PrivacyInfo.xcprivacy in Resources */, B10000000000000000000405 /* SourceSans3-Semibold.ttf in Resources */, B10000000000000000000400 /* glass.mp3 in Resources */, B10000000000000000000401 /* orbit.flac in Resources */, B10000000000000000000402 /* drift.m4a in Resources */,); runOnlyForDeploymentPostprocessing = 0; };
+		445666EE83D9F2E97C7BE95D /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				0DC3EB02DB34BDB96C020A7D /* Assets.xcassets in Resources */,
+				9E287F8190601DB4EA0F7F02 /* PrivacyInfo.xcprivacy in Resources */,
+				7342BC01987BC36DE3C76497 /* SourceSans3-Bold.ttf in Resources */,
+				90300EFF9C41C99F06EC2006 /* SourceSans3-OFL.txt in Resources */,
+				6B41F9A1EFAF64EE0750F2DD /* SourceSans3-Semibold.ttf in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E5279D9E4F46F27CD993592A /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D557E06C7D19910EE2AE345D /* Assets.xcassets in Resources */,
+				6D159CB647A4615986179796 /* PrivacyInfo.xcprivacy in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
+
 /* Begin PBXSourcesBuildPhase section */
-		B10000000000000000000007 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (B10000000000000000000200 /* AppModel.swift in Sources */, B10000000000000000000201 /* AVPlayerEngine.swift in Sources */, B10000000000000000000202 /* DeviceView.swift in Sources */, B10000000000000000000203 /* Haptics.swift in Sources */, B10000000000000000000210 /* Extras.swift in Sources */, B10000000000000000000211 /* LCDScreens.swift in Sources */, B10000000000000000000215 /* Library.swift in Sources */, B10000000000000000000212 /* Materials.swift in Sources */, B10000000000000000000214 /* Podcasts.swift in Sources */, B10000000000000000000216 /* Nextcloud.swift in Sources */, B10000000000000000000217 /* MusicServer.swift in Sources */, B10000000000000000000218 /* AppleLibrary.swift in Sources */, B10000000000000000000213 /* Shaders.metal in Sources */, B10000000000000000000205 /* OnePodApp.swift in Sources */, B10000000000000000000206 /* RootView.swift in Sources */, B10000000000000000000207 /* SystemAudio.swift in Sources */, B10000000000000000000208 /* Theme.swift in Sources */, B10000000000000000000209 /* WheelView.swift in Sources */,); runOnlyForDeploymentPostprocessing = 0; };
+		012506ED5AAF63711F2E6E19 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				24B7F1013E4F75D7F65EB827 /* AVPlayerEngine.swift in Sources */,
+				E4A32116F746D8AC2E35A5DE /* AppModel.swift in Sources */,
+				5CF969FC8CA6EC439A120AF7 /* AppleLibrary.swift in Sources */,
+				37805CB993BA69D0132220FA /* DeviceView.swift in Sources */,
+				9A031A2CD09547805CC0D3BE /* Extras.swift in Sources */,
+				47E91DCBF5F278A928C4E315 /* Haptics.swift in Sources */,
+				6D65312D3FCFD2857C874C21 /* LCDScreens.swift in Sources */,
+				FBB5D92913ADE361883312C6 /* Library.swift in Sources */,
+				7AF2A9BA6FF54831D138A046 /* Materials.swift in Sources */,
+				85ABC0A7EF4AD1E180409C74 /* MusicServer.swift in Sources */,
+				1271C020E754D73DA9DA24F9 /* Nextcloud.swift in Sources */,
+				F7666C72CA38CD2AC525A505 /* OnePodApp.swift in Sources */,
+				15E74567DF0145815B7FD091 /* Podcasts.swift in Sources */,
+				212B0A0E12CA062B0DC3AFDE /* RootView.swift in Sources */,
+				EA4746171DD01823D8DED1CC /* Shaders.metal in Sources */,
+				3CE0E11AC075B491C6DF59B5 /* SystemAudio.swift in Sources */,
+				31764E1D13E1092B28894E8A /* Theme.swift in Sources */,
+				BBF6688D69088087932A0669 /* WatchLink.swift in Sources */,
+				FFE0BD459F90A2278ABE1F4A /* WatchProtocol.swift in Sources */,
+				6D0AB43017D8687225FFF5B0 /* WheelView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		074DB82D06EC15581FB366D5 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				25715B4A12E9C15B63BE0D51 /* ShuffleUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		DBC394A09DFAD6DE939A7B84 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				76990DE94C8173FC76F51D8E /* OnePodWatchApp.swift in Sources */,
+				CE8953E70092FD10C51961E9 /* PhoneLink.swift in Sources */,
+				19A41A7706DC00A6F1CE7252 /* ShufflePlayer.swift in Sources */,
+				F0781E276F79676C0A5A0FC4 /* ShuffleView.swift in Sources */,
+				1632B4357F65F8B837953702 /* WatchProtocol.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		3CC9E9EBFB72C515CF7AD1D4 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 80F495CD2A18D5196CB5263E /* 1Pod Watch */;
+			targetProxy = CB90A8DC539CC1FEE9AD39B4 /* PBXContainerItemProxy */;
+		};
+		F843E05B820903CB6D5AE396 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 80F495CD2A18D5196CB5263E /* 1Pod Watch */;
+			targetProxy = 7BE9BEC1C2A7E177408AB6F4 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
 /* Begin XCBuildConfiguration section */
-		B10000000000000000000022 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0; CLANG_ENABLE_MODULES = YES; SWIFT_VERSION = 5.0; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; DEBUG_INFORMATION_FORMAT = dwarf; }; name = Debug; };
-		B10000000000000000000023 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0; CLANG_ENABLE_MODULES = YES; SWIFT_VERSION = 5.0; SWIFT_COMPILATION_MODE = wholemodule; DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym"; }; name = Release; };
-		B10000000000000000000024 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES; CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = "1Pod/Info.plist"; INFOPLIST_KEY_CFBundleDisplayName = 1Pod; INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES; INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait; MARKETING_VERSION = 1.3; CURRENT_PROJECT_VERSION = 2; PRODUCT_BUNDLE_IDENTIFIER = app.1pod.player; PRODUCT_NAME = 1Pod; TARGETED_DEVICE_FAMILY = 1; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks"; SWIFT_EMIT_LOC_STRINGS = YES;}; name = Debug; };
-		B10000000000000000000025 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES; CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = "1Pod/Info.plist"; INFOPLIST_KEY_CFBundleDisplayName = 1Pod; INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES; INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait; MARKETING_VERSION = 1.3; CURRENT_PROJECT_VERSION = 2; PRODUCT_BUNDLE_IDENTIFIER = app.1pod.player; PRODUCT_NAME = 1Pod; TARGETED_DEVICE_FAMILY = 1; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks"; SWIFT_EMIT_LOC_STRINGS = YES;}; name = Release; };
+		05C341A48DF1E6D89CF45511 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 2;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 1.4;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				WATCHOS_DEPLOYMENT_TARGET = 10.0;
+			};
+			name = Debug;
+		};
+		16B1D983F72D7915F506F374 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 2;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 1.4;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				WATCHOS_DEPLOYMENT_TARGET = 10.0;
+			};
+			name = Release;
+		};
+		43BC69D3F44EE27EEB2123F9 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = 1Pod/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = 1Pod;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.1pod.player;
+				PRODUCT_NAME = 1Pod;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		4BB4F88CAC33000C5029412C /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = 1PodWatch/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = 1Pod;
+				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = app.1pod.player;
+				INFOPLIST_KEY_WKRunsIndependentlyOfCompanionApp = NO;
+				PRODUCT_BUNDLE_IDENTIFIER = app.1pod.player.watchkitapp;
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "watchos watchsimulator";
+				TARGETED_DEVICE_FAMILY = 4;
+			};
+			name = Debug;
+		};
+		8542C217314DBC0262584274 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.1pod.player.watchkitapp.uitests;
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = 4;
+				TEST_TARGET_NAME = "1Pod Watch";
+			};
+			name = Debug;
+		};
+		C47CBD543117403FD8AE6B64 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.1pod.player.watchkitapp.uitests;
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = 4;
+				TEST_TARGET_NAME = "1Pod Watch";
+			};
+			name = Release;
+		};
+		C4AC6A7293D93026EA58A8B8 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = 1PodWatch/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = 1Pod;
+				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = app.1pod.player;
+				INFOPLIST_KEY_WKRunsIndependentlyOfCompanionApp = NO;
+				PRODUCT_BUNDLE_IDENTIFIER = app.1pod.player.watchkitapp;
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "watchos watchsimulator";
+				TARGETED_DEVICE_FAMILY = 4;
+			};
+			name = Release;
+		};
+		EC565F63E9BE15F61D547D8E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = 1Pod/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = 1Pod;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.1pod.player;
+				PRODUCT_NAME = 1Pod;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
 /* End XCBuildConfiguration section */
+
 /* Begin XCConfigurationList section */
-		B10000000000000000000020 /* Build configuration list for PBXProject "1Pod" */ = {isa = XCConfigurationList; buildConfigurations = (B10000000000000000000022 /* Debug */, B10000000000000000000023 /* Release */,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
-		B10000000000000000000021 /* Build configuration list for PBXNativeTarget "1Pod" */ = {isa = XCConfigurationList; buildConfigurations = (B10000000000000000000024 /* Debug */, B10000000000000000000025 /* Release */,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		0542B823ED7A32F8E7B67225 /* Build configuration list for PBXNativeTarget "1Pod Watch" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				4BB4F88CAC33000C5029412C /* Debug */,
+				C4AC6A7293D93026EA58A8B8 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		9124C9EEE30954C01ED98D55 /* Build configuration list for PBXNativeTarget "1Pod" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				EC565F63E9BE15F61D547D8E /* Debug */,
+				43BC69D3F44EE27EEB2123F9 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		A5A4CCDDA854D8AB77D4A961 /* Build configuration list for PBXProject "1Pod" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				05C341A48DF1E6D89CF45511 /* Debug */,
+				16B1D983F72D7915F506F374 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		E48067C79A172A61EF3A6F16 /* Build configuration list for PBXNativeTarget "1Pod Watch UITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				8542C217314DBC0262584274 /* Debug */,
+				C47CBD543117403FD8AE6B64 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 /* End XCConfigurationList section */
+
 /* Begin XCLocalSwiftPackageReference section */
-		B10000000000000000000014 /* XCLocalSwiftPackageReference "../Native/OnePodCore" */ = {isa = XCLocalSwiftPackageReference; relativePath = "../Native/OnePodCore"; };
+		2844314688A2C9F62243645C /* XCLocalSwiftPackageReference "../Native/OnePodCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../Native/OnePodCore;
+		};
 /* End XCLocalSwiftPackageReference section */
+
 /* Begin XCSwiftPackageProductDependency section */
-		B10000000000000000000015 /* OnePodCore */ = {isa = XCSwiftPackageProductDependency; package = B10000000000000000000014 /* XCLocalSwiftPackageReference "../Native/OnePodCore" */; productName = OnePodCore; };
+		0745DECC5768BF78330D63AF /* OnePodCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = OnePodCore;
+		};
+		30CB7B74C3DBFE9A19AA5C2E /* OnePodCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = OnePodCore;
+		};
 /* End XCSwiftPackageProductDependency section */
 	};
-	rootObject = B10000000000000000000005 /* Project object */;
+	rootObject = A114077D2239A730221D2BF0 /* Project object */;
 }
