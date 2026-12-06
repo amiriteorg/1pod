@@ -781,8 +781,9 @@ private struct LyricsScreen: View {
     let track: Track
     let metrics: LCDMetrics
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// Where each line starts, and how tall all of them are, measured from the first line's top.
-    @State private var lineTops: [Int: CGFloat] = [:]
+    /// How tall each line is, and all of them together. Heights, not places: a place read while the
+    /// lines are moving is a place part of the way there, and the list chased it in a stutter.
+    @State private var lineHeights: [Int: CGFloat] = [:]
     @State private var linesHeight: CGFloat = 0
 
     var body: some View {
@@ -835,9 +836,12 @@ private struct LyricsScreen: View {
         // blank. The lines are moved by hand instead, as the menus move their rows, and clipped.
         return HStack(spacing: 0) {
             GeometryReader { box in
-                let wanted = (lineTops[focus] ?? 0) - (lyrics.isTimed ? box.size.height * 0.33 : 0)
+                let gap = 2 * m.unit
+                // Where the focused line starts: the lines above it, each with the gap after it.
+                let top = (0..<focus).reduce(CGFloat(0)) { $0 + (lineHeights[$1] ?? 0) + gap }
+                let wanted = top - (lyrics.isTimed ? box.size.height * 0.33 : 0)
                 let shift = max(0, min(wanted, linesHeight - box.size.height))
-                VStack(alignment: .leading, spacing: 2 * m.unit) {
+                VStack(alignment: .leading, spacing: gap) {
                     ForEach(Array(lyrics.lines.enumerated()), id: \.offset) { index, line in
                         let current = index == sung
                         let words = line.text.isEmpty ? " " : line.text
@@ -872,7 +876,7 @@ private struct LyricsScreen: View {
                             }
                             .background {
                                 GeometryReader { place in
-                                    Color.clear.preference(key: LyricLineTops.self, value: [index: place.frame(in: .named("lyricLines")).minY])
+                                    Color.clear.preference(key: LyricLineHeights.self, value: [index: place.size.height])
                                 }
                             }
                     }
@@ -881,12 +885,11 @@ private struct LyricsScreen: View {
                 .background {
                     GeometryReader { all in Color.clear.preference(key: LyricLinesHeight.self, value: all.size.height) }
                 }
-                .coordinateSpace(name: "lyricLines")
                 .offset(y: -shift)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: shift)
             }
             .clipped()
-            .onPreferenceChange(LyricLineTops.self) { lineTops = $0 }
+            .onPreferenceChange(LyricLineHeights.self) { lineHeights = $0 }
             .onPreferenceChange(LyricLinesHeight.self) { linesHeight = $0 }
             if lyrics.lines.count > m.rows {
                 ScrollGauge(top: min(max(0, focus - (lyrics.isTimed ? m.rows / 3 : 0)), lyrics.lines.count - m.rows), visible: m.rows, count: lyrics.lines.count, accent: accent)
@@ -901,9 +904,10 @@ private struct LyricsScreen: View {
 
 }
 
-/// Where each lyric line starts, by its place in the song. Timed lines keep the one being sung a
-/// third of the way down, with what comes next below it; plain lines move from the top.
-private struct LyricLineTops: PreferenceKey {
+/// How tall each lyric line is, by its place in the song, for where the list is kept. Timed lines
+/// keep the one being sung a third of the way down, with what comes next below it; plain lines
+/// move from the top.
+private struct LyricLineHeights: PreferenceKey {
     static let defaultValue: [Int: CGFloat] = [:]
     static func reduce(value: inout [Int: CGFloat], nextValue: () -> [Int: CGFloat]) {
         value.merge(nextValue()) { $1 }
