@@ -67,6 +67,8 @@ public enum Page: Equatable, Codable, Sendable {
     case icons(index: Int)
     /// Settings › Labs: features that are not finished, each off until turned on. The app supplies the rows.
     case labs(index: Int)
+    /// Settings › Labs › Apple Watch: what is on the watch, each to take off. The app supplies the rows.
+    case watch(index: Int)
     /// A folder on the listener's Nextcloud. The empty path is the top of their files.
     case cloud(String, index: Int)
     /// A place on the listener's own music server. The app supplies the rows.
@@ -92,7 +94,7 @@ public enum Page: Equatable, Codable, Sendable {
             return index
         case .genre(_, let index), .genreSongs(_, let index):
             return index
-        case .home(let index), .music(let index), .shelf(let index), .songs(let index), .artists(let index), .folders(let index), .audiobooks(let index), .settings(let index), .importMusic(let index), .extras(let index), .podcasts(let index), .podcastSearch(let index), .search(let index), .playlists(let index), .icons(let index), .labs(let index), .mediaLibrary(let index):
+        case .home(let index), .music(let index), .shelf(let index), .songs(let index), .artists(let index), .folders(let index), .audiobooks(let index), .settings(let index), .importMusic(let index), .extras(let index), .podcasts(let index), .podcastSearch(let index), .search(let index), .playlists(let index), .icons(let index), .labs(let index), .watch(let index), .mediaLibrary(let index):
             return index
         case .genreMixes(let index), .moodMixes(let index), .mix(_, let index):
             return index
@@ -143,6 +145,7 @@ public enum Page: Equatable, Codable, Sendable {
         case .about: return .about
         case .icons: return .icons(index: index)
         case .labs: return .labs(index: index)
+        case .watch: return .watch(index: index)
         case .cloud(let path, _): return .cloud(path, index: index)
         case .server(let place, _): return .server(place, index: index)
         case .mediaLibrary: return .mediaLibrary(index: index)
@@ -193,6 +196,7 @@ public enum Page: Equatable, Codable, Sendable {
         case .about: return "About"
         case .icons: return "App icon"
         case .labs: return "Labs"
+        case .watch: return "Apple Watch"
         case .cloud(let path, _): return path.isEmpty ? "Nextcloud" : (path as NSString).lastPathComponent
         case .server(let place, _): return place.title
         case .mediaLibrary: return "iTunes library"
@@ -470,7 +474,7 @@ public func menuRows(page: Page, tracks: [Track], collection: CollectionKind, se
         return ExtraApp.allCases.map { MenuRow(title: $0.title, hint: "›", action: .openExtra($0)) }
     case .songMenu, .albumMenu, .onTheGo, .userPlaylist, .addToPlaylist, .confirmDelete:
         return []
-    case .shelf, .nowPlaying, .extra, .audiobooks, .audiobook, .podcasts, .podcastSearch, .podcastShow, .search, .playlists, .playlist, .artistInfo, .about, .cloud, .server, .icons, .labs, .mediaLibrary, .mediaPlaylist:
+    case .shelf, .nowPlaying, .extra, .audiobooks, .audiobook, .podcasts, .podcastSearch, .podcastShow, .search, .playlists, .playlist, .artistInfo, .about, .cloud, .server, .icons, .labs, .watch, .mediaLibrary, .mediaPlaylist:
         return []
     case .genreMixes, .moodMixes, .mix:
         return []

@@ -145,6 +145,10 @@ sealed interface Page {
     @Serializable @SerialName("labs")
     data class Labs(override val index: Int) : Page
 
+    /** Settings › Labs › Apple Watch: what is on the watch, each to take off. The app supplies the rows. */
+    @Serializable @SerialName("watch")
+    data class Watch(override val index: Int) : Page
+
     /** A folder on the listener's Nextcloud. The empty path is the top of their files. */
     @Serializable @SerialName("cloud")
     data class Cloud(val path: String, override val index: Int) : Page
@@ -228,6 +232,7 @@ sealed interface Page {
         About -> About
         is Icons -> Icons(index)
         is Labs -> Labs(index)
+        is Watch -> Watch(index)
         is Cloud -> Cloud(path, index)
         is Server -> Server(place, index)
         is MediaLibrary -> MediaLibrary(index)
@@ -277,6 +282,7 @@ sealed interface Page {
             About -> "About"
             is Icons -> "App icon"
             is Labs -> "Labs"
+            is Watch -> "Apple Watch"
             is Cloud -> if (path.isEmpty()) "Nextcloud" else lastPathComponent(path)
             is Server -> place.title
             is MediaLibrary -> "Phone music"
@@ -552,7 +558,7 @@ fun menuRows(page: Page, tracks: List<Track>, collection: CollectionKind, settin
             emptyList()
         is Page.Shelf, is Page.NowPlaying, is Page.Extra, is Page.Audiobooks, is Page.Audiobook, is Page.Podcasts,
         is Page.PodcastSearch, is Page.PodcastShow, is Page.Search, is Page.Playlists, is Page.Playlist, is Page.ArtistInfo,
-        Page.About, is Page.Cloud, is Page.Server, is Page.Icons, is Page.Labs, is Page.MediaLibrary, is Page.MediaPlaylist ->
+        Page.About, is Page.Cloud, is Page.Server, is Page.Icons, is Page.Labs, is Page.Watch, is Page.MediaLibrary, is Page.MediaPlaylist ->
             emptyList()
         is Page.GenreMixes, is Page.MoodMixes, is Page.Mix ->
             emptyList()
