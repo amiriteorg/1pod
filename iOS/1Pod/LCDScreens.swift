@@ -840,10 +840,20 @@ private struct LyricsScreen: View {
                 VStack(alignment: .leading, spacing: 2 * m.unit) {
                     ForEach(Array(lyrics.lines.enumerated()), id: \.offset) { index, line in
                         let current = index == sung
-                        Text(line.text.isEmpty ? " " : line.text)
-                            .font(.lcd(14.5 * m.unit, strong: current))
-                            .foregroundStyle(current ? Color.white : lyrics.isTimed && sung.map { index < $0 } == true ? Theme.lcdSecondary : Theme.lcdInk)
+                        let words = line.text.isEmpty ? " " : line.text
+                        // A line too long for the screen goes on to a second row instead of being
+                        // cut short. Each line takes the rows it needs in the bold face of the
+                        // line being sung, so it keeps them when it is sung and nothing below moves.
+                        Text(words)
+                            .font(.lcd(14.5 * m.unit, strong: true))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .hidden()
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            .overlay(alignment: .topLeading) {
+                                Text(words)
+                                    .font(.lcd(14.5 * m.unit, strong: current))
+                                    .foregroundStyle(current ? Color.white : lyrics.isTimed && sung.map { index < $0 } == true ? Theme.lcdSecondary : Theme.lcdInk)
+                            }
                             .padding(.horizontal, 13 * m.unit)
                             .padding(.vertical, 2 * m.unit)
                             .background {
