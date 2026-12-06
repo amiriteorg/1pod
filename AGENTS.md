@@ -10,6 +10,8 @@ Read `HANDOFF.md` before you change playback or the shell. It lists what has bee
 | --- | --- |
 | `Native/OnePodCore` | Swift package. Catalog, import, wheel math, navigation, playback control. No UIKit. |
 | `iOS/` | SwiftUI app, `project.yml`, and `1Pod.xcodeproj`. Bundle id `app.1pod.player`. |
+| `iOS/1PodWatch` | The Apple Watch player, watchOS 10 and up, carried inside the iPhone app (`app.1pod.player.watchkitapp`). A small clip-on player seen from the front: a CC0 photograph, finished by `Scripts/make-watch-face.py`. |
+| `iOS/Shared` | What the iPhone and the watch say to each other. Both targets build it. |
 | `Android/core` | Kotlin port of `Native/OnePodCore`, file for file and test for test. Plain JVM, no Android imports, so `./gradlew :core:test` runs on the Mac. |
 | `Android/app` | Compose app, ported file for file from `iOS/1Pod`. Application id `app.onepod.player`: Android ids cannot start a segment with a digit. Its pictures, typeface and demo recordings are gathered from the iPhone's files at build time. |
 | `Source/` | Browser player. `python3 Source/build.py` writes `1Pod-Player.html`. |
@@ -21,6 +23,7 @@ Read `HANDOFF.md` before you change playback or the shell. It lists what has bee
 | `Scripts/check-page-motion.py` | Finds what does not move with its page in a screen recording. Run by hand, needs opencv. |
 | `ARCHITECTURE.md` | Data shapes and why the modules are split this way. |
 | `Scripts/make-app-icon.swift` | Draws the app icons. The icons in the asset catalog are its output. |
+| `Scripts/make-watch-face.py` | Makes the watch player's front, in every finish, from a CC0 photograph. Run by hand, needs Pillow and NumPy. |
 | `Scripts/release.sh` | Runs the checks, archives and uploads to TestFlight. The build number is the date and time. |
 | `Scripts/check-android-api-guards.py` | Reads the shrunk Android APK and fails when a call into a class newer than Android 10 is not behind a version check. The release script runs it. |
 | `Scripts/release-android.sh` | Runs the Android checks, builds and signs the APK, and puts it on the site's Android page. `Release/Android.md` has the steps and where the key is. |
@@ -35,9 +38,9 @@ Wheel and interaction owns `Native/OnePodCore/Sources/OnePodCore/WheelGesture.sw
 
 Local library and audio owns `LibraryStore.swift`, `Files.swift`, `SQL.swift`, `TagReader.swift`, `PlaybackController.swift`, `DemoCatalog.swift`, `iOS/1Pod/AVPlayerEngine.swift`, `iOS/1Pod/SystemAudio.swift`, and the import methods on `iOS/1Pod/AppModel.swift`. Tests are `LibraryStoreTests.swift`, `SessionTests.swift`, and the playback cases in `NavigationPlaybackTests.swift`.
 
-Local library and audio also owns `Podcasts.swift`, `Nextcloud.swift`, `Subsonic.swift`, `Lyrics.swift`, `MediaLibrary.swift`, `Audiobooks.swift` and `Smart.swift` in the package, and `iOS/1Pod/Podcasts.swift`, `iOS/1Pod/Nextcloud.swift`, `iOS/1Pod/MusicServer.swift`, `iOS/1Pod/AppleLibrary.swift` and `iOS/1Pod/Library.swift`. The package files only build addresses and parse replies. The app files are the only places that may send a request or read `MPMediaLibrary`.
+Local library and audio also owns `Podcasts.swift`, `Nextcloud.swift`, `Subsonic.swift`, `Lyrics.swift`, `MediaLibrary.swift`, `Audiobooks.swift`, `Smart.swift` and `Shuffle.swift` in the package, and `iOS/1Pod/Podcasts.swift`, `iOS/1Pod/Nextcloud.swift`, `iOS/1Pod/MusicServer.swift`, `iOS/1Pod/AppleLibrary.swift`, `iOS/1Pod/Library.swift`, `iOS/1Pod/WatchLink.swift`, `iOS/Shared/WatchProtocol.swift`, `iOS/1PodWatch/PhoneLink.swift` and `iOS/1PodWatch/ShufflePlayer.swift`. The package files only build addresses and parse replies. The app files are the only places that may send a request or read `MPMediaLibrary`.
 
-Design fidelity owns `iOS/1Pod/Theme.swift`, `DeviceView.swift`, `LCDScreens.swift`, `Materials.swift`, `Shaders.metal`, `Extras.swift`, and `RootView.swift`.
+Design fidelity owns `iOS/1Pod/Theme.swift`, `DeviceView.swift`, `LCDScreens.swift`, `Materials.swift`, `Shaders.metal`, `Extras.swift`, `RootView.swift`, and `iOS/1PodWatch/ShuffleView.swift`.
 
 Release verification owns `Scripts/verify.sh`, `Scripts/check-native-design.py`, and new tests. Record the device, OS, and Xcode version next to any hardware result.
 
@@ -78,6 +81,12 @@ For Android, from `Android/`, with the Android SDK in `local.properties` or `AND
 ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug
 ```
 
+The Apple Watch player's UI tests run on a watch Simulator paired with an iPhone Simulator, from `iOS/`:
+
+```
+xcodebuild test -project 1Pod.xcodeproj -scheme "1Pod Watch" -destination 'platform=watchOS Simulator,name=<watch>'
+```
+
 A change to a rule in `Native/OnePodCore` is made in `Android/core` too, with its test, and the other way round. The Kotlin keeps the Swift's names, so the two can be read side by side.
 
 On a Mac, open `iOS/1Pod.xcodeproj` and run the 1Pod scheme. The steps are in `HANDOFF.md`. From `iOS/`, `xcodegen generate` rebuilds the project from `project.yml`. The checked-in project uses paths relative to `iOS/`.
@@ -108,7 +117,9 @@ Playback of owned files has to work with the radios off. `PlaybackController` pl
 
 Anything else that would reach the network needs the owner's say first.
 
-The Android app follows the same rules, with two differences. The iTunes library and Cloud & Apple Music do not exist there: the phone's own music library takes their place (Android's media store, `phone-` ids, `content://media/` addresses). It is read only after the listener connects it, which is when the app asks for permission, and it sends nothing anywhere. The Android product is native Kotlin and Compose: no web view.
+The Apple Watch player is not a seventh: it uses no network. The listener puts albums, songs, playlists, mixes, On-The-Go, audiobooks and podcasts on the watch from the iPhone ("Add to Apple Watch" in a song or album menu held from the center, and at the end of a playlist's, a mix's, a book's or a show's page), and Settings › Labs › Apple Watch lists what is on it, a press taking one off. The iPhone copies their files to the paired watch with WatchConnectivity, each choice as a named list, at most 500 files and 2 GB, only files on the iPhone. Nothing chosen takes everything off the watch. With no songs on it, the watch's pad sends play, pause, next and previous to the iPhone's player and asks what it is playing, through the same link. The watch speaks song titles on the watch itself, and nothing else goes anywhere. Added on 2026-12-05 at the owner's request. The owner asked for the same realism as the iPhone's photographed player, and for only what can be seen from the front, as in a straight-on drawing of it: the front is a CC0 photograph, and the two steel parts on top are drawn. Never name it after the product it resembles, in the app or in the App Store text.
+
+The Android app follows the same rules, with three differences. The iTunes library and Cloud & Apple Music do not exist there: the phone's own music library takes their place (Android's media store, `phone-` ids, `content://media/` addresses). It is read only after the listener connects it, which is when the app asks for permission, and it sends nothing anywhere. There is no watch player; `Shuffle.kt` keeps the watch's rules in step with the Swift core all the same. The Android product is native Kotlin and Compose: no web view.
 
 The metal housing is someone else's photograph under CC BY 3.0. Keep the credit in `CREDITS.md` and on Settings › About. `Scripts/check-native-design.py` fails without it.
 

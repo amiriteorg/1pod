@@ -35,6 +35,10 @@ Like any service you connect to, these can see your IP address, and they have th
 
 Playing files on your iPhone uses no network at all.
 
+## On Apple Watch
+
+If you put albums, songs, playlists, audiobooks or podcasts on your Apple Watch, 1Pod copies them from your iPhone to the Apple Watch paired with it, using Apple's WatchConnectivity, and keeps them on the watch with their titles, artists and albums, the names of the lists, and where you stopped in a book or an episode. Taking them off under Settings › Labs › Apple Watch removes them from the watch. When the watch has no songs of its own, its buttons ask your iPhone to play, pause or change the song, and the button on its top edge asks the iPhone what is playing and says it aloud on the watch. Nothing of this goes to us or to anyone else.
+
 ## Permissions
 
 - **Camera**, only if you open Camera under Extras. Nothing from it leaves your iPhone.
