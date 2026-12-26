@@ -435,6 +435,7 @@ class AppModel(context: Context) {
     private val engine: MediaEngine
     private val haptics = Haptics(app)
     private val system = SystemAudio(app)
+    private val soundCheck: SoundCheck
     private val audioDirectory: File
     private val session = PlaybackSession()
     private var seekIdle: Job? = null
@@ -590,6 +591,7 @@ class AppModel(context: Context) {
         store = opened ?: LibraryStore.inMemory()
         libraryOpened = opened != null
         engine = MediaEngine(app)
+        soundCheck = SoundCheck(app, root)
         extras = Extras(root, sound = ExoQuizSound(app)) { CameraFeed(app) }
         podcasts = PodcastLibrary(app, root)
         lookup = Lookup(app, root)
@@ -629,6 +631,8 @@ class AppModel(context: Context) {
             settings = settings,
             isEpisode = { podcasts.holds(it.id) },
         )
+        engine.gainFor = { url -> if (navigation.settings.soundCheck) soundCheck.gain(url) else 1f }
+        engine.equalizer = settings.equalizer
         // Only pick up where it left off when that track is in the collection on screen.
         // Otherwise the display would name one track while another one played.
         if (checkpoint != null && checkpoint.collection == navigation.collection) {
@@ -665,6 +669,9 @@ class AppModel(context: Context) {
         // with no sound is one in which the phone may put the app to sleep.
         engine.onEnded = { trackEnded() }
         engine.onChange = { refreshPlayback() }
+        soundCheck.onMeasured = { url ->
+            if (engine.loadedURL == url && playback.track?.let(::isChecked) == true) engine.setGain(soundCheck.gain(url))
+        }
         engine.onStreamTitle = { title ->
             val said = (title ?: "").trim()
             if (said != radioTitle) {
@@ -884,6 +891,8 @@ class AppModel(context: Context) {
             if (navigation.settings.lookup) prefetchCovers() else lookup.stopFetching()
         }
         if (navigation.settings.shuffle != before.settings.shuffle) reorderQueue()
+        engine.equalizer = navigation.settings.equalizer
+        if (navigation.settings.soundCheck != before.settings.soundCheck) soundCheckChanged()
         haptics.strength = navigation.settings.hapticStrength.scale.toFloat()
         feel(step.effect.feedback, command, moved = step.state != before)
         when (if (step.effect.present != null && !canAddToLibrary()) null else step.effect.present) {
@@ -1036,6 +1045,28 @@ class AppModel(context: Context) {
         if (sleep.setting == SleepSetting.endOfTrack && went) {
             val chapters = playback.track?.let { chaptersCache[it.id] } ?: return
             if (playedIntoNextChapter(elapsed, position, chapters) && sleepAfterTrack()) remotePause()
+        }
+    }
+
+    // MARK: Sound Check
+
+    /** Whether Sound Check is about this track: songs, in files. Speech is made to one loudness already. */
+    private fun isChecked(track: Track): Boolean =
+        navigation.settings.soundCheck && !track.isAudiobook && !podcasts.holds(track.id) && !track.id.isRadio
+
+    private fun soundCheckChanged() {
+        val track = playback.track ?: return
+        val url = engine.loadedURL ?: return
+        engine.setGain(if (isChecked(track)) soundCheck.gain(url) else 1f)
+        val list = playingList
+        measureLoudness(list.indexOfFirst { it.id == track.id }.takeIf { it >= 0 }, list)
+    }
+
+    /** Has the song playing and the next one measured, if they have not been. */
+    private fun measureLoudness(around: Int?, list: List<Track>) {
+        if (around == null || !navigation.settings.soundCheck) return
+        for (near in listOfNotNull(list.getOrNull(around), list.getOrNull(around + 1))) {
+            if (isChecked(near)) fileURL(near)?.let(soundCheck::measure)
         }
     }
 
@@ -3943,6 +3974,7 @@ class AppModel(context: Context) {
         if (!gate.pass(info, extra, uptime())) return
         system.update(info, cover, index, list.size, live = track.id.isRadio)
         warmCovers(index, list)
+        measureLoudness(index, list)
     }
 
     /**

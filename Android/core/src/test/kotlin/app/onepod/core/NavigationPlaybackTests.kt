@@ -546,8 +546,8 @@ class NavigationPlaybackTests {
             CollectionKind.owned,
             opened.state.settings,
         )
-        assertEquals(listOf("Shuffle", "Repeat", "Shell", "Shell material", "LCD accent", "Wheel tint", "Night dim", "Position", "Click sound", "Haptics", "Haptic strength", "Online lookup", "App icon", "About", "Labs"), rows.map { it.title })
-        assertEquals(listOf("Off", "Off", "Atomic violet", "Transparent", "Blue", "Original black", "Off", "Centered", "Off", "On", "Medium", "Off", "›", "›", "›"), rows.map { it.hint })
+        assertEquals(listOf("Shuffle", "Repeat", "Shell", "Shell material", "LCD accent", "Wheel tint", "Night dim", "Position", "EQ", "Sound Check", "Click sound", "Haptics", "Haptic strength", "Online lookup", "App icon", "About", "Labs"), rows.map { it.title })
+        assertEquals(listOf("Off", "Off", "Atomic violet", "Transparent", "Blue", "Original black", "Off", "Centered", "Off", "Off", "Off", "On", "Medium", "Off", "›", "›", "›"), rows.map { it.hint })
 
         val wheelRow = opened.state.copy(page = Page.Settings(index = 5))
         val carbon = reduce(wheelRow, NavCommand.Select, listOf(first, second))
@@ -580,7 +580,7 @@ class NavigationPlaybackTests {
         assertEquals(listOf(LCDAccent.violet, LCDAccent.green, LCDAccent.pink, LCDAccent.blue), accents)
         assertEquals(listOf("Blue", "Violet", "Green", "Pink"), LCDAccent.entries.map { it.title })
 
-        val lookupRow = carbon.state.copy(page = Page.Settings(index = 11))
+        val lookupRow = carbon.state.copy(page = Page.Settings(index = 13))
         assertFalse(lookupRow.settings.lookup)
         assertTrue(reduce(lookupRow, NavCommand.Select, listOf(first, second)).state.settings.lookup)
 
@@ -595,27 +595,27 @@ class NavigationPlaybackTests {
         val positionRow = carbon.state.copy(page = Page.Settings(index = 7))
         assertTrue(reduce(positionRow, NavCommand.Select, listOf(first, second)).state.settings.lowered)
 
-        val aboutRow = carbon.state.copy(page = Page.Settings(index = 13))
+        val aboutRow = carbon.state.copy(page = Page.Settings(index = 15))
         val about = reduce(aboutRow, NavCommand.Select, listOf(first, second)).state
         assertEquals(Page.About, about.page)
-        assertEquals(Page.Settings(index = 13), reduce(about, NavCommand.Menu, listOf(first, second)).state.page)
+        assertEquals(Page.Settings(index = 15), reduce(about, NavCommand.Menu, listOf(first, second)).state.page)
 
-        val iconRow = carbon.state.copy(page = Page.Settings(index = 12))
+        val iconRow = carbon.state.copy(page = Page.Settings(index = 14))
         val icons = reduce(iconRow, NavCommand.Select, listOf(first, second)).state
         assertEquals(Page.Icons(index = 0), icons.page)
         assertEquals("App icon", icons.page.title)
         assertEquals(Page.Icons(index = 4), Page.Icons(index = 0).replacingIndex(4))
-        assertEquals(Page.Settings(index = 12), reduce(icons, NavCommand.Menu, listOf(first, second)).state.page)
+        assertEquals(Page.Settings(index = 14), reduce(icons, NavCommand.Menu, listOf(first, second)).state.page)
 
-        val labsRow = carbon.state.copy(page = Page.Settings(index = 14))
+        val labsRow = carbon.state.copy(page = Page.Settings(index = 16))
         val labs = reduce(labsRow, NavCommand.Select, listOf(first, second)).state
         assertEquals(Page.Labs(index = 0), labs.page)
         assertEquals("Labs", labs.page.title)
         assertEquals(Page.Labs(index = 2), Page.Labs(index = 0).replacingIndex(2))
         assertEquals(2, Page.Labs(index = 2).index)
-        assertEquals(Page.Settings(index = 14), reduce(labs, NavCommand.Menu, listOf(first, second)).state.page)
+        assertEquals(Page.Settings(index = 16), reduce(labs, NavCommand.Menu, listOf(first, second)).state.page)
 
-        var strengthRow = carbon.state.copy(page = Page.Settings(index = 10))
+        var strengthRow = carbon.state.copy(page = Page.Settings(index = 12))
         strengthRow = strengthRow.copy(settings = strengthRow.settings.copy(haptics = false))
         val strengths = mutableListOf<HapticStrength>()
         repeat(HapticStrength.entries.size) {

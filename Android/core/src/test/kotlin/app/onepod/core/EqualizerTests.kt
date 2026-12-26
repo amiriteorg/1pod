@@ -12,9 +12,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-// Ported from Native/OnePodCore/Tests/OnePodCoreTests/EqualizerTests.swift. Not here yet is
-// testThePresetIsChosenOnItsPageAndKept: the EQ page, its rows and the two settings come with the
-// Android app's own screens for them.
+// Ported from Native/OnePodCore/Tests/OnePodCoreTests/EqualizerTests.swift.
 
 class EqualizerTests {
     private fun decibels(ratio: Double): Double = 20 * log10(ratio)
@@ -83,6 +81,30 @@ class EqualizerTests {
         for (channel in 0 until 2) bank.process(sound, count = sound.size / 2, channel = channel, stride = 2, start = channel)
         assertTrue((1 until sound.size step 2).all { sound[it] == 0f })
         assertTrue((0 until sound.size step 2).any { sound[it] != 0f })
+    }
+
+    @Test fun testThePresetIsChosenOnItsPageAndKept() {
+        fun rows(state: NavigationState) = menuRows(state.page, emptyList(), CollectionKind.demo, state.settings)
+        var state = NavigationState(
+            surface = Surface.player,
+            page = Page.Settings(index = 0),
+            collection = CollectionKind.demo,
+            selectedTrackID = null,
+            settings = PlayerSettings(equalizer = EqualizerPreset.jazz),
+        )
+        state = state.copy(page = Page.Settings(index = rows(state).indexOfFirst { it.title == "EQ" }))
+        assertEquals("Jazz", rows(state)[state.page.index].hint)
+        state = reduce(state, NavCommand.Select, emptyList()).state
+        // It opens on the one in use.
+        assertEquals(Page.Equalizer(index = EqualizerPreset.jazz.ordinal), state.page)
+        state = reduce(reduce(state, NavCommand.Wheel(-100), emptyList()).state, NavCommand.Wheel(2), emptyList()).state
+        state = reduce(state, NavCommand.Select, emptyList()).state
+        assertEquals(EqualizerPreset.bassBooster, state.settings.equalizer)
+        assertEquals(Page.Equalizer(index = 2), state.page, "the page stays, to try another")
+        assertEquals(listOf("Bass Booster"), rows(state).filter { it.hint == "✓" }.map { it.title })
+        val kept = state.settings.copy(soundCheck = true)
+        assertEquals(kept, storedJson.decodeFromString<PlayerSettings>(storedJson.encodeToString(PlayerSettings.serializer(), kept)))
+        assertEquals(EqualizerPreset.off, storedJson.decodeFromString<PlayerSettings>("""{"equalizer":"from a later version"}""").equalizer)
     }
 
     // MARK: Loudness

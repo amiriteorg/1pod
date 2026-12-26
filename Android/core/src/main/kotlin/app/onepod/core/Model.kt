@@ -175,6 +175,10 @@ data class PlayerSettings(
      * Lyrica server they run. Turning it off forgets the address.
      */
     @Serializable(with = KeptAddressSerializer::class) val lyricsServer: String? = null,
+    /** How the sound is shaped. */
+    val equalizer: EqualizerPreset = EqualizerPreset.off,
+    /** Plays loud songs quieter, so all sound about as loud as each other. */
+    val soundCheck: Boolean = false,
 )
 
 /**

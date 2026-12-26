@@ -324,6 +324,7 @@ val Page.screen: String
         is Page.MediaLibrary -> "media-library"
         is Page.MediaPlaylist -> "media-playlist/${ref.id}"
         is Page.Icons -> "icons"
+        is Page.Equalizer -> "equalizer"
         is Page.Labs -> "labs"
         is Page.Watch -> "watch"
         is Page.NowPlaying -> "now"

@@ -16,6 +16,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.extractor.metadata.icy.IcyInfo
 import androidx.media3.extractor.metadata.id3.TextInformationFrame
+import app.onepod.core.EqualizerPreset
 import app.onepod.core.PlaybackEngine
 import java.io.File
 
@@ -62,8 +63,41 @@ class MediaEngine(context: Context) : PlaybackEngine {
         set(value) {
             if (value == field) return
             field = value
-            player?.volume = value
+            player?.volume = value * gain
         }
+
+    /** How far the loaded song is turned down, for Sound Check. */
+    private var gain = 1f
+
+    /** What a song about to be loaded is turned down by. */
+    var gainFor: ((String) -> Float)? = null
+    private var gainRamp: Runnable? = null
+
+    /** Changes how far the song is turned down while it plays: over half a second, not at a stroke. */
+    fun setGain(new: Float) {
+        gainRamp?.let(main::removeCallbacks)
+        gainRamp = null
+        val from = gain
+        if (!isAdvancing || new == from) {
+            gain = new
+            player?.volume = level * gain
+            return
+        }
+        var steps = 0
+        val ramp = object : Runnable {
+            override fun run() {
+                steps += 1
+                gain = if (steps >= 10) new else from + (new - from) * steps / 10
+                player?.volume = level * gain
+                if (steps < 10) main.postDelayed(this, 50) else gainRamp = null
+            }
+        }
+        gainRamp = ramp
+        main.postDelayed(ramp, 50)
+    }
+
+    /** The equalizer. The service's player reads it as it plays, so a change is heard in the same song. */
+    var equalizer: EqualizerPreset by PlaybackHub::equalizer
 
     /** The service's player, while the service is there. */
     private var player: ExoPlayer? = null
@@ -158,6 +192,10 @@ class MediaEngine(context: Context) : PlaybackEngine {
         generation += 1
         listensForTitles = scheme == "https"
         onStreamTitle?.invoke(null)
+        gainRamp?.let(main::removeCallbacks)
+        gainRamp = null
+        gain = gainFor?.invoke(url) ?: 1f
+        player?.volume = level * gain
         loadedURL = url
         failed = false
         val exo = player
@@ -272,7 +310,7 @@ class MediaEngine(context: Context) : PlaybackEngine {
         player = exo
         exo.addListener(listener)
         exo.setPlaybackSpeed(playbackRate)
-        exo.volume = level
+        exo.volume = level * gain
         val url = loadedURL
         if (url != null) {
             open(exo, url, at = ((pinnedPosition ?: 0.0) * 1000).toLong())
