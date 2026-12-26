@@ -43,6 +43,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import app.onepod.core.BrickGame
 import app.onepod.core.LCDAccent
 import app.onepod.core.MusicQuiz
@@ -106,7 +107,7 @@ class ExoQuizSound(context: Context) : QuizSound {
     override val heard: Boolean get() = player?.isPlaying == true
 
     override fun play(url: String, start: Double) {
-        val exo = player ?: ExoPlayer.Builder(app).build().also {
+        val exo = player ?: ExoPlayer.Builder(app).setMediaSourceFactory(DefaultMediaSourceFactory(app, extractors)).build().also {
             it.addListener(listener)
             player = it
         }

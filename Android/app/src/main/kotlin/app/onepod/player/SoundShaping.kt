@@ -11,9 +11,12 @@ import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.extractor.DefaultExtractorInput
 import app.onepod.core.EqualizerPreset
 import app.onepod.core.FilterBank
 import app.onepod.core.LoudnessMeter
@@ -156,7 +159,8 @@ internal fun isOnPhone(url: String): Boolean = url.startsWith("file:") || url.st
 
 /** Silence, which has no loudness, counts as very quiet. */
 private suspend fun loudness(context: Context, url: String): Double? = try {
-    decode(context, url) { rate, channels -> LoudnessMeter(rate.toDouble(), channels) }?.let { it.loudness ?: -70.0 }
+    val heard = aiff(context, url) ?: decode(context, url) { rate, channels -> LoudnessMeter(rate.toDouble(), channels) }
+    heard?.let { it.loudness ?: -70.0 }
 } catch (_: java.io.IOException) {
     null
 } catch (_: IllegalStateException) {
@@ -165,6 +169,21 @@ private suspend fun loudness(context: Context, url: String): Double? = try {
     null
 } catch (_: IllegalArgumentException) {
     null
+}
+
+/** Reads an AIFF file, which the phone has no reader for. Null for every other kind of file. */
+@OptIn(UnstableApi::class)
+private fun aiff(context: Context, url: String): LoudnessMeter? {
+    val source = DefaultDataSource.Factory(context).createDataSource()
+    try {
+        return aiffLoudness { at ->
+            source.close()
+            val left = source.open(DataSpec(url.toUri(), at, C.LENGTH_UNSET.toLong()))
+            DefaultExtractorInput(source, at, if (left == C.LENGTH_UNSET.toLong()) left else at + left)
+        }
+    } finally {
+        source.close()
+    }
 }
 
 /** Decodes the sound of a file into the meter that `meter` makes once the decoder says what comes. */
