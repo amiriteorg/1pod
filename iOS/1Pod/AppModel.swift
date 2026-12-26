@@ -2906,7 +2906,7 @@ final class AppModel {
     /// A file on the server as a track. Its tags are read once it is on the phone.
     private func cloudTrack(_ item: CloudItem, file: URL) -> Track? {
         guard let id = TrackID(rawValue: "cloud-" + cloud.stableName(item.path)) else { return nil }
-        if let known = cloudTracks[id.rawValue] { return known.track }
+        if let known = cloudTracks[id.rawValue], known.item == item { return known.track }
         let described = describeTrack(relativePath: item.path, tags: readTags(file: file))
         let track = Track(
             id: id,

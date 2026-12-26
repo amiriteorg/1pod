@@ -44,13 +44,20 @@ final class CloudLibrary {
     @ObservationIgnored private var signedIn = 0
     @ObservationIgnored private let cache: URL
     /// Every request goes through this, so a redirect is followed only on the same server.
-    @ObservationIgnored private let session = URLSession(configuration: .default, delegate: SameServerRedirects(), delegateQueue: nil)
+    /// The app password goes with each, so no request or answer is written to a cache.
+    @ObservationIgnored private let session = URLSession(configuration: .ephemeral, delegate: SameServerRedirects(), delegateQueue: nil)
 
     init() {
         cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("1Pod-nextcloud", isDirectory: true)
         try? FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
         kept = KeptCovers(directory: cache.appendingPathComponent("covers", isDirectory: true))
         account = CloudKeychain.load()
+        // Earlier versions used the shared cache for these requests. It is emptied once.
+        let emptied = cache.appendingPathComponent("shared-cache-emptied")
+        if account != nil, !FileManager.default.fileExists(atPath: emptied.path) {
+            URLCache.shared.removeAllCachedResponses()
+            try? Data().write(to: emptied)
+        }
     }
 
     var host: String { account?.server.host ?? "" }
@@ -351,9 +358,25 @@ final class CloudLibrary {
 
     /// Where a file from the server is kept on the phone while it is being played. The name comes
     /// from the account as well as the path, so a file fetched for one account is never taken for
-    /// another's at the same path.
+    /// another's at the same path, and from its date and size, so one replaced on the server is
+    /// fetched again.
     func local(_ item: CloudItem) -> URL {
-        cache.appendingPathComponent(stableName(accountKey + "\n" + item.path) + "." + (item.path as NSString).pathExtension.lowercased())
+        let mark = stableName("\(item.modifiedAtMillis)/\(item.byteLength ?? -1)")
+        return cache.appendingPathComponent(place(item) + "-" + mark + "." + (item.path as NSString).pathExtension.lowercased())
+    }
+
+    /// The part of a kept file's name that says which file on the server it is, whatever its date.
+    private func place(_ item: CloudItem) -> String {
+        stableName(accountKey + "\n" + item.path)
+    }
+
+    /// Copies of this file as it was on the server before, which nothing asks for any more.
+    private func dropOlder(than item: CloudItem) {
+        let place = place(item)
+        let now = local(item).lastPathComponent
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: cache.path)) ?? [] where name != now && (name.hasPrefix(place + "-") || name.hasPrefix(place + ".")) {
+            try? FileManager.default.removeItem(at: cache.appendingPathComponent(name))
+        }
     }
 
     /// The server and the name signed in with, which say whose files these are.
@@ -403,7 +426,9 @@ final class CloudLibrary {
         }
         fetching[item.path] = fetch
         defer { if fetching[item.path] == fetch { fetching[item.path] = nil } }
-        return try await fetch.value
+        let file = try await fetch.value
+        dropOlder(than: item)
+        return file
     }
 
     func forget(_ item: CloudItem) {
