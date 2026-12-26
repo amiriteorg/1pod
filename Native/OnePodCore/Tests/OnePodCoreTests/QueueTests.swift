@@ -139,4 +139,43 @@ final class QueueTests: XCTestCase {
         XCTAssertEqual(step.state.page, .nowPlaying(seekMode: false))
         XCTAssertNil(reduce(onMusic, .select, tracks: []).effect.transport, "nothing to shuffle, nothing plays")
     }
+
+    func testTheListComesBackAfterTheAppWasClosed() throws {
+        let songs = (1...5).map { sampleTrack(id: "t\($0)", title: "T\($0)", album: "One", number: $0) }
+        let library = Dictionary(uniqueKeysWithValues: songs.map { ($0.id, $0) })
+        let ids = songs.map(\.id)
+        // Shuffled, and saved to a file and back.
+        let playing = SavedQueue(tracks: [ids[3], ids[0], ids[4]], source: [ids[0], ids[3], ids[4]], index: 1)
+        let saved = try JSONDecoder().decode(SavedQueue.self, from: JSONEncoder().encode(playing))
+        let back = try XCTUnwrap(saved.restored(playing: ids[0], from: library))
+        XCTAssertEqual(back.tracks.map(\.id), [ids[3], ids[0], ids[4]])
+        XCTAssertEqual(back.index, 1)
+        XCTAssertEqual(back.source?.map(\.id), [ids[0], ids[3], ids[4]])
+
+        // A song that is gone is left out, and the place moves with the one playing.
+        var fewer = library
+        fewer[ids[3]] = nil
+        let left = try XCTUnwrap(saved.restored(playing: ids[0], from: fewer))
+        XCTAssertEqual(left.tracks.map(\.id), [ids[0], ids[4]])
+        XCTAssertEqual(left.index, 0)
+        XCTAssertEqual(left.source?.map(\.id), [ids[0], ids[4]])
+
+        // The place was saved before the last skips: the song says where it is.
+        XCTAssertEqual(saved.restored(playing: ids[4], from: library)?.index, 2)
+        // Something else was playing, or the song itself is gone.
+        XCTAssertNil(saved.restored(playing: ids[1], from: library))
+        XCTAssertNil(saved.restored(playing: ids[3], from: fewer))
+    }
+
+    func testASongListedTwiceComesBackAtItsPlace() throws {
+        let songs = (1...3).map { sampleTrack(id: "t\($0)", title: "T\($0)", album: "One", number: $0) }
+        let library = Dictionary(uniqueKeysWithValues: songs.map { ($0.id, $0) })
+        let ids = songs.map(\.id)
+        let saved = SavedQueue(tracks: [ids[0], ids[1], ids[0], ids[2]], index: 2)
+        XCTAssertEqual(saved.restored(playing: ids[0], from: library)?.index, 2)
+        var fewer = library
+        fewer[ids[1]] = nil
+        XCTAssertEqual(saved.restored(playing: ids[0], from: fewer)?.index, 1)
+        XCTAssertNil(saved.restored(playing: ids[0], from: library)?.source)
+    }
 }

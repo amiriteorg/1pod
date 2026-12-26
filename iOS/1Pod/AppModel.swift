@@ -124,10 +124,22 @@ final class AppModel {
     private(set) var songResults: [Track] = []
     /// The list that plays, in the order it plays: the list a song was chosen from, shuffled if
     /// Shuffle is on. Nil means the whole collection.
-    private(set) var queue: [Track]?
+    private(set) var queue: [Track]? {
+        didSet { queueChanged = true }
+    }
     /// The same list in the order it was shown, so switching Shuffle off puts it back.
-    private var queueSource: [Track]?
+    private var queueSource: [Track]? {
+        didSet { queueChanged = true }
+    }
+    /// The list has not been written down since it changed.
+    @ObservationIgnored private var queueChanged = false
+    /// The list of the last run, while songs of it may still come from the iTunes library.
+    @ObservationIgnored private var lastQueue: SavedQueue?
+    @ObservationIgnored private let queueFile: URL
     private var queueForNextPlay: [Track]?
+    /// A song is in the list twice, so its place in it is written down at every skip.
+    @ObservationIgnored private var queueRepeats = false
+    @ObservationIgnored private var savedIndex: Int?
     /// The shuffle a play asks for, whatever Settings says. Shuffle Songs shuffles even with Shuffle off.
     private var shuffleForNextPlay: ShuffleMode?
     /// The track whose play was counted, until it plays again. A song that ended and was counted is
@@ -309,6 +321,7 @@ final class AppModel {
         self.podcasts = PodcastLibrary(root: root)
         self.lookup = Lookup(root: root)
         self.historyFile = root.appendingPathComponent("history.json")
+        self.queueFile = root.appendingPathComponent("queue.json")
         self.mixesFile = root.appendingPathComponent("mixes.json")
         self.keptMixes = DailyMixes.read(try? Data(contentsOf: mixesFile))
         self.playlistsFile = root.appendingPathComponent("playlists.json")
@@ -391,6 +404,9 @@ final class AppModel {
                 let key = audiobookKey(for: track)
                 if let book = audiobooks.first(where: { $0.key == key }) { queue = book.tracks }
                 loadChapters(for: track)
+            } else if let data = try? Data(contentsOf: queueFile) {
+                lastQueue = try? JSONDecoder().decode(SavedQueue.self, from: data)
+                bringBackQueue()
             }
         }
         // Told on the main queue, and acted on there and then. In the background every moment
@@ -1015,6 +1031,45 @@ final class AppModel {
     /// The list Now Playing counts through and that next and previous walk.
     var playingList: [Track] { queue ?? tracks }
 
+    /// Brings back the list that was playing when the app was closed. The iTunes library is read
+    /// a moment after the start, so a list with songs of it is brought back again then.
+    private func bringBackQueue() {
+        guard let saved = lastQueue else { return }
+        lastQueue = nil
+        guard !queueChanged, let current = playback.track else { return }
+        let library = Dictionary(
+            (navigation.collection == .owned ? owned + appleLibrary.tracks : demo).map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let back = saved.restored(playing: current.id, from: library)
+        if let back {
+            queue = back.tracks
+            queueSource = back.source
+            playback.moved(to: back.index)
+        }
+        if navigation.settings.mediaLibrary, !appleLibrary.loaded, saved.tracks.contains(where: { $0.isFromMediaLibrary && library[$0] == nil }) {
+            lastQueue = saved
+        }
+        // A list that is not the one playing is let go, so it cannot come back at a later start.
+        queueChanged = back == nil && lastQueue == nil
+    }
+
+    /// Writes the list down when it has changed, for the next start. Nothing is kept for the whole library.
+    private func saveQueue() {
+        guard queueChanged || queueRepeats && playback.listIndex != savedIndex else { return }
+        queueChanged = false
+        lastQueue = nil
+        savedIndex = playback.listIndex
+        guard let queue else {
+            queueRepeats = false
+            try? FileManager.default.removeItem(at: queueFile)
+            return
+        }
+        queueRepeats = Set(queue.map(\.id)).count < queue.count
+        let saved = SavedQueue(tracks: queue.map(\.id), source: queueSource?.map(\.id), index: savedIndex)
+        if let data = try? JSONEncoder().encode(saved) { try? data.write(to: queueFile, options: .atomic) }
+    }
+
     private func play(_ track: Track, in list: [Track]) {
         queueForNextPlay = list
         send(.play(track.id))
@@ -1044,6 +1099,7 @@ final class AppModel {
         let order = playOrder(source, from: shown, shuffle: navigation.settings.shuffle)
         queue = order.tracks
         playback.moved(to: order.index)
+        saveQueue()
         systemQueueChanged()
         publishNowPlaying()
     }
@@ -2076,6 +2132,7 @@ final class AppModel {
         // What was added keeps its place if Shuffle is switched afterwards.
         queueSource = nil
         playback.moved(to: at - 1 >= 0 ? at - 1 : nil)
+        saveQueue()
         systemQueueChanged()
         notice = list.count == 1 ? "\(list[0].title) plays next" : "\(list.count) songs play next"
         publishNowPlaying()
@@ -2626,6 +2683,7 @@ final class AppModel {
         if navigation.collection == .owned, navigation.selectedTrackID == nil {
             navigation.selectedTrackID = tracks.first?.id
         }
+        bringBackQueue()
         followMovedMediaLibraryTracks()
         if let playing = playback.track, playing.id.isFromMediaLibrary, appleLibrary.track(for: playing.id) == nil {
             stopMediaLibraryPlayback()
@@ -3880,6 +3938,7 @@ final class AppModel {
 
     private func persistPlayback() {
         try? store.saveCheckpoint(playback.checkpoint)
+        saveQueue()
         refreshPlayback()
     }
 
