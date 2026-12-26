@@ -110,9 +110,6 @@ final class Extras {
         case (.clock, .next), (.clock, .previous):
             stopwatch.reset()
             return .press
-        case (.clock, .wheel):
-            return ExtraFeedback.none
-
         case (.snake, .select):
             switch snake.phase {
             case .ready, .paused:
@@ -473,7 +470,7 @@ struct ExtraScreen: View {
         switch app {
         case .camera: CameraScreen(extras: model.extras, metrics: metrics, accent: model.navigation.settings.lcd)
         case .photos: PhotosScreen(extras: model.extras, metrics: metrics)
-        case .clock: ClockScreen(extras: model.extras, metrics: metrics, accent: model.navigation.settings.lcd)
+        case .clock: ClockScreen(extras: model.extras, sleep: model.sleep, metrics: metrics, accent: model.navigation.settings.lcd)
         case .snake: SnakeScreen(game: model.extras.snake, metrics: metrics, accent: model.navigation.settings.lcd)
         }
     }
@@ -612,6 +609,7 @@ private struct PhotosScreen: View {
 
 private struct ClockScreen: View {
     var extras: Extras
+    var sleep: SleepTimer
     var metrics: LCDMetrics
     var accent: LCDAccent
 
@@ -639,21 +637,36 @@ private struct ClockScreen: View {
                     .font(.lcd(14 * m.unit, strong: false))
                     .foregroundStyle(Theme.lcdSecondary)
                 Spacer(minLength: 0)
-                HStack {
-                    Text("Stopwatch")
-                    Spacer()
-                    Text(lap(extras.stopwatch.elapsed(at: now)))
-                        .font(.lcd(17 * m.unit).monospacedDigit())
-                        .foregroundStyle(extras.stopwatch.running ? Theme.selection(accent) : Theme.lcdInk)
+                VStack(spacing: 0) {
+                    line("Sleep timer", left(at: now), on: sleep.setting != .off)
+                    line("Stopwatch", lap(extras.stopwatch.elapsed(at: now)), on: extras.stopwatch.running)
                 }
-                .font(.lcd(13 * m.unit))
-                .padding(.horizontal, 12 * m.unit)
-                .frame(height: m.row * 0.82)
-                .background(Theme.lcdTitle.opacity(0.7))
-                .overlay(alignment: .top) { Rectangle().fill(Theme.lcdRule).frame(height: 1) }
             }
         }
         .frame(width: m.body.width, height: m.body.height)
+    }
+
+    private func line(_ name: String, _ value: String, on: Bool) -> some View {
+        let m = metrics
+        return HStack {
+            Text(name)
+            Spacer()
+            Text(value)
+                .font(.lcd(17 * m.unit).monospacedDigit())
+                .foregroundStyle(on ? Theme.selection(accent) : Theme.lcdInk)
+        }
+        .font(.lcd(13 * m.unit))
+        .padding(.horizontal, 12 * m.unit)
+        .frame(height: m.row * 0.82)
+        .background(Theme.lcdTitle.opacity(0.7))
+        .overlay(alignment: .top) { Rectangle().fill(Theme.lcdRule).frame(height: 1) }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// The time left, or the setting while there is none to count.
+    private func left(at now: Date) -> String {
+        guard let seconds = sleep.left(at: now) else { return sleep.setting.title }
+        return clock(seconds.rounded(.up))
     }
 
     private func lap(_ seconds: TimeInterval) -> String {

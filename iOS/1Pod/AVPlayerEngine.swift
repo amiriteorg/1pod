@@ -46,6 +46,12 @@ final class AVPlayerEngine: PlaybackEngine {
     var onChange: (() -> Void)?
     private(set) var loadedURL: URL?
 
+    /// How loud, under the phone's own volume: 1 is as recorded. The system's player, which plays
+    /// Apple Music, has no such level.
+    var level: Float = 1 {
+        didSet { if level != oldValue { player.volume = level } }
+    }
+
     /// Desired playback rate (1.0 for music, 1.0–2.0 for audiobooks).
     private(set) var playbackRate: Float = 1.0
 

@@ -242,6 +242,13 @@ public func chapterSkipTarget(from position: TimeInterval, delta: Int, chapters:
     return chapters[next].start
 }
 
+/// Whether playing on from one place to another went over the start of the next chapter. A jump there
+/// is not playing on.
+public func playedIntoNextChapter(from: TimeInterval, to: TimeInterval, chapters: [AudioChapter]) -> Bool {
+    guard to > from, to - from < 2, let before = chapterIndex(at: from, in: chapters), let after = chapterIndex(at: to, in: chapters) else { return false }
+    return after == before + 1
+}
+
 /// Short right-hand hint for one audiobook row on the Audiobooks menu.
 public func audiobookRowHint(_ book: Audiobook, bookmark: AudiobookBookmark?) -> String {
     if bookmark?.finished == true { return "Finished" }

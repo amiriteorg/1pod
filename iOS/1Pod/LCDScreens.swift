@@ -200,6 +200,12 @@ struct LCDScreens: View {
                     .fill(Theme.selection(model.navigation.settings.lcd))
                     .frame(width: 13 * m.unit, height: 13 * m.unit)
                     .accessibilityLabel(model.isPlaying ? "Playing" : "Paused")
+                if model.sleep.setting != .off {
+                    Image(systemName: "moon.fill")
+                        .font(.system(size: 9.5 * m.unit, weight: .bold))
+                        .foregroundStyle(Theme.lcdSecondary)
+                        .accessibilityLabel("Sleep timer on")
+                }
                 Spacer(minLength: 0)
                 if model.navigation.settings.clicks {
                     Circle()

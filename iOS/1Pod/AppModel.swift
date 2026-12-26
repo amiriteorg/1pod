@@ -185,6 +185,9 @@ final class AppModel {
     private let audioDirectory: URL
     private var session = PlaybackSession()
     private var seekIdle: Task<Void, Never>?
+    private(set) var sleep = SleepTimer()
+    /// Steps of the wheel that have not made a whole step of the timer yet.
+    @ObservationIgnored private var sleepDebt = 0
     @ObservationIgnored private var spin = WheelSpin()
     /// The letter a list running under the wheel is at.
     private(set) var letter: String?
@@ -390,6 +393,8 @@ final class AppModel {
                 guard let self else { return }
                 let said = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard said != self.radioTitle else { return }
+                // A station does not end, but its song has when it names the next.
+                if !said.isEmpty, !self.radioTitle.isEmpty, self.sleep.trackEnded() { self.remotePause() }
                 self.radioTitle = self.playback.track?.id.isRadio == true || title == nil ? said : ""
                 self.publishNowPlaying()
             }
@@ -593,6 +598,7 @@ final class AppModel {
     }
 
     func send(_ command: NavCommand) {
+        if case .extra(.clock) = navigation.page, case .wheel(let steps) = command { return turnSleep(steps) }
         // An open Extras app reads the wheel itself. MENU and play or pause still reach the player.
         if case .extra(let app) = navigation.page, let feedback = extras.handle(app, command) {
             feel(feedback)
@@ -736,6 +742,41 @@ final class AppModel {
         case .songs, .artists, .albums, .compilations, .genres, .genreSongs, .folders: return true
         case .server(let place, _): return place.kind == .artists
         default: return false
+        }
+    }
+
+    // MARK: Sleep timer
+
+    /// The wheel on Extras › Clock: two steps go on to the next setting, and the time starts again.
+    private func turnSleep(_ steps: Int) {
+        sleepDebt += steps
+        let by = sleepDebt / 2
+        guard by != 0 else { return }
+        sleepDebt -= by * 2
+        let next = sleep.setting.stepped(by: by)
+        guard next != sleep.setting else {
+            sleepDebt = 0
+            return feel(ExtraFeedback.bump)
+        }
+        sleep.set(next, at: .now)
+        feel(ExtraFeedback.tick)
+    }
+
+    /// Follows the timer as the sound moves: goes quiet over its last seconds, then stops the music.
+    /// `went` is whether it was playing before now. A timer that ran out while nothing played is only
+    /// put away, so it does not stop what is started the next day.
+    private func followSleep(playing: Bool, went: Bool, at position: TimeInterval) {
+        guard playing else { return }
+        if sleep.isDue(at: .now) {
+            sleep.set(.off, at: .now)
+            // The level stays down until something plays again, so nothing is heard of the stop.
+            if went { return remotePause() }
+        }
+        engine.level = Float(sleep.level(at: .now))
+        // For a book in one file, the song that ends is the chapter.
+        if sleep.setting == .endOfTrack, went, let book = playback.track, let chapters = chaptersCache[book.id],
+           playedIntoNextChapter(from: elapsed, to: position, chapters: chapters), sleep.trackEnded() {
+            remotePause()
         }
     }
 
@@ -1709,6 +1750,7 @@ final class AppModel {
         case confirm
         case cancel
         case toggleWatch(WatchPick)
+        case cycleSleep
     }
 
     /// What the Delete page is about: songs to take off the phone, or a playlist.
@@ -1796,6 +1838,8 @@ final class AppModel {
             let finished = bookmarks[audiobookKey(for: first).storageKey]?.finished == true
             entries.append((LCDRow(title: finished ? "Mark as Not Finished" : "Mark as Finished"), .markFinished(!finished)))
         }
+        // Opened on Now Playing, the menu is also about how long it plays.
+        if case .nowPlaying? = navigation.backStack.last { entries.append((LCDRow(title: "Sleep Timer", hint: sleep.setting.title), .cycleSleep)) }
         if held.allSatisfy(deletable) {
             let title = held.count == 1 ? "Delete from iPhone" : (book ? "Delete Book from iPhone" : "Delete Album from iPhone")
             entries.append((LCDRow(title: title), .askDelete))
@@ -1831,6 +1875,8 @@ final class AppModel {
         case .toggleWatch(let pick):
             toggleWatch(pick)
             if case .songMenu = navigation.page { leaveMenu() } else if case .albumMenu = navigation.page { leaveMenu() }
+        case .cycleSleep:
+            sleep.set(sleep.setting.next, at: .now)
         case .remove(let list, let place):
             playlists.remove(at: place, from: list)
             savePlaylists()
@@ -2449,6 +2495,7 @@ final class AppModel {
         guard let next = appleLibrary.track(forPersistentID: pid) else { return }
         playback.syncExternalTrack(next, collection: next.collection)
         navigation.selectedTrackID = next.id
+        if sleep.trackEnded() { remotePause() }
         persistPlayback()
         refreshPlayback()
     }
@@ -3178,6 +3225,7 @@ final class AppModel {
             : playback.track?.id.isFromLocalMediaLibrary == true ? "ITUNES"
             : "LOCAL"
         if from != source { source = from }
+        followSleep(playing: playback.engine.isPlaying, went: isPlaying, at: playback.engine.position)
         let playing = playback.engine.isPlaying
         let position = playback.engine.position
         let length = playback.engine.duration > 0 ? playback.engine.duration : expectedDuration()
@@ -3741,6 +3789,9 @@ final class AppModel {
             resumePoints.finished(endedTrack.id, atMillis: Int64(Date.now.timeIntervalSince1970 * 1000))
             saveResumePoints()
         }
+        // The timer waited for this song. The next is made ready, unheard, for whenever Play is pressed.
+        let wasLast = sleep.trackEnded()
+        if wasLast { engine.level = 0 }
         let ended = (playback.track?.id, playback.listIndex)
         // Books and episodes are not repeated: one heard to its end is finished.
         let spoken = endedTrack.map { $0.isAudiobook || podcasts.holds($0.id) } ?? false
@@ -3759,6 +3810,7 @@ final class AppModel {
         }
         navigation.selectedTrackID = playback.track?.id ?? navigation.selectedTrackID
         if bookEnded, let endedTrack { finishBook(endedTrack) }
+        if wasLast { playback.pause() }
         persistPlayback()
         syncSession()
         publishNowPlaying()
