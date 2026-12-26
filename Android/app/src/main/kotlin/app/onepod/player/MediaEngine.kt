@@ -103,8 +103,6 @@ class MediaEngine(context: Context) : PlaybackEngine {
     var following: (() -> String?)? = null
     /** The next song, in line behind the one playing and already read, so it starts without a gap. */
     private var ready: String? = null
-    /** A file that could not be made ready. It is not tried again and again while the song ends. */
-    private var refused: String? = null
     /** The song has played to its end, and what follows is being chosen. */
     private var ending = false
 
@@ -155,15 +153,6 @@ class MediaEngine(context: Context) : PlaybackEngine {
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            // The next song may be what cannot be read. It is taken out of the line, and this one
-            // plays to its end; if the fault is its own, it says so again.
-            val exo = player
-            if (ready != null && exo != null) {
-                refused = ready
-                forgetReady()
-                exo.prepare()
-                return
-            }
             // A stream whose connection is lost part way through says so here.
             failed = true
             changed()
@@ -217,7 +206,6 @@ class MediaEngine(context: Context) : PlaybackEngine {
         // The song before has just ended, and this one was in line: it is playing already.
         val begun = ending && ready == url
         ready = null
-        refused = null
         listensForTitles = scheme == "https"
         onStreamTitle?.invoke(null)
         gainRamp?.let(main::removeCallbacks)
@@ -247,7 +235,7 @@ class MediaEngine(context: Context) : PlaybackEngine {
         val length = duration
         val wanted = if (length > 0 && length - position < 8) following?.invoke() else null
         if (ready != null && ready != wanted) forgetReady()
-        if (ready != null || wanted == null || wanted == refused || !isOnPhone(wanted)) return
+        if (ready != null || wanted == null || !isOnPhone(wanted)) return
         ready = wanted
         exo.addMediaItem(MediaItem.fromUri(wanted))
     }
