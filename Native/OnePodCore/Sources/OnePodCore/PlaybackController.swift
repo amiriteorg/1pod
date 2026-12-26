@@ -105,17 +105,37 @@ public final class PlaybackController {
             seek(to: 0)
             return
         }
-        let count = tracks.count
-        let current = place(in: tracks) ?? 0
-        let nextIndex = ((current + delta) % count + count) % count
-        let next = tracks[nextIndex]
-        guard next.available, let file = url(next) else { return }
-        try play(next, url: file, collection: next.collection, at: nextIndex)
+        guard delta != 0, let next = playable(from: place(in: tracks) ?? 0, by: delta, in: tracks, wraps: true, url: url) else { return }
+        restartIfSame(next)
+        try play(next.track, url: next.file, collection: next.track.collection, at: next.index)
         if !wasPlaying { pause() }
     }
 
+    private typealias Playable = (index: Int, track: Track, file: URL)
+
+    /// The song `delta` places on from one in a list, or the nearest past it that can play: a song
+    /// whose file is gone is passed over. Going round, the song it started from comes last. Nil
+    /// when there is none.
+    private func playable(from index: Int, by delta: Int, in tracks: [Track], wraps: Bool, url: (Track) -> URL?) -> Playable? {
+        let count = tracks.count
+        var place = index + delta
+        for _ in 0..<count {
+            if !wraps, !tracks.indices.contains(place) { return nil }
+            let at = (place % count + count) % count
+            if tracks[at].available, let file = url(tracks[at]) { return (at, tracks[at], file) }
+            place += delta < 0 ? -1 : 1
+        }
+        return nil
+    }
+
+    /// The same song again, at another place in the list or in a list of one: it is played from its start.
+    private func restartIfSame(_ next: Playable) {
+        if next.track.id == track?.id, engine.loadedURL == next.file { engine.seek(to: 0) }
+    }
+
     /// A track has played to its end. Repeat one plays it again, repeat all goes round to the
-    /// start of the list, and otherwise the list stops at its end.
+    /// start of the list, and otherwise the list stops at its end. Songs whose files are gone are
+    /// passed over.
     public func advanceAfterEnd(tracks: [Track], url: (Track) -> URL?, repeatMode: RepeatMode = .off) throws {
         guard track != nil, let index = place(in: tracks) else {
             pause()
@@ -127,24 +147,12 @@ public final class PlaybackController {
             storeCheckpoint(position: engine.position, wasPlaying: true)
             return
         }
-        var nextIndex = index + 1
-        if nextIndex >= tracks.count {
-            guard repeatMode == .all else {
-                pause()
-                return
-            }
-            nextIndex = 0
-        }
-        let next = tracks[nextIndex]
-        guard next.available, let file = url(next) else {
+        guard let next = playable(from: index, by: 1, in: tracks, wraps: repeatMode == .all, url: url) else {
             pause()
             return
         }
-        if next.id == track?.id, engine.loadedURL == file {
-            // The same song again, at another place in the list: it is played from its start.
-            engine.seek(to: 0)
-        }
-        try play(next, url: file, collection: next.collection, at: nextIndex)
+        restartIfSame(next)
+        try play(next.track, url: next.file, collection: next.track.collection, at: next.index)
     }
 
     public func restore(_ checkpoint: PlaybackCheckpoint, track: Track, url: URL) throws {

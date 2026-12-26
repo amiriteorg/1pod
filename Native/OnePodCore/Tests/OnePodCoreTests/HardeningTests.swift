@@ -53,4 +53,61 @@ final class HardeningTests: XCTestCase {
         XCTAssertNil(resumePlace(in: single, bookmark: mark(1, 597)))
         XCTAssertEqual(resumePlace(in: single, bookmark: mark(1, 300)), BookPlace(part: 0, position: 300))
     }
+
+    // MARK: Lists with a missing file
+
+    private func playing(_ tracks: [Track], at index: Int) throws -> (PlaybackController, ManualEngine) {
+        let engine = ManualEngine()
+        let controller = PlaybackController(engine: engine)
+        try controller.play(tracks[index], url: Self.file(tracks[index])!, collection: .owned, at: index)
+        return (controller, engine)
+    }
+
+    private static func file(_ track: Track) -> URL? {
+        track.available ? URL(fileURLWithPath: "/music/\(track.id.rawValue).mp3") : nil
+    }
+
+    func testASongWhoseFileIsGoneIsPassedOver() throws {
+        var list = (1...4).map { sampleTrack(id: "s\($0)", title: "Song \($0)", number: $0) }
+        list[1].available = false
+        let (controller, engine) = try playing(list, at: 0)
+        try controller.advanceAfterEnd(tracks: list, url: Self.file)
+        XCTAssertEqual(controller.track?.id.rawValue, "s3", "the list goes on past the missing song")
+        XCTAssertTrue(engine.isPlaying)
+        XCTAssertEqual(controller.listIndex, 2)
+        engine.position = 1
+        try controller.skip(delta: -1, tracks: list, url: Self.file)
+        XCTAssertEqual(controller.track?.id.rawValue, "s1")
+        try controller.skip(delta: 1, tracks: list, url: Self.file)
+        XCTAssertEqual(controller.track?.id.rawValue, "s3")
+    }
+
+    func testAListWhoseRestIsGoneStopsAndRepeatAllComesRound() throws {
+        var list = (1...3).map { sampleTrack(id: "s\($0)", title: "Song \($0)", number: $0) }
+        list[1].available = false
+        list[2].available = false
+        let (controller, engine) = try playing(list, at: 0)
+        engine.position = 30
+        try controller.advanceAfterEnd(tracks: list, url: Self.file)
+        XCTAssertFalse(engine.isPlaying)
+        XCTAssertEqual(controller.track?.id.rawValue, "s1")
+        engine.play()
+        try controller.advanceAfterEnd(tracks: list, url: Self.file, repeatMode: .all)
+        XCTAssertTrue(engine.isPlaying, "repeat all plays the one song there is, again")
+        XCTAssertEqual(engine.position, 0)
+    }
+
+    func testNextInAListOfOneSongStartsItAgain() throws {
+        let list = [sampleTrack(id: "only")]
+        let (controller, engine) = try playing(list, at: 0)
+        engine.position = 20
+        try controller.skip(delta: 1, tracks: list, url: Self.file)
+        XCTAssertEqual(engine.position, 0)
+        XCTAssertTrue(engine.isPlaying)
+        engine.position = 20
+        controller.pause()
+        try controller.skip(delta: 1, tracks: list, url: Self.file)
+        XCTAssertEqual(engine.position, 0)
+        XCTAssertFalse(engine.isPlaying, "paused, it stays paused")
+    }
 }
