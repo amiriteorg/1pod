@@ -122,6 +122,34 @@ public struct AudiobookBookmark: Equatable, Codable, Sendable {
 
 public typealias AudiobookBookmarks = [String: AudiobookBookmark]
 
+/// The bookmark for a book playing at a place. A finished book whose last part stays loaded at its
+/// end is still finished; one that is playing anywhere else has been started again.
+public func bookmarkNoting(_ old: AudiobookBookmark?, track: TrackID, position: TimeInterval, duration: TimeInterval, atMillis: Int64) -> AudiobookBookmark {
+    if let old, old.finished, duration > 0, position >= duration - 5 { return old }
+    return AudiobookBookmark(trackID: track, position: position, duration: duration, updatedAtMillis: atMillis)
+}
+
+/// Where a book goes on: a part, by its place in the book, and the time in it.
+public struct BookPlace: Equatable, Sendable {
+    public var part: Int
+    public var position: TimeInterval
+
+    public init(part: Int, position: TimeInterval) {
+        self.part = part
+        self.position = position
+    }
+}
+
+/// Where a book goes on from its bookmark, or nil when it starts from the beginning. Left in the
+/// first seconds of a later part, it goes on there; left in the last seconds of a part, at the next.
+public func resumePlace(in book: Audiobook, bookmark: AudiobookBookmark?) -> BookPlace? {
+    guard let bookmark, !bookmark.finished,
+          let part = book.tracks.firstIndex(where: { $0.id == bookmark.trackID }) else { return nil }
+    if bookmark.isResumable { return BookPlace(part: part, position: bookmark.position) }
+    if bookmark.position < 3 { return part > 0 ? BookPlace(part: part, position: bookmark.position) : nil }
+    return book.tracks.indices.contains(part + 1) ? BookPlace(part: part + 1, position: 0) : nil
+}
+
 /// Groups audiobook tracks into books. Single-file `.m4b` tracks with generic album names
 /// use their own title as the book title; multi-file folders stay together under their album
 /// or folder name, ordered by disc, track number, and path.
@@ -217,10 +245,10 @@ public func chapterSkipTarget(from position: TimeInterval, delta: Int, chapters:
 /// Short right-hand hint for one audiobook row on the Audiobooks menu.
 public func audiobookRowHint(_ book: Audiobook, bookmark: AudiobookBookmark?) -> String {
     if bookmark?.finished == true { return "Finished" }
-    if let bookmark, bookmark.isResumable {
-        if book.tracks.count > 1, let partIndex = book.tracks.firstIndex(where: { $0.id == bookmark.trackID }) {
-            return "Part \(partIndex + 1)/\(book.tracks.count)"
-        }
+    if book.tracks.count > 1, let place = resumePlace(in: book, bookmark: bookmark) {
+        return "Part \(place.part + 1)/\(book.tracks.count)"
+    }
+    if book.tracks.count <= 1, let bookmark, bookmark.isResumable {
         if bookmark.duration > 0 {
             let pct = Int(((bookmark.position / bookmark.duration) * 100).rounded())
             if pct > 0 && pct < 100 { return "\(pct)%" }

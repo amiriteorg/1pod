@@ -354,12 +354,11 @@ final class AppModel {
            var track = track(checkpoint.trackID, in: checkpoint.collection), var url = fileURL(track) {
             // A book's bookmark is saved while it plays and when the app goes to the background. The
             // general place may be older, so for a book the bookmark says where to come back to.
-            if track.isAudiobook, let mark = bookmarks[audiobookKey(for: track).storageKey], mark.isResumable,
-               let marked = self.track(mark.trackID, in: checkpoint.collection), let markedURL = fileURL(marked) {
-                track = marked
+            if track.isAudiobook, let marked = bookPlace(for: track, in: checkpoint.collection), let markedURL = fileURL(marked.track) {
+                track = marked.track
                 url = markedURL
-                checkpoint = PlaybackCheckpoint(collection: checkpoint.collection, trackID: marked.id, position: mark.position, wasPlaying: false)
-                navigation.selectedTrackID = marked.id
+                checkpoint = PlaybackCheckpoint(collection: checkpoint.collection, trackID: track.id, position: marked.position, wasPlaying: false)
+                navigation.selectedTrackID = track.id
             }
             engine.setRate(track.isAudiobook ? settings.audiobookSpeed.rate : 1.0)
             try? playback.restore(checkpoint, track: track, url: url)
@@ -1999,7 +1998,7 @@ final class AppModel {
     }
 
     private enum AudiobookDetailAction {
-        case resume(AudiobookBookmark)
+        case resume(BookPlace)
         case playPart(Track, at: TimeInterval)
         case toggleWatch
         case nothing
@@ -2051,15 +2050,10 @@ final class AppModel {
             return [(LCDRow(title: "Book not found"), .nothing)]
         }
         var entries: [(LCDRow, AudiobookDetailAction)] = []
-        let mark = bookmarks[key.storageKey]
-        if let mark, mark.isResumable, book.tracks.contains(where: { $0.id == mark.trackID }) {
-            let hint: String
-            if book.tracks.count > 1, let part = book.tracks.firstIndex(where: { $0.id == mark.trackID }) {
-                hint = "Part \(part + 1) · \(formatBookClock(mark.position))"
-            } else {
-                hint = formatBookClock(mark.position)
-            }
-            entries.append((LCDRow(title: "Resume", hint: hint), .resume(mark)))
+        let place = resumePlace(in: book, bookmark: bookmarks[key.storageKey])
+        if let place {
+            let clock = formatBookClock(place.position)
+            entries.append((LCDRow(title: "Resume", hint: book.tracks.count > 1 ? "Part \(place.part + 1) · \(clock)" : clock), .resume(place)))
         }
         if book.tracks.count == 1, let single = book.tracks.first {
             let chapters = chaptersCache[single.id] ?? []
@@ -2080,12 +2074,7 @@ final class AppModel {
             }
         } else {
             for (slot, part) in book.tracks.enumerated() {
-                let isCurrent = mark?.trackID == part.id && mark?.isResumable == true
-                let isDone: Bool = {
-                    guard let mark, let currentSlot = book.tracks.firstIndex(where: { $0.id == mark.trackID }) else { return false }
-                    return slot < currentSlot
-                }()
-                let hint = isCurrent ? "▶" : isDone ? "✓" : part.format.label
+                let hint = place.map { slot == $0.part ? "▶" : slot < $0.part ? "✓" : part.format.label } ?? part.format.label
                 entries.append((LCDRow(title: part.title, hint: hint), .playPart(part, at: 0)))
             }
         }
@@ -2096,9 +2085,9 @@ final class AppModel {
     private func perform(_ action: AudiobookDetailAction, in key: BookKey) {
         guard let book = audiobooks.first(where: { $0.key == key }) else { return }
         switch action {
-        case .resume(let mark):
-            guard let target = book.tracks.first(where: { $0.id == mark.trackID }) ?? book.tracks.first else { return }
-            startAudiobook(target, in: book.tracks, at: mark.position)
+        case .resume(let place):
+            guard book.tracks.indices.contains(place.part) else { return }
+            startAudiobook(book.tracks[place.part], in: book.tracks, at: place.position)
         case .playPart(let track, let time):
             startAudiobook(track, in: book.tracks, at: time)
         case .toggleWatch:
@@ -2106,6 +2095,17 @@ final class AppModel {
         case .nothing:
             break
         }
+    }
+
+    /// Where the book a track is part of goes on. An iTunes library that has not been read yet has
+    /// no books, only the tracks asked for by name, so there the part the bookmark names stands alone.
+    private func bookPlace(for track: Track, in collection: CollectionKind) -> (track: Track, position: TimeInterval)? {
+        let key = audiobookKey(for: track)
+        guard let mark = bookmarks[key.storageKey] else { return nil }
+        let book = audiobooks.first { $0.key == key } ?? Audiobook(
+            key: key, title: key.title, author: "", tracks: self.track(mark.trackID, in: collection).map { [$0] } ?? []
+        )
+        return resumePlace(in: book, bookmark: mark).map { (book.tracks[$0.part], $0.position) }
     }
 
     private func startAudiobook(_ track: Track, in list: [Track], at time: TimeInterval) {
@@ -2142,14 +2142,16 @@ final class AppModel {
     }
 
     nonisolated private static func readChapters(at url: URL) async -> [AudioChapter] {
-        if url.isFileURL {
-            let nero = readMP4Chapters(file: url)
-            if !nero.isEmpty { return nero }
-        }
+        let listed = url.isFileURL ? readMP4Chapters(file: url) : []
+        // That list holds 255 at most. A book with as many may have more in its chapter track.
+        if !listed.isEmpty, listed.count < 255 { return listed }
         let asset = AVURLAsset(url: url)
-        guard let groups = try? await asset.loadChapterMetadataGroups(bestMatchingPreferredLanguages: Locale.preferredLanguages),
-              !groups.isEmpty
-        else { return [] }
+        var groups = (try? await asset.loadChapterMetadataGroups(bestMatchingPreferredLanguages: Locale.preferredLanguages)) ?? []
+        // Chapters in a language the phone is not set to are chapters all the same.
+        if groups.isEmpty, let locale = try? await asset.load(.availableChapterLocales).first {
+            groups = (try? await asset.loadChapterMetadataGroups(withTitleLocale: locale, containingItemsWithCommonKeys: [])) ?? []
+        }
+        guard groups.count > listed.count else { return listed }
         var chapters: [AudioChapter] = []
         for (index, group) in groups.enumerated() {
             let start = group.timeRange.start.seconds
@@ -2183,12 +2185,7 @@ final class AppModel {
         let key = audiobookKey(for: track).storageKey
         let pos = playback.engine.position
         let len = playback.engine.duration > 0 ? playback.engine.duration : expectedDuration()
-        bookmarks[key] = AudiobookBookmark(
-            trackID: track.id,
-            position: pos,
-            duration: len,
-            updatedAtMillis: Int64(now.timeIntervalSince1970 * 1000)
-        )
+        bookmarks[key] = bookmarkNoting(bookmarks[key], track: track.id, position: pos, duration: len, atMillis: Int64(now.timeIntervalSince1970 * 1000))
         lastBookmarkSave = now
         if let data = try? JSONEncoder().encode(bookmarks) {
             try? data.write(to: bookmarksFile, options: .atomic)
