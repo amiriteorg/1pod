@@ -34,6 +34,10 @@ final class MusicServer {
     /// Called when the listener signs in or out.
     @ObservationIgnored var onAccountChange: (() -> Void)?
 
+    /// When each place was read from the server.
+    @ObservationIgnored private var listed: [String: Date] = [:]
+    /// Long lists the server stopped answering for part way through.
+    @ObservationIgnored private var cutShort: Set<String> = []
     @ObservationIgnored private let cache: URL
     @ObservationIgnored private let session: URLSession
     /// For a station's own address, which is not the server's: its redirects lead where they lead.
@@ -87,10 +91,15 @@ final class MusicServer {
         let name = server.host ?? "the server"
         note = "Contacting \(name)…"
         signIn = Task {
-            defer { signingIn = false }
-            guard let url = serverRequestURL(made, "ping"),
-                  let (data, response) = try? await session.data(from: url)
-            else {
+            defer { if !Task.isCancelled { signingIn = false } }
+            guard let url = serverRequestURL(made, "ping") else {
+                note = "Could not reach \(name)."
+                return
+            }
+            let answer = try? await session.data(from: url)
+            // Cancelled, or tried again with another address: that attempt says nothing more.
+            if Task.isCancelled { return }
+            guard let (data, response) = answer else {
                 note = "Could not reach \(name)."
                 return
             }
@@ -102,6 +111,8 @@ final class MusicServer {
             ServerKeychain.save(made)
             account = made
             listings = [:]
+            listed = [:]
+            cutShort = []
             failed = [:]
             note = ""
             onAccountChange?()
@@ -119,6 +130,8 @@ final class MusicServer {
         ServerKeychain.delete()
         account = nil
         listings = [:]
+        listed = [:]
+        cutShort = []
         failed = [:]
         covers.removeAll()
         coverAsked = []
@@ -183,8 +196,15 @@ final class MusicServer {
         (listings[place.key] ?? []).compactMap { if case .station(let station) = $0 { return station } else { return nil } }
     }
 
-    func list(_ place: ServerPlace, force: Bool = false) {
-        guard account != nil, place.kind != .root, !loading.contains(place.key), force || listings[place.key] == nil else { return }
+    /// Asks for a place's rows unless they are here. `fresh` is for a place being opened: rows read
+    /// some minutes ago are asked for again, and shown until the new ones come. Coming back to a
+    /// place leaves it as it was.
+    func list(_ place: ServerPlace, force: Bool = false, fresh: Bool = false) {
+        guard account != nil, place.kind != .root, !loading.contains(place.key) else { return }
+        let random = place.kind == .albums && place.id == "random"
+        if fresh, random { listings[place.key] = nil }
+        let old = fresh && Date.now.timeIntervalSince(listed[place.key] ?? .distantPast) > 300
+        guard force || old || listings[place.key] == nil else { return }
         loading.insert(place.key)
         failed[place.key] = nil
         Task {
@@ -195,8 +215,15 @@ final class MusicServer {
             // Signed out, or in to another server, in the meantime.
             guard account == asked else { return }
             switch answer {
-            case .success(let found): listings[place.key] = found
-            case .failure(let failure): failed[place.key] = Self.explain(failure, status: 200)
+            case .success(let found):
+                if listings[place.key] != found { listings[place.key] = found }
+                // The start of a long list is shown, with a row to ask for the rest.
+                let cut = cutShort.contains(place.key)
+                listed[place.key] = cut ? nil : .now
+                if cut { failed[place.key] = "Could not load the rest." }
+            case .failure(let failure):
+                // Rows read before stay, unless they were not all of them.
+                if listings[place.key] == nil || cutShort.contains(place.key) { failed[place.key] = Self.explain(failure, status: 200) }
             }
         }
     }
@@ -226,16 +253,21 @@ final class MusicServer {
             let pages = place.id == "alphabeticalByName" ? 10 : 1
             let size = place.id == "alphabeticalByName" ? 500 : 100
             var found: [ServerAlbum] = []
+            cutShort.remove(place.key)
             for page in 0..<pages {
                 guard let data = await ask("getAlbumList2", [("type", place.id), ("size", String(size)), ("offset", String(page * size))]) else {
-                    return found.isEmpty ? .failure(.other("Could not reach \(host).")) : .success(albums(found) { $0.artist })
+                    if found.isEmpty { return .failure(.other("Could not reach \(host).")) }
+                    cutShort.insert(place.key)
+                    return .success(albums(found) { $0.artist })
                 }
                 switch parseServerAlbums(data) {
                 case .success(let more):
                     found += more
                     if more.count < size { return .success(albums(found) { $0.artist }) }
                 case .failure(let failure):
-                    return found.isEmpty ? .failure(failure) : .success(albums(found) { $0.artist })
+                    if found.isEmpty { return .failure(failure) }
+                    cutShort.insert(place.key)
+                    return .success(albums(found) { $0.artist })
                 }
             }
             return .success(albums(found) { $0.artist })

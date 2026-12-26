@@ -675,7 +675,7 @@ final class AppModel {
                 lyricsShown = false
             }
             if case .artistInfo(let name) = navigation.page, navigation.settings.lookup { lookup.findArtist(name) }
-            if case .cloud(let path, _) = navigation.page { cloud.list(path) }
+            if case .cloud(let path, _) = navigation.page { cloud.list(path, fresh: forward) }
             if case .server(let place, _) = navigation.page { server.list(place) }
             if case .mediaLibrary = navigation.page { appleLibrary.refreshAuthorization() }
             if case .audiobook(let key, _) = navigation.page,
@@ -2572,6 +2572,7 @@ final class AppModel {
                 }
             }
             if found.isEmpty { entries.append((LCDRow(title: place.kind == .radio ? "No stations on this server" : "Nothing here"), .nothing)) }
+            if let failure = server.failed[place.key] { entries.append((LCDRow(title: "\(failure) Press to retry."), .reload)) }
         } else {
             let line = server.failed[place.key].map { "\($0) Press to retry." } ?? "Loading…"
             entries.append((LCDRow(title: line), .reload))
@@ -2585,8 +2586,8 @@ final class AppModel {
         case .connect:
             showServerSetup = true
         case .open(let next):
-            server.list(next)
-            openWhenReady(.server(next, index: 0)) { self.server.entries(next) != nil || self.server.failed[next.key] != nil }
+            server.list(next, fresh: true)
+            openWhenReady(.server(next, index: 0)) { !self.server.loading.contains(next.key) }
         case .play(let song):
             playServer(song, among: server.songs(place))
         case .tune(let station):
@@ -2875,8 +2876,8 @@ final class AppModel {
         case .addFolder(let folder):
             addCloudFolder(folder)
         case .open(let item):
-            cloud.list(item.path)
-            openWhenReady(.cloud(item.path, index: 0)) { self.cloud.listings[item.path] != nil || self.cloud.failed.contains(item.path) }
+            cloud.list(item.path, fresh: true)
+            openWhenReady(.cloud(item.path, index: 0)) { !self.cloud.loading.contains(item.path) }
         case .play(let item):
             playCloud(item, among: (cloud.listings[path] ?? []).filter { !$0.isFolder })
         case .reload(let folder):
@@ -3003,10 +3004,10 @@ final class AppModel {
         cloudJob = Task {
             let scratch = newScratchFolder(within: Self.importScratch)
             defer { try? FileManager.default.removeItem(at: scratch) }
-            let files = await cloud.everything(under: path)
+            let (files, missed, more) = await cloud.everything(under: path)
             guard !Task.isCancelled else { return }
             guard !files.isEmpty else {
-                notice = "No audio files in that folder."
+                notice = missed > 0 ? "Could not reach \(cloud.host)." : "No audio files in that folder."
                 cloudJob = nil
                 for next in folderLine.finish(entry.ticket) { addFolder(next) }
                 return
@@ -3054,6 +3055,8 @@ final class AppModel {
             guard !Task.isCancelled else { return }
             let report = ImportReport(results: results)
             notice = importNotice(report)
+                + (missed > 0 ? " · \(missed) \(missed == 1 ? "folder" : "folders") could not be read" : "")
+                + (more ? " · There is more. Add the folders inside it one by one." : "")
             // Songs opens when the listener is still where the folder was picked, as after a Files
             // import. Anywhere else they are left to what they are doing.
             if navigation.page.screen == entry.job.screen { showImported(report) }

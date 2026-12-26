@@ -35,6 +35,8 @@ final class CloudLibrary {
     @ObservationIgnored private var identifying: Task<(id: String?, answered: Bool), Never>?
     /// Set once the server has answered that question while the app is open, so it is asked once.
     @ObservationIgnored private var identityAnswered = false
+    /// When each folder was read from the server.
+    @ObservationIgnored private var listed: [String: Date] = [:]
     /// Listings on their way, by folder.
     @ObservationIgnored private var listingJobs: [String: Task<Void, Never>] = [:]
     /// Goes up at every sign-in and sign-out. Whatever was asked before it changed is let go when
@@ -65,12 +67,15 @@ final class CloudLibrary {
         signingIn = true
         note = "Contacting \(server.host ?? "the server")…"
         signIn = Task {
-            defer { signingIn = false }
+            defer { if !Task.isCancelled { signingIn = false } }
             var begin = URLRequest(url: cloudLoginStartURL(server: server), timeoutInterval: 20)
             begin.httpMethod = "POST"
             // Nextcloud lists this under Devices & sessions, so the listener can recognise and revoke it.
             begin.setValue("1Pod (\(UIDevice.current.model))", forHTTPHeaderField: "User-Agent")
-            guard let (data, _) = try? await session.data(for: begin), let flow = parseCloudLoginStart(data, server: server) else {
+            let answer = try? await session.data(for: begin)
+            // Cancelled, or tried again with another address: that attempt says nothing more.
+            if Task.isCancelled { return }
+            guard let (data, _) = answer, let flow = parseCloudLoginStart(data, server: server) else {
                 note = "Could not reach a Nextcloud server at that address."
                 return
             }
@@ -128,6 +133,7 @@ final class CloudLibrary {
         CloudKeychain.delete()
         account = nil
         listings = [:]
+        listed = [:]
         pictures = [:]
         folderCovers = [:]
         keptRead = [:]
@@ -138,8 +144,11 @@ final class CloudLibrary {
 
     // MARK: Browsing
 
-    func list(_ path: String, force: Bool = false) {
-        guard account != nil, !loading.contains(path), force || listings[path] == nil else { return }
+    /// Asks for a folder's rows unless they are here. `fresh` is for a folder being opened: rows read
+    /// some minutes ago are asked for again, and shown until the new ones come.
+    func list(_ path: String, force: Bool = false, fresh: Bool = false) {
+        let old = fresh && Date.now.timeIntervalSince(listed[path] ?? .distantPast) > 300
+        guard account != nil, !loading.contains(path), force || old || listings[path] == nil else { return }
         loading.insert(path)
         failed.remove(path)
         let started = signedIn
@@ -151,8 +160,9 @@ final class CloudLibrary {
             loading.remove(path)
             listingJobs[path] = nil
             if let items = answer {
-                listings[path] = items
-            } else {
+                if listings[path] != items { listings[path] = items }
+                listed[path] = .now
+            } else if listings[path] == nil {
                 failed.insert(path)
             }
         }
@@ -314,22 +324,27 @@ final class CloudLibrary {
         return data
     }
 
-    /// Every audio file under a folder, including the folders inside it, in the order they are listed.
-    func everything(under path: String, limit: Int = 2000) async -> [CloudItem] {
+    /// Every audio file under a folder, including the folders inside it, in the order they are
+    /// listed, how many folders the server did not give, and whether there was more than `limit`.
+    func everything(under path: String, limit: Int = 2000) async -> (files: [CloudItem], missed: Int, more: Bool) {
         let started = signedIn
         var files: [CloudItem] = []
         var waiting = [path]
+        var missed = 0
         while !waiting.isEmpty, files.count < limit {
             let folder = waiting.removeFirst()
             let found = await fetchListing(folder)
             // Signed out, or in as someone else: nothing more is asked, and nothing found is added.
-            guard signedIn == started else { return [] }
-            guard let items = found else { continue }
+            guard signedIn == started else { return ([], 0, false) }
+            guard let items = found else {
+                missed += 1
+                continue
+            }
             listings[folder] = items
             files += items.filter { !$0.isFolder }
             waiting += items.filter(\.isFolder).map(\.path)
         }
-        return Array(files.prefix(limit))
+        return (Array(files.prefix(limit)), missed, files.count > limit || !waiting.isEmpty)
     }
 
     // MARK: Files
