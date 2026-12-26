@@ -669,6 +669,7 @@ class AppModel(context: Context) {
         // with no sound is one in which the phone may put the app to sleep.
         engine.onEnded = { trackEnded() }
         engine.onChange = { refreshPlayback() }
+        engine.following = { fileToFollow() }
         soundCheck.onMeasured = { url ->
             if (engine.loadedURL == url && playback.track?.let(::isChecked) == true) engine.setGain(soundCheck.gain(url))
         }
@@ -3890,6 +3891,16 @@ class AppModel(context: Context) {
         recordBookProgress(force = true)
         persistPlayback()
         publishNowPlaying()
+    }
+
+    /**
+     * The song to have ready when the one playing ends, for no silence between the songs of an
+     * album. Books and episodes keep their place at the very end, so the player stays on them.
+     */
+    private fun fileToFollow(): String? {
+        val track = playback.track ?: return null
+        if (track.isAudiobook || podcasts.holds(track.id) || sleep.setting == SleepSetting.endOfTrack) return null
+        return playback.following(playingList, { fileURL(it) }, navigation.settings.repeatMode)
     }
 
     private fun trackEnded() {

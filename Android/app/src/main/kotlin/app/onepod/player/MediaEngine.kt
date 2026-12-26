@@ -99,6 +99,15 @@ class MediaEngine(context: Context) : PlaybackEngine {
     /** The equalizer. The service's player reads it as it plays, so a change is heard in the same song. */
     var equalizer: EqualizerPreset by PlaybackHub::equalizer
 
+    /** The file that follows the song playing, or null when the player is to stop at its end. */
+    var following: (() -> String?)? = null
+    /** The next song, in line behind the one playing and already read, so it starts without a gap. */
+    private var ready: String? = null
+    /** A file that could not be made ready. It is not tried again and again while the song ends. */
+    private var refused: String? = null
+    /** The song has played to its end, and what follows is being chosen. */
+    private var ending = false
+
     /** The service's player, while the service is there. */
     private var player: ExoPlayer? = null
     /** Play was asked for. Kept so a player that arrives later starts playing. */
@@ -118,6 +127,7 @@ class MediaEngine(context: Context) : PlaybackEngine {
     /** While sound moves, the playhead is reported five times a second, as AVPlayer's time observer does. */
     private val tick = object : Runnable {
         override fun run() {
+            makeReady()
             onChange?.invoke()
             if (ticking) main.postDelayed(this, 200)
         }
@@ -139,7 +149,21 @@ class MediaEngine(context: Context) : PlaybackEngine {
 
         override fun onIsPlayingChanged(isPlaying: Boolean) = changed()
 
+        /** The song has ended and the one in line has begun. */
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && ready != null) endedIntoNext()
+        }
+
         override fun onPlayerError(error: PlaybackException) {
+            // The next song may be what cannot be read. It is taken out of the line, and this one
+            // plays to its end; if the fault is its own, it says so again.
+            val exo = player
+            if (ready != null && exo != null) {
+                refused = ready
+                forgetReady()
+                exo.prepare()
+                return
+            }
             // A stream whose connection is lost part way through says so here.
             failed = true
             changed()
@@ -190,6 +214,10 @@ class MediaEngine(context: Context) : PlaybackEngine {
             throw IllegalArgumentException("Not an address 1Pod plays from.")
         }
         generation += 1
+        // The song before has just ended, and this one was in line: it is playing already.
+        val begun = ending && ready == url
+        ready = null
+        refused = null
         listensForTitles = scheme == "https"
         onStreamTitle?.invoke(null)
         gainRamp?.let(main::removeCallbacks)
@@ -205,7 +233,48 @@ class MediaEngine(context: Context) : PlaybackEngine {
             return
         }
         pinnedPosition = null
-        open(exo, url, at = null)
+        if (begun) exo.removeMediaItem(0) else open(exo, url, at = null)
+    }
+
+    /**
+     * Puts the next song in line while the last seconds of this one play. Looked at again at every
+     * step of the clock, so a song put next, a new shuffle or the sleep timer still counts. Only
+     * what is on the phone is made ready; a stream is asked for when its turn comes.
+     */
+    private fun makeReady() {
+        val exo = player ?: return
+        if (exo.mediaItemCount == 0 || !exo.playWhenReady) return
+        val length = duration
+        val wanted = if (length > 0 && length - position < 8) following?.invoke() else null
+        if (ready != null && ready != wanted) forgetReady()
+        if (ready != null || wanted == null || wanted == refused || !isOnPhone(wanted)) return
+        ready = wanted
+        exo.addMediaItem(MediaItem.fromUri(wanted))
+    }
+
+    private fun forgetReady() {
+        ready = null
+        player?.let { if (it.mediaItemCount > 1) it.removeMediaItems(1, it.mediaItemCount) }
+    }
+
+    /**
+     * The player went from a song that ended to the one in line. What follows is chosen as after any
+     * song, and nearly always it is that one: `load` finds it playing and leaves it be.
+     */
+    private fun endedIntoNext() {
+        val goesOn = player?.playWhenReady == true
+        ending = true
+        onEnded?.invoke()
+        ending = false
+        // Something else was chosen in the last moment, such as this song again. The player goes back to it.
+        val url = loadedURL
+        if (ready != null && url != null) {
+            val plays = player?.playWhenReady == true
+            load(url)
+            if (plays) play()
+        }
+        // Paused in the very moment the song ended: the next one waits.
+        if (!goesOn) pause()
     }
 
     /**
@@ -253,6 +322,7 @@ class MediaEngine(context: Context) : PlaybackEngine {
         generation += 1
         wantsPlay = false
         heldForFocus = false
+        ready = null
         player?.let {
             it.playWhenReady = false
             it.clearMediaItems()
@@ -327,6 +397,7 @@ class MediaEngine(context: Context) : PlaybackEngine {
         wantsPlay = false
         heldForFocus = false
         exo.removeListener(listener)
+        ready = null
         player = null
         changed()
     }
