@@ -3502,6 +3502,11 @@ class AppModel(context: Context) {
             streamFailure = track.id
             notice = "Could not play ${track.title} from Phone music."
         }
+        // Nor does a file of a kind this phone has no decoder for sit there without a word.
+        if (engine.failed && track != null && engine.loadedURL?.startsWith("file:") == true && streamFailure != track.id) {
+            streamFailure = track.id
+            notice = "Could not play ${track.title}."
+        }
     }
 
     /**
