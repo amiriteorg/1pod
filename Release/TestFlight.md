@@ -195,6 +195,8 @@ As of 2026-12-03, 09:57 CET, read from App Store Connect:
 - Build 1.3 (20261203.1516), uploaded 2026-12-03 from `main`, is 20261203.1412 with the cover fix of #31: only rows on screen ask for covers, and covers no longer decode over and over. Internal group only, like 20261203.1412.
 - Build 1.3 (20261203.2352), uploaded 2026-12-03 from `main`, adds #33: covers beside songs on Nextcloud are kept on the phone, a Nextcloud file is fetched once, and a cover that is not square stays inside its sleeve. 1.2.1 went on sale on 2026-12-03. On 2026-12-04 at 00:08 CET, at the owner's request, 1.3 was created with this build and the "What's new in 1.3" above, and submitted to App Review, to be released automatically on approval. The description and review notes carried over from 1.2.1 and match this file. It is in the Internal group; it was not added to External.
 - Build 1.3 (20261204.0030), uploaded 2026-12-04 from `main`, adds #35: book covers shown whole, and books added from Nextcloud open Audiobooks. The owner chose whole book covers after 20261203.2352 was submitted, so at 00:36 CET 1.3 was taken out of the queue before review began, this build attached, the "What's new in 1.3" above updated with the book covers line, and 1.3 submitted again, to be released automatically on approval. Internal group only; not in External.
+- Version 1.4 is on the App Store since 2026-12-06 (23:58 UTC), read from the public listing on 2026-12-26.
+- Build 1.5 (20261226.1739), uploaded 2026-12-26 at 17:45 CET from `feat/deep-dive` (pull request 9, not merged then), adds what "What's new in 1.5" lists. The upload was confirmed; its processing, the External group, beta review and the 1.5 version on the App Store were not done or seen from here. Before 1.5 goes on sale, `Site/privacy.html` has to be deployed: it names what is typed on the music server's Search page, and the live page is still the one of 4 December.
 - The listing: subtitle, category Music, description, keywords, promotional text, the three URLs, the age rating answers, content rights, the copyright line, the price, availability, and five 6.9-inch screenshots. The screenshots are in `Release/screenshots/6.9-inch/`: the app's own screen on an iPhone 17 Pro Max simulator, with the bundled demo recordings and nothing drawn around them.
 - The beta review contact and the App Review contact are the account holder, with the review notes above.
 
@@ -203,7 +205,7 @@ As of 2026-12-03, 09:57 CET, read from App Store Connect:
 1. Send a message to `hello@1pod.app` and to `privacy@1pod.app` and check that both arrive.
 2. Choose the launch icon. Settings › App icon offers sixteen, all drawn by `Scripts/make-app-icon.swift`. The default, and the one on sale, is the boot wordmark.
 3. New builds: `ONEPOD_TEAM=<team id> Scripts/release.sh` runs the checks, archives and uploads. The build number is the date and time, `YYYYMMDD.HHMM`. Apple drops the leading zeros, so 20261130.0044 is listed as 20261130.44. A new build has to be added to the External group. The first build of a new version also has to be submitted for beta review.
-4. After 1.3 is on sale, raise `MARKETING_VERSION` in `iOS/project.yml` and the project file before the next upload. Apple refuses new builds of a version that is on sale.
+4. After a version is on sale, raise `MARKETING_VERSION` in `iOS/project.yml` and the project file before the next upload. Apple refuses new builds of a version that is on sale.
 
 ## What could stop a review
 
