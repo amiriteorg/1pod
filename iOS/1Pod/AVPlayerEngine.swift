@@ -33,7 +33,17 @@ final class AVPlayerEngine: PlaybackEngine {
     /// Called on the main queue when `MPMusicPlayerController` advances to a later item in its queue on its own.
     var onExternalItemChange: ((UInt64) -> Void)?
 
-    private let player = AVPlayer()
+    private let player = AVQueuePlayer()
+    /// The item of the loaded song. The player is past it once a song made ready has begun.
+    private var item: AVPlayerItem?
+    /// The file that follows the song playing, or nil when the player is to stop at its end.
+    var following: (() -> URL?)?
+    /// The next song, open and in line behind the one playing, so it starts without a gap.
+    private var ready: (url: URL, item: AVPlayerItem)?
+    /// A file that could not be made ready. It is not tried again and again while the song ends.
+    private var refused: URL?
+    /// The song has played to its end, and what follows is being chosen.
+    private var ending = false
     private var endObserver: NSObjectProtocol?
     private var breakObserver: NSObjectProtocol?
     private var timeObserver: Any?
@@ -82,7 +92,8 @@ final class AVPlayerEngine: PlaybackEngine {
     var equalizer: EqualizerPreset = .off {
         didSet {
             guard equalizer != oldValue else { return }
-            if let tap { tap.set(equalizer) } else if let item = player.currentItem { shape(item) }
+            if let tap { tap.set(equalizer) } else if let item { shape(item) }
+            forgetReady()
         }
     }
     private var tap: EqualizerTap?
@@ -93,6 +104,54 @@ final class AVPlayerEngine: PlaybackEngine {
         let tap = EqualizerTap(equalizer)
         self.tap = tap
         Task { @MainActor in await tap.attach(to: item) }
+    }
+
+    /// Puts the next song in line while the last seconds of this one play. Looked at again at every
+    /// step of the clock, so a song put next, a new shuffle or the sleep timer still counts. Not
+    /// with the equalizer on: the player starts afresh for it at every song, in line or not.
+    private func makeReady() {
+        let left = duration - position
+        let wanted = equalizer == .off && duration > 0 && left < 8 && pinnedPosition == nil ? following?() : nil
+        if let ready, ready.url != wanted || ready.item.status == .failed {
+            if ready.item.status == .failed { refused = ready.url }
+            forgetReady()
+        }
+        guard ready == nil, let item, let wanted, wanted != refused else { return }
+        guard wanted.isFileURL || wanted.scheme?.lowercased() == "ipod-library" else { return }
+        let next = AVPlayerItem(url: wanted)
+        guard player.canInsert(next, after: item) else { return }
+        ready = (wanted, next)
+        player.insert(next, after: item)
+        player.actionAtItemEnd = .advance
+    }
+
+    /// A song has played to its end. With another in line, the player says so before it moves on to
+    /// that one, and it would move past anything put in until then: so that is waited for.
+    private func ended(_ ended: AVPlayerItem, waits: Int = 0) {
+        guard backend == .av, item === ended else { return }
+        if ready != nil, player.currentItem === ended, waits < 20 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + (waits == 0 ? 0 : 0.01)) { [weak self] in
+                self?.ended(ended, waits: waits + 1)
+            }
+            return
+        }
+        ending = true
+        onEnded?()
+        ending = false
+        // Something else was chosen in the last moment, and the player is on the song that was in
+        // line. It goes back to the one it was on.
+        if ready != nil, item === ended, let url = loadedURL {
+            let goesOn = player.rate != 0
+            try? load(url)
+            if goesOn { play() }
+        }
+    }
+
+    private func forgetReady() {
+        player.actionAtItemEnd = .pause
+        guard let ready else { return }
+        self.ready = nil
+        player.remove(ready.item)
     }
 
     /// Desired playback rate (1.0 for music, 1.0–2.0 for audiobooks).
@@ -115,14 +174,17 @@ final class AVPlayerEngine: PlaybackEngine {
             forInterval: CMTime(value: 1, timescale: 5),
             queue: .main
         ) { [weak self] _ in
-            guard let self, self.backend == .av else { return }
+            guard let self, self.backend == .av, self.player.currentItem === self.item else { return }
             // A load pins the position at zero until the new item reports its own time.
             if self.pinnedByLoad {
                 self.pinnedByLoad = false
                 self.pinnedPosition = nil
             }
+            if self.player.rate != 0 { self.makeReady() }
             self.onChange?()
         }
+        // Like AVPlayer, it stays on a song that has ended, unless the next is in line.
+        player.actionAtItemEnd = .pause
         rateObservation = player.observe(\.timeControlStatus) { [weak self] _, _ in
             DispatchQueue.main.async {
                 guard let self, self.backend == .av else { return }
@@ -162,11 +224,17 @@ final class AVPlayerEngine: PlaybackEngine {
             stopAppleMusic()
             backend = .av
         }
-        let item = AVPlayerItem(url: url)
+        // The song before has just ended, and this one was in line: it is playing already.
+        let begun = ending && ready?.url == url && ready?.item.status != .failed ? ready : nil
+        if begun != nil { ready = nil }
+        forgetReady()
+        refused = nil
+        let item = begun?.item ?? AVPlayerItem(url: url)
+        self.item = item
         titles = nil
         if !url.isFileURL && url.scheme?.lowercased() != "ipod-library" {
             let listener = TitleListener { [weak self, weak item] text in
-                guard let self, let item, self.player.currentItem === item else { return }
+                guard let self, let item, self.item === item else { return }
                 self.onStreamTitle?(text)
             }
             let output = AVPlayerItemMetadataOutput(identifiers: nil)
@@ -179,19 +247,23 @@ final class AVPlayerEngine: PlaybackEngine {
         gain = gainFor?(url) ?? 1
         player.volume = level * gain
         shape(item)
-        player.replaceCurrentItem(with: item)
+        if begun == nil {
+            // Not `replaceCurrentItem`: with a song in line that is just ending, it can leave the
+            // player with nothing.
+            player.removeAllItems()
+            player.insert(item, after: nil)
+        }
         loadedURL = url
         failed = false
-        pinnedPosition = 0
-        pinnedByLoad = true
+        pinnedPosition = begun == nil ? 0 : nil
+        pinnedByLoad = begun == nil
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
             object: item,
             queue: .main
         ) { [weak self] _ in
-            guard let self, self.backend == .av else { return }
-            self.onEnded?()
+            self?.ended(item)
         }
         // A stream whose connection is lost part way through says so here, and not by its status.
         if let breakObserver { NotificationCenter.default.removeObserver(breakObserver) }
@@ -252,7 +324,9 @@ final class AVPlayerEngine: PlaybackEngine {
             backend = .av
         }
         player.pause()
+        forgetReady()
         player.replaceCurrentItem(with: nil)
+        item = nil
         loadedURL = nil
         failed = false
         pinnedPosition = nil
@@ -360,7 +434,9 @@ final class AVPlayerEngine: PlaybackEngine {
 
     private func loadAppleMusic(_ url: URL) {
         player.pause()
+        forgetReady()
         player.replaceCurrentItem(with: nil)
+        item = nil
         titles = nil
         onStreamTitle?(nil)
 

@@ -156,6 +156,20 @@ public final class PlaybackController {
         }
     }
 
+    /// The file that will follow when the song playing has ended, as `advanceAfterEnd` chooses it, so
+    /// it can be made ready and start without a gap. Nil when nothing follows, and when the same
+    /// song does: that one is only started over.
+    public func following(tracks: [Track], url: (Track) -> URL?, repeatMode: RepeatMode = .off) -> URL? {
+        guard repeatMode != .one, let track, let index = place(in: tracks) else { return nil }
+        for step in 1...max(1, tracks.count) {
+            if repeatMode == .off, index + step >= tracks.count { return nil }
+            let next = tracks[(index + step) % tracks.count]
+            guard next.available, let file = url(next) else { continue }
+            return next.id == track.id ? nil : file
+        }
+        return nil
+    }
+
     public func restore(_ checkpoint: PlaybackCheckpoint, track: Track, url: URL) throws {
         guard track.id == checkpoint.trackID, track.available else { return }
         let onDeviceLibrary = track.id.isFromLocalMediaLibrary && url.scheme?.lowercased() == "ipod-library"

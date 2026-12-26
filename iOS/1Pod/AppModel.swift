@@ -417,6 +417,9 @@ final class AppModel {
         engine.onChange = { [weak self] in
             MainActor.assumeIsolated { self?.refreshPlayback() }
         }
+        engine.following = { [weak self] in
+            MainActor.assumeIsolated { self?.fileToFollow() }
+        }
         soundCheck.onMeasured = { [weak self] url in
             guard let self, self.engine.loadedURL == url, let track = self.playback.track, self.isChecked(track) else { return }
             self.engine.setGain(self.soundCheck.gain(for: url))
@@ -3918,6 +3921,13 @@ final class AppModel {
         recordBookProgress(force: true)
         persistPlayback()
         publishNowPlaying()
+    }
+
+    /// The song to have ready when the one playing ends, for no silence between the songs of an
+    /// album. Books and episodes keep their place at the very end, so the player stays on them.
+    private func fileToFollow() -> URL? {
+        guard let track = playback.track, !track.isAudiobook, !podcasts.holds(track.id), sleep.setting != .endOfTrack else { return nil }
+        return playback.following(tracks: playingList, url: { fileURL($0) }, repeatMode: navigation.settings.repeatMode)
     }
 
     private func trackEnded() {
