@@ -8,6 +8,12 @@ import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -35,7 +41,13 @@ class PodcastTests {
     }
     private val feedAddress: String get() = server.base + "/feed.xml"
 
-    private fun feed(): String = """<?xml version="1.0" encoding="UTF-8"?>
+    /** The feed no longer lists its first episode. */
+    @Volatile
+    private var firstDropped = false
+
+    private fun feed(): String = whole().let { if (firstDropped) it.replace(Regex("<item><title>Episode One.*?</item>", RegexOption.DOT_MATCHES_ALL), "") else it }
+
+    private fun whole(): String = """<?xml version="1.0" encoding="UTF-8"?>
         <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
         <title>Relay Talk</title><itunes:author>Relay Desk</itunes:author><itunes:image href="${server.base}/art.jpg"/>
         <item><title>Episode One</title><guid>ep-1</guid><pubDate>Mon, 01 Dec 2026 10:00:00 GMT</pubDate>
@@ -183,6 +195,82 @@ class PodcastTests {
         val again = podcasts()
         assertNotNull(main.run { again.cover(show.feed) })
         assertEquals(1, server.requests.count { it == "GET /art.jpg" })
+    }
+
+    @Test
+    fun aDownloadedEpisodeTheFeedDroppedIsStillListed() {
+        val podcasts = podcasts()
+        val show = PodcastRef(feed = feedAddress, title = "Relay Talk")
+        main.run { podcasts.refresh(show) }
+        main.until(what = "the feed") { podcasts.episodes[show.feed] != null }
+        val one = podcasts.episodes[show.feed]!!.first { it.id == "ep-1" }
+        main.run { podcasts.remember(one, TrackID.of("owned-ep1")!!, show) }
+        firstDropped = true
+        main.run { podcasts.refresh(show, force = true) }
+        main.until(what = "the second read") { show.feed !in podcasts.loading }
+        assertEquals(listOf("ep-2", "ep-1"), podcasts.episodes[show.feed]!!.map { it.id })
+        // Taken off the phone, it has its own address still, so it stays in the list to download again.
+        main.run { podcasts.forget(track = TrackID.of("owned-ep1")!!) }
+        assertEquals(listOf("ep-2", "ep-1"), podcasts.episodes[show.feed]!!.map { it.id })
+    }
+
+    @Test
+    fun aShowOnlyDownloadedFromIsListedWithItsEpisodes() {
+        val podcasts = podcasts()
+        val show = PodcastRef(feed = feedAddress, title = "Relay Talk")
+        main.run { podcasts.refresh(show) }
+        main.until(what = "the feed") { podcasts.episodes[show.feed] != null }
+        assertTrue(podcasts.shows.isEmpty())
+        val one = podcasts.episodes[show.feed]!!.first { it.id == "ep-1" }
+        val track = TrackID.of("owned-ep1")!!
+        main.run { podcasts.remember(one, track, show) }
+        assertEquals(listOf("Relay Talk"), podcasts.shows.map { it.title })
+        assertTrue(podcasts.subscriptions.isEmpty())
+        // As an earlier version left it, which let the feed drop the episode from the list.
+        val file = File(root, "podcasts.json")
+        val saved = Json.parseToJsonElement(file.readText()).jsonObject
+        val listed = saved["episodes"]!!.jsonObject[show.feed]!!.jsonArray.filter { it.jsonObject["id"]!!.jsonPrimitive.content != "ep-1" }
+        file.writeText(JsonObject(saved + ("episodes" to JsonObject(mapOf(show.feed to JsonArray(listed))))).toString())
+        val again = podcasts()
+        assertEquals(listOf("ep-2", "ep-1"), again.episodes[show.feed]!!.map { it.id })
+        assertEquals("Episode One", again.episodes[show.feed]!![1].title)
+        // It cannot be downloaded again, so it leaves the list with its file.
+        main.run { again.forget(track = track) }
+        assertEquals(listOf("ep-2"), again.episodes[show.feed]!!.map { it.id })
+        assertTrue(again.shows.isEmpty())
+    }
+
+    @Test
+    fun aCoverSeenInASearchIsKeptOnlyWithItsShow() {
+        TestWeb.canned["itunes.apple.com"] = { sent ->
+            val body = if (sent.url.contains("term=relay")) {
+                """{"resultCount":1,"results":[{"collectionName":"Relay Talk","artistName":"Relay Desk","feedUrl":"$feedAddress","artworkUrl600":"${server.base}/art.jpg"}]}"""
+            } else {
+                """{"resultCount":0,"results":[]}"""
+            }
+            TestWeb.Canned(200, body.toByteArray(), "application/json")
+        }
+        val kept = File(root, "PodcastCovers/" + coverCacheKey("podcast", feedAddress) + ".jpg")
+        val podcasts = podcasts()
+        fun search(term: String) {
+            main.run { podcasts.query = term }
+            main.until(what = "the results") { !podcasts.searching }
+        }
+        search("relay")
+        main.until(what = "the cover") { podcasts.cover(feedAddress) != null }
+        assertFalse(kept.exists())
+        // The next search lets it go.
+        search("other")
+        assertTrue(podcasts.covers.isEmpty())
+        search("relay")
+        main.until(what = "the cover again") { podcasts.cover(feedAddress) != null }
+        main.run { podcasts.toggleSubscription(podcasts.results[0].ref) }
+        assertEquals("show art", FakePicture.label(kept.readBytes()))
+        // One left on the phone by an earlier version goes when the app opens.
+        val stray = File(root, "PodcastCovers/stray.jpg").apply { writeText("old") }
+        podcasts()
+        assertFalse(stray.exists())
+        assertTrue(kept.exists())
     }
 
     @Test

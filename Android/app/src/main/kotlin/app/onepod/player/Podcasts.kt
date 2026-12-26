@@ -13,6 +13,7 @@ import app.onepod.core.PodcastShow
 import app.onepod.core.TrackID
 import app.onepod.core.coverCacheKey
 import app.onepod.core.episodeFileName
+import app.onepod.core.episodesKeepingDownloads
 import app.onepod.core.parsePodcastFeed
 import app.onepod.core.parsePodcastSearch
 import app.onepod.core.podcastSearchURL
@@ -113,6 +114,9 @@ class PodcastLibrary internal constructor(
 
     /** Covers read back from the phone. Not observed: they are found while a view is being drawn. */
     private val kept = HashMap<String, ImageBitmap>()
+
+    /** The files of covers that are shown but not kept on the phone, for when their show is. */
+    private val loose = HashMap<String, ByteArray>()
     private var searchTask: Job? = null
 
     /** When each feed was last read, in milliseconds since 1970. */
@@ -164,14 +168,43 @@ class PodcastLibrary internal constructor(
             }
             showOfTrack = showOf
             known = knownShows
+            // Downloads their feed dropped before such were kept in its list. Their own address is
+            // gone, so the feed's stands in: nothing is fetched from it while the episode is here.
+            for ((episode, track) in owned) {
+                val feed = showOf[track] ?: continue
+                val title = titleOfTrack[track] ?: continue
+                val listed = episodes[feed] ?: emptyList()
+                if (listed.any { it.id == episode }) continue
+                episodes = episodes + (feed to listed + PodcastEpisode(id = episode, title = title, published = null, duration = null, audio = feed, byteLength = null))
+            }
         }
+        sweepCovers()
     }
 
     // MARK: Covers
 
+    /** The shows whose covers and episodes are kept on the phone: subscribed, or with downloads. */
+    private val heldFeeds: Set<String> get() = subscriptions.map { it.feed }.toSet() + showOfTrack.values
+
+    private fun coverFile(feed: String) = File(coverFolder, coverCacheKey("podcast", feed) + ".jpg")
+
     /**
-     * The show's cover, or null while it is being fetched. It is kept on disk after the first
-     * fetch, and one kept is read and decoded here and now, so it is in place when the page slides in.
+     * Covers on the phone for shows that are neither subscribed nor downloaded from go: a search
+     * shows a page of them, once.
+     */
+    private fun sweepCovers() {
+        val wanted = heldFeeds.map { coverFile(it).name }.toSet()
+        coverFolder.listFiles()?.forEach { if (it.name !in wanted) it.delete() }
+    }
+
+    /** Puts the cover of a show that is now held on the phone. It came while the show was only looked at. */
+    private fun keepCover(feed: String) {
+        loose.remove(feed)?.let { writeAtomically(coverFile(feed), it) }
+    }
+
+    /**
+     * The show's cover, or null while it is being fetched. A held show's is kept on disk after the
+     * first fetch, and one kept is read and decoded here and now, so it is in place when the page slides in.
      */
     fun cover(feed: String): ImageBitmap? {
         observe(coverRetries)
@@ -180,7 +213,7 @@ class PodcastLibrary internal constructor(
             if (failed.count >= 4 || System.currentTimeMillis() < failed.at + seconds(retryDelay(failed.count))) return null
         }
         if (!coverAsked.add(feed)) return null
-        val local = File(coverFolder, coverCacheKey("podcast", feed) + ".jpg")
+        val local = coverFile(feed)
         readOrNull(local)?.let { Lookup.picture(it) }?.let { image ->
             kept[feed] = image
             return image
@@ -196,9 +229,10 @@ class PodcastLibrary internal constructor(
                 return@launch
             }
             coverFailures.remove(feed)
-            withContext(Dispatchers.IO) { writeAtomically(local, bytes) }
             PageClock.settled()
             covers = covers + (feed to image)
+            loose[feed] = bytes
+            if (feed in heldFeeds) keepCover(feed)
             onCover?.invoke()
         }
         return null
@@ -258,6 +292,18 @@ class PodcastLibrary internal constructor(
 
     // MARK: Shows
 
+    /**
+     * The shows listed under Podcasts: the subscribed ones, and any other that episodes were
+     * downloaded from, so those can be found.
+     */
+    val shows: List<PodcastShow>
+        get() {
+            val others = showOfTrack.values.toSet() - subscriptions.map { it.feed }.toSet()
+            if (others.isEmpty()) return subscriptions
+            return (subscriptions + others.map { known[it] ?: PodcastShow(feed = it, title = it, author = "") })
+                .sortedWith { a, b -> standardCompare(a.title, b.title) }
+        }
+
     fun isSubscribed(show: PodcastRef): Boolean = subscriptions.any { it.feed == show.feed }
 
     fun toggleSubscription(show: PodcastRef) {
@@ -268,6 +314,7 @@ class PodcastLibrary internal constructor(
             val author = results.firstOrNull { it.feed == show.feed }?.author ?: ""
             subscriptions = (subscriptions + PodcastShow(feed = show.feed, title = show.title, author = author))
                 .sortedWith { a, b -> standardCompare(a.title, b.title) }
+            keepCover(show.feed)
         }
         save()
     }
@@ -294,7 +341,7 @@ class PodcastLibrary internal constructor(
                     if (episodes[show.feed] == null) failed = failed + show.feed
                     return@launch
                 }
-                episodes = episodes + (show.feed to feed.episodes)
+                episodes = episodes + (show.feed to episodesKeepingDownloads(feed.episodes, before = episodes[show.feed] ?: emptyList(), downloaded = owned.keys))
                 refreshed[show.feed] = System.currentTimeMillis()
                 learn(PodcastShow(feed = show.feed, title = show.title.ifEmpty { feed.title }, author = feed.author))
                 learnCover(feed.artwork, show.feed)
@@ -318,6 +365,7 @@ class PodcastLibrary internal constructor(
         showOfTrack = showOfTrack + (track.rawValue to from.feed)
         titleOfTrack = titleOfTrack + (track.rawValue to episode.title)
         if (known[from.feed] == null) known = known + (from.feed to PodcastShow(feed = from.feed, title = from.title, author = ""))
+        keepCover(from.feed)
         save()
     }
 
@@ -329,6 +377,11 @@ class PodcastLibrary internal constructor(
     /** The episode kept as this track was deleted from the phone. It can be downloaded again. */
     fun forget(track: TrackID) {
         if (showOfTrack[track.rawValue] == null && track.rawValue !in owned.values) return
+        // One whose own address is gone cannot be downloaded again, so it leaves the list as well.
+        showOfTrack[track.rawValue]?.let { feed ->
+            val gone = owned.filterValues { it == track.rawValue }.keys
+            episodes[feed]?.let { listed -> episodes = episodes + (feed to listed.filterNot { it.id in gone && it.audio == feed }) }
+        }
         owned = owned.filterValues { it != track.rawValue }
         showOfTrack = showOfTrack - track.rawValue
         titleOfTrack = titleOfTrack - track.rawValue
@@ -403,6 +456,12 @@ class PodcastLibrary internal constructor(
                 val reply = Requests.data(url, headers = headers, timeout = timeout)
                 val found = withContext(Dispatchers.Default) { parsePodcastSearch(reply.body) }
                 results = found
+                // The covers of the search before this one are let go.
+                val shown = heldFeeds + found.map { it.feed }
+                val passed = covers.keys - shown
+                covers = covers - passed
+                coverAsked -= passed
+                loose -= passed
                 found.forEach {
                     learn(it)
                     learnCover(it.artwork, it.feed)
@@ -419,11 +478,11 @@ class PodcastLibrary internal constructor(
     }
 
     private fun save() {
-        // Cover addresses are kept only for shows that are subscribed or have downloads.
-        val keptFeeds = subscriptions.map { it.feed }.toSet() + showOfTrack.values
+        // Episodes and cover addresses are kept only for shows that are subscribed or have downloads.
+        val keptFeeds = heldFeeds
         val saved = Saved(
             subscriptions = subscriptions,
-            episodes = episodes,
+            episodes = episodes.filterKeys { it in keptFeeds },
             owned = owned,
             coverAddress = coverAddress.filterKeys { it in keptFeeds },
             showOfTrack = showOfTrack,

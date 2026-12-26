@@ -1043,7 +1043,7 @@ class AppModel(context: Context) {
 
     /** The rows a list page shows. Podcast pages are filled from the podcast store. */
     fun rows(page: Page): List<LCDRow> = when (page) {
-        is Page.Podcasts -> listOf(LCDRow(title = "Search", hint = "›")) + podcasts.subscriptions.map { show ->
+        is Page.Podcasts -> listOf(LCDRow(title = "Search", hint = "›")) + podcasts.shows.map { show ->
             val new = unheardEpisodes(show.feed)
             LCDRow(title = show.title, hint = if (new > 0) "$new new" else "›", thumb = LCDRow.Thumb.Image(podcasts.cover(show.feed)))
         }
@@ -1568,8 +1568,8 @@ class AppModel(context: Context) {
                     pressFeedback()
                     if (index == 0) {
                         open(Page.PodcastSearch(index = 0))
-                    } else if (index - 1 in podcasts.subscriptions.indices) {
-                        openShow(podcasts.subscriptions[index - 1].ref)
+                    } else {
+                        podcasts.shows.getOrNull(index - 1)?.let { openShow(it.ref) }
                     }
                 } else {
                     moveRow(steps, rows(navigation.page).size)
