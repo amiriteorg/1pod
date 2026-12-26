@@ -75,6 +75,7 @@ import app.onepod.core.PodcastRef
 import app.onepod.core.QuizSong
 import app.onepod.core.RepeatMode
 import app.onepod.core.ResumePoints
+import app.onepod.core.SavedQueue
 import app.onepod.core.SensoryOutput
 import app.onepod.core.ServerPlace
 import app.onepod.core.ServerSong
@@ -340,12 +341,32 @@ class AppModel(context: Context) {
      * The list that plays, in the order it plays: the list a song was chosen from, shuffled if
      * Shuffle is on. Null means the whole collection.
      */
-    var queue by mutableStateOf<List<Track>?>(null)
-        private set
+    var queue: List<Track>?
+        get() = playOrdered
+        private set(value) {
+            playOrdered = value
+            queueChanged = true
+        }
+    private var playOrdered by mutableStateOf<List<Track>?>(null)
 
     /** The same list in the order it was shown, so switching Shuffle off puts it back. */
-    private var queueSource by mutableStateOf<List<Track>?>(null)
+    private var queueSource: List<Track>? = null
+        set(value) {
+            field = value
+            queueChanged = true
+        }
+
+    /** The list has not been written down since it changed. */
+    private var queueChanged = false
+
+    /** The list of the last run, while songs of it may still come from the phone's music library. */
+    private var lastQueue: SavedQueue? = null
+    private val queueFile: File
     private var queueForNextPlay by mutableStateOf<List<Track>?>(null)
+
+    /** A song is in the list twice, so its place in it is written down at every skip. */
+    private var queueRepeats = false
+    private var savedIndex: Int? = null
 
     /** The shuffle a play asks for, whatever Settings says. Shuffle Songs shuffles even with Shuffle off. */
     private var shuffleForNextPlay: ShuffleMode? = null
@@ -570,6 +591,7 @@ class AppModel(context: Context) {
         podcasts = PodcastLibrary(app, root)
         lookup = Lookup(app, root)
         historyFile = File(root, "history.json")
+        queueFile = File(root, "queue.json")
         mixesFile = File(root, "mixes.json")
         keptMixes = readJson(mixesFile) { DailyMixes.read(it) } ?: DailyMixes()
         playlistsFile = File(root, "playlists.json")
@@ -632,6 +654,9 @@ class AppModel(context: Context) {
                     val key = audiobookKey(track)
                     audiobooks.firstOrNull { it.key == key }?.let { queue = it.tracks }
                     loadChapters(track)
+                } else {
+                    lastQueue = readJson(queueFile) { storedJson.decodeFromString(SavedQueue.serializer(), it) }
+                    bringBackQueue()
                 }
             }
         }
@@ -1164,6 +1189,45 @@ class AppModel(context: Context) {
     /** The list Now Playing counts through and that next and previous walk. */
     val playingList: List<Track> get() = queue ?: tracks
 
+    /**
+     * Brings back the list that was playing when the app was closed. The phone's music library is
+     * read a moment after the start, so a list with songs of it is brought back again then.
+     */
+    private fun bringBackQueue() {
+        val saved = lastQueue ?: return
+        lastQueue = null
+        val current = playback.track
+        if (queueChanged || current == null) return
+        val phone = if (navigation.settings.mediaLibrary) phoneLibrary.tracks else emptyList()
+        val library = (if (navigation.collection == CollectionKind.owned) phone + owned else demo).associateBy { it.id }
+        val back = saved.restored(playing = current.id, from = library)
+        if (back != null) {
+            queue = back.tracks
+            queueSource = back.source
+            playback.moved(back.index)
+        }
+        if (navigation.settings.mediaLibrary && !phoneLibrary.loaded && saved.tracks.any { it.isFromPhoneLibrary && it !in library }) lastQueue = saved
+        // A list that is not the one playing is let go, so it cannot come back at a later start.
+        queueChanged = back == null && lastQueue == null
+    }
+
+    /** Writes the list down when it has changed, for the next start. Nothing is kept for the whole library. */
+    private fun saveQueue() {
+        if (!queueChanged && !(queueRepeats && playback.listIndex != savedIndex)) return
+        queueChanged = false
+        lastQueue = null
+        savedIndex = playback.listIndex
+        val queue = queue
+        if (queue == null) {
+            queueRepeats = false
+            queueFile.delete()
+            return
+        }
+        queueRepeats = queue.map { it.id }.toSet().size < queue.size
+        val saved = SavedQueue(tracks = queue.map { it.id }, source = queueSource?.map { it.id }, index = savedIndex)
+        writeJson(queueFile) { storedJson.encodeToString(SavedQueue.serializer(), saved) }
+    }
+
     private fun play(track: Track, list: List<Track>) {
         queueForNextPlay = list
         send(NavCommand.Play(track.id))
@@ -1196,6 +1260,7 @@ class AppModel(context: Context) {
         val order = playOrder(source, shown, navigation.settings.shuffle)
         queue = order.tracks
         playback.moved(order.index)
+        saveQueue()
         publishNowPlaying()
     }
 
@@ -2222,6 +2287,7 @@ class AppModel(context: Context) {
         // What was added keeps its place if Shuffle is switched afterwards.
         queueSource = null
         playback.moved(if (at - 1 >= 0) at - 1 else null)
+        saveQueue()
         notice = if (list.size == 1) "${list[0].title} plays next" else "${list.size} songs play next"
         publishNowPlaying()
     }
@@ -2618,6 +2684,7 @@ class AppModel(context: Context) {
         if (navigation.collection == CollectionKind.owned && navigation.selectedTrackID == null) {
             navigation = navigation.copy(selectedTrackID = tracks.firstOrNull()?.id)
         }
+        bringBackQueue()
         followMovedMediaLibraryTracks()
         val playing = playback.track
         if (playing != null && playing.id.isFromPhoneLibrary && phoneLibrary.track(playing.id) == null) stopMediaLibraryPlayback()
@@ -3840,6 +3907,7 @@ class AppModel(context: Context) {
 
     private fun persistPlayback() {
         attempt { store.saveCheckpoint(playback.checkpoint) }
+        saveQueue()
         refreshPlayback()
     }
 
