@@ -80,8 +80,20 @@ internal class POSIXFileStaging(val root: File) : FileStaging {
     private fun url(relative: String): File = File(root, relative)
 }
 
-/** Copies a file one megabyte at a time, so a large file never sits in memory whole. */
+/**
+ * Copies a file one megabyte at a time, so a large file never sits in memory whole. A copy that
+ * fails takes away what it had written, which on a full phone is room the next song may need.
+ */
 internal fun streamCopy(from: File, to: File): Long {
+    try {
+        return copyBytes(from, to)
+    } catch (error: Exception) {
+        try { removeItem(to) } catch (_: Exception) {}
+        throw error
+    }
+}
+
+private fun copyBytes(from: File, to: File): Long {
     FileInputStream(from).use { input ->
         FileOutputStream(to).use { output ->
             val chunk = ByteArray(1024 * 1024)

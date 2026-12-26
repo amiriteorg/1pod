@@ -147,19 +147,42 @@ class PlaybackController(val engine: PlaybackEngine) {
             seekTo(0.0)
             return
         }
-        val count = tracks.size
-        val current = place(tracks) ?: 0
-        val nextIndex = ((current + delta) % count + count) % count
-        val next = tracks[nextIndex]
-        if (!next.available) return
-        val file = url(next) ?: return
-        play(next, file, next.collection, nextIndex)
+        if (delta == 0 || !playNearest(place(tracks) ?: 0, delta, tracks, wraps = true, url)) return
         if (!wasPlaying) pause()
     }
 
     /**
+     * Plays the song `by` places on from one in a list, or the nearest past it that can play: a
+     * song whose file is gone or cannot be opened is passed over. Going round, the song it started
+     * from comes last, and plays from its start. False when there is none, unless one could not be
+     * opened: then that is thrown.
+     */
+    private fun playNearest(from: Int, by: Int, tracks: List<Track>, wraps: Boolean, url: (Track) -> String?): Boolean {
+        val count = tracks.size
+        var place = from + by
+        var refusal: Exception? = null
+        for (step in 0 until count) {
+            if (!wraps && place !in tracks.indices) break
+            val at = (place % count + count) % count
+            place += if (by < 0) -1 else 1
+            val next = tracks[at]
+            val file = (if (next.available) url(next) else null) ?: continue
+            if (next.id == track?.id && engine.loadedURL == file) engine.seek(0.0)
+            try {
+                play(next, file, next.collection, at)
+                return true
+            } catch (error: Exception) {
+                refusal = error
+            }
+        }
+        if (refusal != null) throw refusal
+        return false
+    }
+
+    /**
      * A track has played to its end. Repeat one plays it again, repeat all goes round to the
-     * start of the list, and otherwise the list stops at its end.
+     * start of the list, and otherwise the list stops at its end. Songs whose files are gone or
+     * cannot be opened are passed over.
      */
     fun advanceAfterEnd(tracks: List<Track>, url: (Track) -> String?, repeatMode: RepeatMode = RepeatMode.off) {
         val index = if (track != null) place(tracks) else null
@@ -173,25 +196,31 @@ class PlaybackController(val engine: PlaybackEngine) {
             storeCheckpoint(position = engine.position, wasPlaying = true)
             return
         }
-        var nextIndex = index + 1
-        if (nextIndex >= tracks.size) {
-            if (repeatMode != RepeatMode.all) {
-                pause()
-                return
-            }
-            nextIndex = 0
-        }
-        val next = tracks[nextIndex]
-        val file = if (next.available) url(next) else null
-        if (file == null) {
+        try {
+            if (!playNearest(index, 1, tracks, wraps = repeatMode == RepeatMode.all, url)) pause()
+        } catch (error: Exception) {
             pause()
-            return
+            throw error
         }
-        if (next.id == track?.id && engine.loadedURL == file) {
-            // The same song again, at another place in the list: it is played from its start.
-            engine.seek(0.0)
+    }
+
+    /**
+     * The file that will follow when the song playing has ended, as `advanceAfterEnd` chooses it, so
+     * it can be made ready and start without a gap. Null when nothing follows, and when the same
+     * song does: that one is only started over.
+     */
+    fun following(tracks: List<Track>, url: (Track) -> String?, repeatMode: RepeatMode = RepeatMode.off): String? {
+        val track = track
+        if (repeatMode == RepeatMode.one || track == null) return null
+        val index = place(tracks) ?: return null
+        for (step in 1..tracks.size) {
+            if (repeatMode == RepeatMode.off && index + step >= tracks.size) return null
+            val next = tracks[(index + step) % tracks.size]
+            if (!next.available) continue
+            val file = url(next) ?: continue
+            return if (next.id == track.id) null else file
         }
-        play(next, file, next.collection, nextIndex)
+        return null
     }
 
     /**

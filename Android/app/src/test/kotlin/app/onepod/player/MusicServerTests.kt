@@ -27,6 +27,10 @@ class MusicServerTests {
     private val coversMost = AtomicInteger()
     private val slowCover = java.util.concurrent.CountDownLatch(1)
     private val slowAsked = java.util.concurrent.atomic.AtomicBoolean()
+    /** The songs on every album, and how many albums the server gives before its connection breaks. */
+    @Volatile private var songTitles = listOf("One", "Two", "Three")
+    @Volatile private var breaksAt = Int.MAX_VALUE
+    private val slowPing = java.util.concurrent.CountDownLatch(1)
     private val server = StandIn { exchange -> subsonic(this, exchange) }
 
     @Before
@@ -120,6 +124,116 @@ class MusicServerTests {
         main.run { music.list(gone) }
         main.until(what = "the failure") { music.failed[gone.key] != null }
         assertEquals("The server did not find that.", music.failed[gone.key])
+        everyRequestWasPlain()
+    }
+
+    @Test
+    fun aPlaceOpenedLaterIsReadAgain() {
+        val music = signedIn()
+        var time = 1_000_000L
+        music.now = { time }
+        val album = ServerPlace(ServerPlace.Kind.album, id = "al-1", title = "Album 1")
+        fun asked() = server.requests.count { it.contains("/rest/getAlbum.view") }
+        fun titles() = music.songs(album).map { it.title }
+        main.run { music.list(album, fresh = true) }
+        main.until(what = "the songs") { music.entries(album) != null }
+        songTitles = listOf("One", "Two", "Three", "Four")
+        time += 60_000
+        main.run { music.list(album, fresh = true) }
+        time += 400_000
+        // Going back to it leaves it as it was.
+        main.run { music.list(album) }
+        assertTrue(music.loading.isEmpty())
+        assertEquals(1, asked())
+
+        main.run { music.list(album, fresh = true) }
+        assertEquals("the old rows are shown until the new ones come", listOf("One", "Two", "Three"), titles())
+        main.until(what = "the new rows") { titles().size == 4 }
+        assertEquals(2, asked())
+
+        // Out of reach, it keeps the rows it has.
+        time += 400_000
+        songTitles = emptyList()
+        breaksAt = 0
+        main.run { music.list(album, fresh = true) }
+        main.until(what = "the answer") { music.loading.isEmpty() }
+        assertTrue("asked, and perhaps once more by Java itself when the connection broke", asked() >= 3)
+        assertEquals(4, titles().size)
+        assertNull(music.failed[album.key])
+    }
+
+    @Test
+    fun randomAlbumsAreOthersEveryTime() {
+        val music = signedIn()
+        val random = ServerPlace(ServerPlace.Kind.albums, id = "random", title = "Random Albums")
+        main.run { music.list(random, fresh = true) }
+        main.until(what = "the albums") { music.entries(random) != null }
+        main.run { music.list(random, fresh = true) }
+        assertNull("not the ones from before", music.entries(random))
+        main.until(what = "the albums") { music.entries(random) != null }
+    }
+
+    @Test
+    fun aListCutShortSaysSo() {
+        val music = signedIn()
+        val albums = ServerPlace(ServerPlace.Kind.albums, id = "alphabeticalByName", title = "Albums")
+        breaksAt = 500
+        main.run { music.list(albums) }
+        main.until(what = "the albums") { music.entries(albums) != null && music.loading.isEmpty() }
+        assertEquals(500, music.entries(albums)!!.size)
+        assertEquals("Could not load the rest.", music.failed[albums.key])
+        breaksAt = Int.MAX_VALUE
+        main.run { music.list(albums, force = true) }
+        main.until(what = "all of them") { music.entries(albums)!!.size == 520 && music.loading.isEmpty() }
+        assertNull(music.failed[albums.key])
+    }
+
+    @Test
+    fun anotherAddressTriedAtOnceIsStillBeingAsked() {
+        val music = music()
+        main.run { music.connect(server.base + "/slow", "ann", "s3cret+pass") }
+        main.until(what = "the first request") { server.requests.any { it.startsWith("/slow") || it.contains("/slow/") } }
+        main.run { music.connect(server.base + "/slow", "ann", "other") }
+        main.run { }
+        Thread.sleep(200)
+        assertTrue("the second attempt is still on its way", main.run { music.signingIn })
+        slowPing.countDown()
+        main.until(what = "the answer") { !music.signingIn }
+    }
+
+    @Test
+    fun aSearchAsksOnceTheTypingStops() {
+        val music = signedIn()
+        main.run { music.query = "n" }
+        assertFalse("one letter is too little to ask for", music.searching)
+        main.run { "ight".forEach { music.query += it } }
+        assertTrue(music.searching)
+        main.until(what = "the finds") { !music.searching }
+        assertEquals(listOf("Artist", "Album"), music.results.filterIsInstance<ServerEntry.Place>().map { it.hint })
+        assertEquals(ServerPlace(ServerPlace.Kind.album, id = "al-1", title = "Night Bus"), (music.results[1] as ServerEntry.Place).place)
+        assertEquals("Nightfall", (music.results[2] as ServerEntry.Song).song.title)
+        assertEquals("", music.searchNote)
+        val asked = server.requests.filter { it.contains("/rest/search3.view") }
+        assertEquals("not a request for every letter", 1, asked.size)
+        assertTrue(asked[0], asked[0].contains("query=night") && asked[0].contains("songCount=40"))
+
+        main.run { music.query = "zzz" }
+        main.until(what = "the answer") { !music.searching }
+        assertTrue(music.results.isEmpty())
+        assertEquals("Nothing on the server matches.", music.searchNote)
+        main.run { music.query = "broken" }
+        main.until(what = "the answer") { !music.searching }
+        assertEquals("The search is out of order", music.searchNote)
+
+        // Signing out forgets what was looked for, and stops asking.
+        main.run {
+            music.query = "night"
+            music.disconnect()
+        }
+        assertEquals("", music.query)
+        assertFalse(music.searching)
+        Thread.sleep(900)
+        assertEquals(3, server.requests.count { it.contains("/rest/search3.view") })
         everyRequestWasPlain()
     }
 
@@ -246,6 +360,10 @@ class MusicServerTests {
         fun error(code: Int, message: String) =
             stand.reply(exchange, 200, """{"subsonic-response":{"status":"failed","error":{"code":$code,"message":"$message"}}}""".toByteArray(), "application/json")
         when {
+            path.startsWith("/slow/") -> {
+                slowPing.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                return error(40, "Wrong username or password")
+            }
             path == "/radio/list.pls" -> return stand.reply(
                 exchange, 200, "[playlist]\nFile1=http://radio.example.org:8000/live\nFile2=https://radio.example.org/live\n".toByteArray(), "audio/x-scpls",
             )
@@ -270,15 +388,26 @@ class MusicServerTests {
             "getAlbumList2" -> {
                 val offset = query["offset"]!!.toInt()
                 val size = query["size"]!!.toInt()
+                if (offset >= breaksAt) return exchange.close()
                 val albums = (offset until minOf(offset + size, 520)).joinToString(",") {
                     """{"id":"al-$it","name":"Album $it","artist":"Artist $it","coverArt":"cv-$it","songCount":3}"""
                 }
                 ok(""","albumList2":{"album":[$albums]}""")
             }
-            "getAlbum" -> ok(
-                ""","album":{"id":"${query["id"]}","name":"Album","song":[""" +
-                    """{"id":"so-3","title":"Three","track":3,"suffix":"mp3"},{"id":"so-1","title":"One","track":1,"suffix":"mp3"},{"id":"so-2","title":"Two","track":2,"suffix":"mp3"}]}""",
-            )
+            "getAlbum" -> {
+                if (songTitles.isEmpty()) return exchange.close()
+                // Out of order, as a server may list them.
+                val songs = songTitles.mapIndexed { at, title -> """{"id":"so-${at + 1}","title":"$title","track":${at + 1},"suffix":"mp3"}""" }.reversed()
+                ok(""","album":{"id":"${query["id"]}","name":"Album","song":[${songs.joinToString(",")}]}""")
+            }
+            "search3" -> when (query["query"]) {
+                "night" -> ok(
+                    ""","searchResult3":{"artist":[{"id":"ar-1","name":"Night Ferry","albumCount":3}],""" +
+                        """"album":[{"id":"al-1","name":"Night Bus","artist":"Ana Reis"}],"song":[{"id":"so-1","title":"Nightfall","artist":"Ana Reis","suffix":"mp3"}]}""",
+                )
+                "broken" -> error(0, "The search is out of order")
+                else -> ok(""","searchResult3":{}""")
+            }
             "getInternetRadioStations" -> ok(""","internetRadioStations":{"internetRadioStation":[{"id":"1","name":"Relay FM","streamUrl":"https://radio.example.org/live"}]}""")
             "getPlaylist" -> error(70, "Playlist not found")
             "getCoverArt" -> {

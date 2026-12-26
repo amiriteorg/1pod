@@ -198,7 +198,7 @@ class NextcloudTests {
         val fetched = main.run { listOf(async { cloud.file(first) }, async { cloud.file(first) }).awaitAll() }
         assertEquals(fetched[0], fetched[1])
         assertEquals(cloud.local(first), fetched[0])
-        assertTrue(fetched[0].name.matches(Regex("[0-9a-f]+\\.mp3")))
+        assertTrue(fetched[0].name.matches(Regex("[0-9a-f]+-[0-9a-f]+\\.mp3")))
         assertArrayEquals(File(files, "Album/01 First.mp3").readBytes(), fetched[0].readBytes())
         assertEquals(1, server.requests.count { it == "GET /remote.php/dav/files/tester/Album/01 First.mp3" })
         assertTrue(cloud.isLocal(first))
@@ -220,9 +220,67 @@ class NextcloudTests {
     fun everythingUnderAFolderIsFound() {
         val cloud = signedIn()
         val found = main.run { cloud.everything("") }
-        assertEquals(listOf("Loose.mp3", "Album/01 First.mp3", "Album/02 Second.mp3", "Album/CD2/01 Third.flac"), found.map { it.path })
-        assertEquals(2, main.run { cloud.everything("", limit = 2) }.size)
+        assertEquals(listOf("Loose.mp3", "Album/01 First.mp3", "Album/02 Second.mp3", "Album/CD2/01 Third.flac"), found.files.map { it.path })
+        assertEquals(0, found.missed)
+        assertFalse(found.more)
+        assertEquals(2, main.run { cloud.everything("", limit = 2) }.files.size)
         assertNotNull(cloud.listings["Album/CD2"])
+    }
+
+    @Test
+    fun whatWasLeftOutOfAFolderIsCounted() {
+        val stand = server as? KotlinNextcloud ?: return
+        val cloud = signedIn()
+        assertTrue("three of four", main.run { cloud.everything("", limit = 3) }.more)
+        stand.refuses = "/CD2"
+        val found = main.run { cloud.everything("") }
+        assertEquals(3, found.files.size)
+        assertEquals(1, found.missed)
+        assertFalse(found.more)
+        stand.refuses = "/Album"
+        val none = main.run { cloud.everything("Album") }
+        assertTrue(none.files.isEmpty())
+        assertEquals("out of reach, not empty", 1, none.missed)
+    }
+
+    @Test
+    fun aFolderOpenedLaterIsReadAgain() {
+        val cloud = signedIn()
+        var time = 1_000_000L
+        cloud.now = { time }
+        main.run { cloud.list("Album", fresh = true) }
+        main.until(what = "the listing") { cloud.listings["Album"] != null }
+        File(files, "Album/03 New.mp3").writeBytes(ByteArray(700) { 5 })
+        time += 60_000
+        main.run { cloud.list("Album", fresh = true) }
+        time += 400_000
+        main.run { cloud.list("Album") }
+        assertTrue(cloud.loading.isEmpty())
+        main.run { cloud.list("Album", fresh = true) }
+        assertEquals("the old rows are shown until the new ones come", 3, cloud.listings["Album"]!!.size)
+        main.until(what = "the new song") { cloud.listings["Album"]!!.size == 4 }
+
+        // Out of reach, it keeps the rows it has.
+        val stand = server as? KotlinNextcloud ?: return
+        time += 400_000
+        stand.refuses = "/Album"
+        main.run { cloud.list("Album", fresh = true) }
+        main.until(what = "the answer") { cloud.loading.isEmpty() }
+        assertEquals(4, cloud.listings["Album"]!!.size)
+        assertFalse("Album" in cloud.failed)
+    }
+
+    @Test
+    fun aFileReplacedOnTheServerIsFetchedAgain() {
+        val cloud = signedIn()
+        val before = main.run { cloud.everything("") }.files.first { it.name == "Loose.mp3" }
+        val kept = main.run { cloud.file(before) }
+        File(files, "Loose.mp3").writeBytes(ByteArray(900) { 9 })
+        val after = main.run { cloud.everything("") }.files.first { it.name == "Loose.mp3" }
+        assertFalse(cloud.isLocal(after))
+        assertArrayEquals(File(files, "Loose.mp3").readBytes(), main.run { cloud.file(after) }.readBytes())
+        assertFalse("the copy from before is let go", kept.exists())
+        assertTrue(cloud.isLocal(after))
     }
 
     @Test
@@ -388,6 +446,9 @@ class KotlinNextcloud(private val root: File, private val loginName: String = "t
     /** When set, listings of the album and files wait for it before they are answered. */
     @Volatile var hold: java.util.concurrent.CountDownLatch? = null
 
+    /** When set, listings of folders whose path ends in it fail. */
+    @Volatile var refuses: String? = null
+
     /** How many requests are waiting for [hold]. */
     val waiting = AtomicInteger()
     private val server = StandIn { exchange ->
@@ -430,6 +491,7 @@ class KotlinNextcloud(private val root: File, private val loginName: String = "t
                 }
                 when (exchange.requestMethod) {
                     "PROPFIND" -> {
+                        if (refuses?.let { path.endsWith(it) } == true) return@StandIn reply(exchange, 503)
                         if (exchange.requestHeaders.getFirst("Depth") != "1") return@StandIn reply(exchange, 400)
                         reply(exchange, 207, multistatus(file).toByteArray(), "application/xml; charset=utf-8")
                     }

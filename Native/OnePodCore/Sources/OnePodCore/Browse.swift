@@ -40,6 +40,13 @@ func sortedByName<T>(_ items: [T], _ name: (T) -> String) -> [T] {
     return keyed.map { items[$0.place] }
 }
 
+/// The letter a name is found under in a list sorted by `sortName`: "B" for The Beatles, and "#" for
+/// one that starts with a digit or a sign.
+public func indexLetter(_ name: String) -> String {
+    guard let first = sortName(name).first, first.isLetter else { return "#" }
+    return String(String(first).uppercased().prefix(1))
+}
+
 /// Album artists that mean "several artists".
 private let variousArtists: Set<String> = ["various artists", "various", "va", "verschiedene interpreten", "artistes divers", "varios artistas"]
 

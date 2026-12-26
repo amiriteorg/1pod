@@ -8,6 +8,7 @@ struct DeviceView: View {
     /// Where the whole player is put, from where it is laid out.
     var place: DeviceLayout.Place
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var phase
 
     private static let bodyChange = 0.3
 
@@ -15,6 +16,7 @@ struct DeviceView: View {
     @State private var press = WheelPress()
     @State private var power = 0.0
     @State private var booting = true
+    @State private var away = false
     @FocusState private var typing: Bool
 
     var body: some View {
@@ -109,6 +111,18 @@ struct DeviceView: View {
             boot()
         }
         .onDisappear { light.stop() }
+        // Music keeps the app running with the phone in a pocket, where there is no light to move
+        // and nobody steering the snake.
+        .onChange(of: phase) { _, phase in
+            if phase == .background {
+                away = true
+                light.stop()
+            } else if phase == .active, away {
+                away = false
+                light.start(still: reduceMotion)
+            }
+            if phase != .active { model.extras.pause() }
+        }
         .onChange(of: model.wantsKeyboard) { _, wanted in typing = wanted }
         .onChange(of: typing) { _, focused in
             if !focused { model.wantsKeyboard = false }

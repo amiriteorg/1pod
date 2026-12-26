@@ -61,12 +61,10 @@ public func cloudServerURL(_ typed: String) -> URL? {
     parts.password = nil
     parts.query = nil
     parts.fragment = nil
-    var path = parts.path
-    for tail in ["/index.php/login/v2", "/index.php/login", "/index.php", "/remote.php/dav", "/login"] where path.lowercased().hasSuffix(tail) {
-        path = String(path.dropLast(tail.count))
-    }
-    while path.hasSuffix("/") { path.removeLast() }
-    parts.path = path
+    // Everything from here on is a page of the server, as in an address copied from the browser.
+    let pages: Set<String> = ["index.php", "remote.php", "apps", "login"]
+    let folders = parts.path.split(separator: "/").prefix { !pages.contains($0.lowercased()) }
+    parts.path = folders.map { "/" + $0 }.joined()
     return parts.url
 }
 

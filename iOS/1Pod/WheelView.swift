@@ -21,6 +21,8 @@ struct WheelView: View {
 
     @State private var session = WheelSession()
     @State private var tracking = false
+    /// Goes back to false by itself when a touch ends or the system takes it away.
+    @GestureState private var touching = false
     @State private var centerDown = false
     @State private var holdTimer: Task<Void, Never>?
     /// The hold fired, so the release that follows is not a press as well.
@@ -64,7 +66,10 @@ struct WheelView: View {
             .accessibilityAction(named: Text(OnePodCore.accessibilityLabel(for: .escape))) { perform(command(for: .escape)) }
             .accessibilityAction(named: Text(OnePodCore.accessibilityLabel(for: .enter))) { perform(command(for: .enter)) }
             .accessibilityAction(named: Text(OnePodCore.accessibilityLabel(for: .space))) { perform(command(for: .space)) }
-            .highPriorityGesture(drag(side: side))
+            .highPriorityGesture(drag(side: side).updating($touching) { _, touching, _ in touching = true })
+            .onChange(of: touching) { _, touching in
+                if !touching, tracking { letGo() }
+            }
         }
     }
 
@@ -166,6 +171,17 @@ struct WheelView: View {
                     press = WheelPress(offset: offset(value.location, side: side), depth: 0)
                 }
             }
+    }
+
+    /// The system took the touch away, for a call or Control Center: no end of it is ever told. The
+    /// wheel comes up, and nothing is pressed.
+    private func letGo() {
+        session = WheelSession()
+        tracking = false
+        centerDown = false
+        held = false
+        holdTimer?.cancel()
+        withAnimation(.easeOut(duration: 0.16)) { press.depth = 0 }
     }
 
     private func apply(_ effect: WheelEffect) {

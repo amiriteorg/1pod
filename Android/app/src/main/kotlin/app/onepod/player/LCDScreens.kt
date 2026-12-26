@@ -34,6 +34,7 @@ import app.onepod.core.AudiobookSpeed
 import app.onepod.core.NavCommand
 import app.onepod.core.RepeatMode
 import app.onepod.core.ShuffleMode
+import app.onepod.core.SleepSetting
 import app.onepod.core.Track
 import app.onepod.core.groupAlbums
 import java.util.Locale
@@ -55,6 +56,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -94,6 +96,7 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
@@ -307,6 +310,7 @@ val Page.screen: String
         is Page.Extra -> "extra/${app.name}"
         is Page.Podcasts -> "podcasts"
         is Page.PodcastSearch -> "podcasts/search"
+        is Page.ServerSearch -> "server/search"
         is Page.PodcastShow -> "podcasts/${show.feed}"
         is Page.Search -> "search"
         is Page.Playlists -> "playlists"
@@ -321,6 +325,7 @@ val Page.screen: String
         is Page.MediaLibrary -> "media-library"
         is Page.MediaPlaylist -> "media-playlist/${ref.id}"
         is Page.Icons -> "icons"
+        is Page.Equalizer -> "equalizer"
         is Page.Labs -> "labs"
         is Page.Watch -> "watch"
         is Page.NowPlaying -> "now"
@@ -971,6 +976,15 @@ class PlayStateGlyph(val playing: Boolean) {
     }
 }
 
+/** A crescent: a disc with a smaller one taken out of its upper right. */
+class Moon {
+    fun path(rect: Rect): Path {
+        val disc = Path().apply { addOval(rect) }
+        val bite = Path().apply { addOval(Rect(Offset(rect.left + rect.width * 0.34f, rect.top - rect.height * 0.14f), Size(rect.width * 0.8f, rect.height * 0.8f))) }
+        return Path.combine(PathOperation.Difference, disc, bite)
+    }
+}
+
 class Chevron {
     fun path(rect: Rect): Path = Path().apply {
         moveTo(rect.left, rect.top)
@@ -1051,6 +1065,8 @@ fun LCDScreens(model: AppModel, size: Size) {
     val windows = remember { HashMap<String, Int>() }
     var banner by remember { mutableStateOf("") }
     LaunchedEffect(model.notices) {
+        if (model.notices == model.noticesShown) return@LaunchedEffect
+        model.noticesShown = model.notices
         banner = model.notice
         if (banner.isEmpty()) return@LaunchedEffect
         delay(noticeSeconds * 1000)
@@ -1071,6 +1087,31 @@ fun LCDScreens(model: AppModel, size: Size) {
                 }
             }
             Banner(model, m, banner, Modifier.align(Alignment.BottomStart))
+            RunningLetter(model, m, Modifier.align(Alignment.Center))
+        }
+    }
+}
+
+/** The letter a running list is at, over its rows. */
+@Composable
+private fun RunningLetter(model: AppModel, m: LCDMetrics, modifier: Modifier) {
+    val reduceMotion = LocalReduceMotion.current
+    val motion = tween<Float>(if (reduceMotion) 0 else 180, easing = EaseOut)
+    // What leaves keeps its letter while it goes. Not observed: a change of letter draws this again anyway.
+    val said = remember { arrayOf("") }
+    model.letter?.let { said[0] = it }
+    AnimatedVisibility(visible = model.letter != null, modifier = modifier, enter = fadeIn(motion), exit = fadeOut(motion)) {
+        with(m.density) {
+            Box(
+                Modifier
+                    .padding(top = m.title.toDp())
+                    .size((74 * m.unit).toDp())
+                    .background(Theme.lcdInk.copy(alpha = 0.86f), RoundedCornerShape((6 * m.unit).toDp()))
+                    .clearAndSetSemantics {},
+                contentAlignment = Alignment.Center,
+            ) {
+                BasicText(said[0], style = m.lcd(44 * m.unit).copy(color = Theme.lcdSurface))
+            }
         }
     }
 }
@@ -1147,6 +1188,11 @@ private fun TitleBar(model: AppModel, m: LCDMetrics, page: Page) {
                 Canvas(Modifier.size((13 * m.unit).toDp()).semantics { contentDescription = if (playing) "Playing" else "Paused" }) {
                     drawPath(PlayStateGlyph(playing).path(Rect(Offset.Zero, size)), Theme.selection(accent))
                 }
+                if (model.sleepSetting != SleepSetting.off) {
+                    Canvas(Modifier.size((9.5f * m.unit).toDp()).semantics { contentDescription = "Sleep timer on" }) {
+                        drawPath(Moon().path(Rect(Offset.Zero, size)), Theme.lcdSecondary)
+                    }
+                }
                 Spacer(Modifier.weight(1f))
                 if (model.navigation.settings.clicks) {
                     Canvas(Modifier.size((5 * m.unit).toDp()).semantics { contentDescription = "Click sound on" }) {
@@ -1185,7 +1231,7 @@ private fun Screen(model: AppModel, page: Page, m: LCDMetrics, windows: HashMap<
             when (page) {
                 is Page.NowPlaying -> NowPlaying(model, m, page.seekMode)
                 is Page.Shelf -> ShelfScreen(model, m, page.index)
-                is Page.Extra -> ExtraScreen(model.extras, page.app, m, accent)
+                is Page.Extra -> ExtraScreen(model.extras, page.app, model.sleep, model.sleepSetting, m, accent)
                 is Page.PodcastSearch -> {
                     val podcasts = model.podcasts
                     SearchScreen(
@@ -1205,6 +1251,22 @@ private fun Screen(model: AppModel, page: Page, m: LCDMetrics, windows: HashMap<
                         onPick = { model.pickSearchResult(it) },
                     )
                 }
+                is Page.ServerSearch -> SearchScreen(
+                    metrics = m,
+                    accent = accent,
+                    placeholder = "Search the server",
+                    query = model.server.query,
+                    keyIndex = model.server.keyIndex,
+                    index = page.index,
+                    results = model.serverSearchRows,
+                    note = when {
+                        model.server.searching -> "Searching…"
+                        model.server.searchNote.isEmpty() -> "Artist, album or song.\nTurn the wheel to pick letters."
+                        else -> model.server.searchNote
+                    },
+                    onQueryTap = { model.wantsKeyboard = true },
+                    onPick = { model.pickSearchResult(it) },
+                )
                 is Page.Search -> SearchScreen(
                     metrics = m,
                     accent = accent,

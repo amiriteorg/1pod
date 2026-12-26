@@ -64,6 +64,7 @@ class LibraryTests {
     fun theSearchPagesAreSearches() {
         assertTrue(Page.Search(0).isSearch)
         assertTrue(Page.PodcastSearch(3).isSearch)
+        assertTrue(Page.ServerSearch(1).isSearch)
         assertFalse(Page.Home(0).isSearch)
         assertFalse(Page.Podcasts(0).isSearch)
     }

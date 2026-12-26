@@ -12,6 +12,24 @@ import kotlin.test.assertTrue
 // here: each change returns the new places, where Swift's struct changes in place.
 
 class ResumeTests {
+    @Test fun testWithNothingToComeBackToASongIsShownAndNotAnEpisodeOrABook() {
+        val episode = sampleTrack(id = "e1", title = "Episode", album = "A show")
+        val book = sampleTrack(id = "b1", title = "Chapter 1", album = "A book").copy(format = AudioFormat.m4b)
+        val song = sampleTrack(id = "s1", title = "Song", album = "One")
+        fun launched(owned: List<Track>, checkpoint: PlaybackCheckpoint? = null): NavigationState =
+            NavigationState.launch(
+                demo = emptyList(), owned = owned, savedCollection = CollectionKind.owned, checkpoint = checkpoint,
+                settings = PlayerSettings(), isEpisode = { it.id == episode.id },
+            )
+        assertEquals(song.id, launched(listOf(episode, book, song)).selectedTrackID)
+        // What was playing comes back, whatever it is.
+        val place = PlaybackCheckpoint(collection = CollectionKind.owned, trackID = episode.id, position = 3.0, wasPlaying = false)
+        assertEquals(episode.id, launched(listOf(song, episode), place).selectedTrackID)
+        // With no song on the phone there is nothing to show, and the menu opens.
+        assertNull(launched(listOf(episode, book)).selectedTrackID)
+        assertEquals(Page.Home(index = 0), launched(listOf(episode, book)).page)
+    }
+
     private val episode = id("ep-1")
 
     @Test fun testAnEpisodeGoesOnWhereItWasLeftAndSaysHowItStands() {

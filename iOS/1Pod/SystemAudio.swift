@@ -9,7 +9,13 @@ final class SystemAudio {
     func install(onCommand: @escaping (SessionCommand) -> Void) {
         guard !installed else { return }
         installed = true
-        Self.activatePlayback()
+        // Taking the sound over stops whatever another app is playing. Opening the player is no
+        // reason to: Play does it.
+        if AVAudioSession.sharedInstance().isOtherAudioPlaying {
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+        } else {
+            Self.activatePlayback()
+        }
         let center = MPRemoteCommandCenter.shared()
         center.playCommand.isEnabled = true
         center.pauseCommand.isEnabled = true

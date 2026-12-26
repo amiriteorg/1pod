@@ -1,6 +1,7 @@
 package app.onepod.core
 
 import java.security.SecureRandom
+import kotlinx.serialization.Serializable
 
 // Ported from Native/OnePodCore/Sources/OnePodCore/Queue.swift. The shuffle is Swift's own,
 // step for step, so the same generator gives the same order on both phones.
@@ -112,3 +113,32 @@ fun playOrder(list: List<Track>, from: Int, shuffle: ShuffleMode, using: RandomN
 /** `playOrder` with numbers from the system's secure source. */
 fun playOrder(list: List<Track>, from: Int, shuffle: ShuffleMode): PlayOrder =
     playOrder(list, from, shuffle, SystemRandomNumberGenerator())
+
+/** What `SavedQueue.restored` answers: the list again, where in it the song is, and the list as it was shown. */
+data class RestoredQueue(val tracks: List<Track>, val index: Int, val source: List<Track>?)
+
+/**
+ * The list being played, as it is kept for the next start. The phone closes apps that are not in
+ * use, and without this the song came back alone: next went on through the whole library.
+ */
+@Serializable
+data class SavedQueue(
+    /** In the order they play. */
+    val tracks: List<TrackID>,
+    /** The same songs in the order they were shown, so switching Shuffle off still puts them back. */
+    val source: List<TrackID>? = null,
+    /** Where in the list it was. A song listed twice needs it. */
+    val index: Int? = null,
+) {
+    /**
+     * The list again, as far as its songs are still here. Nothing when the song that comes back is
+     * not in it: then it is not the list that song was playing from.
+     */
+    fun restored(playing: TrackID, from: Map<TrackID, Track>): RestoredQueue? {
+        val kept = tracks.indices.filter { tracks[it] in from }
+        val place = kept.indexOfFirst { it == index && tracks[it] == playing }.takeIf { it >= 0 }
+            ?: kept.indexOfFirst { tracks[it] == playing }.takeIf { it >= 0 }
+            ?: return null
+        return RestoredQueue(kept.mapNotNull { from[tracks[it]] }, place, source?.mapNotNull { from[it] })
+    }
+}

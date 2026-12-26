@@ -95,6 +95,31 @@ object AudiobookBookmarkSerializer : KSerializer<AudiobookBookmark> {
 typealias AudiobookBookmarks = Map<String, AudiobookBookmark>
 
 /**
+ * The bookmark for a book playing at a place. A finished book whose last part stays loaded at its
+ * end is still finished; one that is playing anywhere else has been started again.
+ */
+fun bookmarkNoting(old: AudiobookBookmark?, track: TrackID, position: Double, duration: Double, atMillis: Long): AudiobookBookmark {
+    if (old != null && old.finished && duration > 0 && position >= duration - 5) return old
+    return AudiobookBookmark.of(track, position, duration, atMillis)
+}
+
+/** Where a book goes on: a part, by its place in the book, and the time in it. */
+data class BookPlace(val part: Int, val position: Double)
+
+/**
+ * Where a book goes on from its bookmark, or null when it starts from the beginning. Left in the
+ * first seconds of a later part, it goes on there; left in the last seconds of a part, at the next.
+ */
+fun resumePlace(book: Audiobook, bookmark: AudiobookBookmark?): BookPlace? {
+    if (bookmark == null || bookmark.finished) return null
+    val part = book.tracks.indexOfFirst { it.id == bookmark.trackID }
+    if (part < 0) return null
+    if (bookmark.isResumable) return BookPlace(part, bookmark.position)
+    if (bookmark.position < 3) return if (part > 0) BookPlace(part, bookmark.position) else null
+    return if (part + 1 in book.tracks.indices) BookPlace(part + 1, 0.0) else null
+}
+
+/**
  * Groups audiobook tracks into books. Single-file `.m4b` tracks with generic album names
  * use their own title as the book title; multi-file folders stay together under their album
  * or folder name, ordered by disc, track number, and path.
@@ -199,14 +224,24 @@ fun chapterSkipTarget(position: Double, delta: Int, chapters: List<AudioChapter>
     return chapters[next].start
 }
 
+/**
+ * Whether playing on from one place to another went over the start of the next chapter. A jump there
+ * is not playing on.
+ */
+fun playedIntoNextChapter(from: Double, to: Double, chapters: List<AudioChapter>): Boolean {
+    if (!(to > from) || !(to - from < 2)) return false
+    val before = chapterIndex(from, chapters) ?: return false
+    val after = chapterIndex(to, chapters) ?: return false
+    return after == before + 1
+}
+
 /** Short right-hand hint for one audiobook row on the Audiobooks menu. */
 fun audiobookRowHint(book: Audiobook, bookmark: AudiobookBookmark?): String {
     if (bookmark?.finished == true) return "Finished"
-    if (bookmark != null && bookmark.isResumable) {
-        val partIndex = book.tracks.indexOfFirst { it.id == bookmark.trackID }
-        if (book.tracks.size > 1 && partIndex >= 0) {
-            return "Part ${partIndex + 1}/${book.tracks.size}"
-        }
+    if (book.tracks.size > 1) {
+        resumePlace(book, bookmark)?.let { return "Part ${it.part + 1}/${book.tracks.size}" }
+    }
+    if (book.tracks.size <= 1 && bookmark != null && bookmark.isResumable) {
         if (bookmark.duration > 0) {
             // Swift's `rounded()` takes a half away from zero; the share here is never negative.
             val pct = Math.round((bookmark.position / bookmark.duration) * 100)

@@ -105,17 +105,38 @@ public final class PlaybackController {
             seek(to: 0)
             return
         }
-        let count = tracks.count
-        let current = place(in: tracks) ?? 0
-        let nextIndex = ((current + delta) % count + count) % count
-        let next = tracks[nextIndex]
-        guard next.available, let file = url(next) else { return }
-        try play(next, url: file, collection: next.collection, at: nextIndex)
+        guard delta != 0, try playNearest(from: place(in: tracks) ?? 0, by: delta, in: tracks, wraps: true, url: url) else { return }
         if !wasPlaying { pause() }
     }
 
+    /// Plays the song `delta` places on from one in a list, or the nearest past it that can play: a
+    /// song whose file is gone or cannot be opened is passed over. Going round, the song it started
+    /// from comes last, and plays from its start. False when there is none, unless one could not be
+    /// opened: then that is thrown.
+    private func playNearest(from index: Int, by delta: Int, in tracks: [Track], wraps: Bool, url: (Track) -> URL?) throws -> Bool {
+        let count = tracks.count
+        var place = index + delta
+        var refusal: Error?
+        for _ in 0..<count {
+            if !wraps, !tracks.indices.contains(place) { break }
+            let at = (place % count + count) % count
+            place += delta < 0 ? -1 : 1
+            guard tracks[at].available, let file = url(tracks[at]) else { continue }
+            if tracks[at].id == track?.id, engine.loadedURL == file { engine.seek(to: 0) }
+            do {
+                try play(tracks[at], url: file, collection: tracks[at].collection, at: at)
+                return true
+            } catch {
+                refusal = error
+            }
+        }
+        if let refusal { throw refusal }
+        return false
+    }
+
     /// A track has played to its end. Repeat one plays it again, repeat all goes round to the
-    /// start of the list, and otherwise the list stops at its end.
+    /// start of the list, and otherwise the list stops at its end. Songs whose files are gone or
+    /// cannot be opened are passed over.
     public func advanceAfterEnd(tracks: [Track], url: (Track) -> URL?, repeatMode: RepeatMode = .off) throws {
         guard track != nil, let index = place(in: tracks) else {
             pause()
@@ -127,24 +148,26 @@ public final class PlaybackController {
             storeCheckpoint(position: engine.position, wasPlaying: true)
             return
         }
-        var nextIndex = index + 1
-        if nextIndex >= tracks.count {
-            guard repeatMode == .all else {
-                pause()
-                return
-            }
-            nextIndex = 0
-        }
-        let next = tracks[nextIndex]
-        guard next.available, let file = url(next) else {
+        do {
+            if try !playNearest(from: index, by: 1, in: tracks, wraps: repeatMode == .all, url: url) { pause() }
+        } catch {
             pause()
-            return
+            throw error
         }
-        if next.id == track?.id, engine.loadedURL == file {
-            // The same song again, at another place in the list: it is played from its start.
-            engine.seek(to: 0)
+    }
+
+    /// The file that will follow when the song playing has ended, as `advanceAfterEnd` chooses it, so
+    /// it can be made ready and start without a gap. Nil when nothing follows, and when the same
+    /// song does: that one is only started over.
+    public func following(tracks: [Track], url: (Track) -> URL?, repeatMode: RepeatMode = .off) -> URL? {
+        guard repeatMode != .one, let track, let index = place(in: tracks) else { return nil }
+        for step in 1...max(1, tracks.count) {
+            if repeatMode == .off, index + step >= tracks.count { return nil }
+            let next = tracks[(index + step) % tracks.count]
+            guard next.available, let file = url(next) else { continue }
+            return next.id == track.id ? nil : file
         }
-        try play(next, url: file, collection: next.collection, at: nextIndex)
+        return nil
     }
 
     public func restore(_ checkpoint: PlaybackCheckpoint, track: Track, url: URL) throws {

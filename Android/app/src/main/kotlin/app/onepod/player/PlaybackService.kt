@@ -22,6 +22,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import app.onepod.core.EqualizerPreset
 import app.onepod.core.SessionCommand
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -53,9 +54,9 @@ class PlaybackService : MediaSessionService() {
         // server address, which carries the listener's token, is never written down. Seeking in a
         // stream is done with range requests.
         val web = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(false)
-        val sources = DefaultMediaSourceFactory(DefaultDataSource.Factory(this, web))
+        val sources = DefaultMediaSourceFactory(DefaultDataSource.Factory(this, web), Extractors())
         val music = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
-        player = ExoPlayer.Builder(this)
+        player = ExoPlayer.Builder(this, ShapedRenderers(this))
             .setMediaSourceFactory(sources)
             // SystemAudio holds the audio focus and hears the headphones go, so the app's model
             // decides what happens, as on the iPhone. The player does neither by itself.
@@ -206,6 +207,8 @@ internal object PlaybackHub {
     var onCommand: ((SessionCommand) -> Unit)? = null
     /** Set by SystemAudio's `update` and `clear`. */
     var shown: Shown? = null
+    /** Set by MediaEngine. Read where the sound is made, on a thread of the player's own. */
+    @Volatile var equalizer = EqualizerPreset.off
 
     private var bound = false
     private var played = false

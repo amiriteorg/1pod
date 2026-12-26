@@ -352,6 +352,17 @@ class SongCopiesTests {
         assertEquals(book, withoutCopies(book))
     }
 
+    /** Not a port: Swift compares Strings by canonical equivalence without being told to. */
+    @Test fun testACopyIsKnownHoweverItsAccentsAreWritten() {
+        // "é" as one character, as most taggers write it, and as "e" and an accent, as file names on a Mac have it.
+        val composed = copy("composed", "Caf\u00E9", artist = "Beyonc\u00E9", album = "D\u00E9j\u00E0 vu")
+        val decomposed = copy("decomposed", "Cafe\u0301", artist = "Beyonce\u0301", album = "De\u0301ja\u0300 vu")
+        assertEquals(listOf("composed"), withoutCopies(listOf(composed, decomposed)).map { it.id.rawValue })
+        assertEquals(listOf("composed", "decomposed"), SongCopies(listOf(composed, decomposed)).copies(decomposed).map { it.id.rawValue })
+        // Another accent is another song.
+        assertEquals(2, withoutCopies(listOf(composed, copy("other", "Caf\u00E8", artist = "Beyonc\u00E9", album = "D\u00E9j\u00E0 vu"))).size)
+    }
+
     @Test fun testEveryCopyOfASongIsKnownWhicheverIsListed() {
         val tracks = listOf(
             copy("mp3"),

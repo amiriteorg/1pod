@@ -88,7 +88,18 @@ func drained<T>(_ body: () throws -> T) rethrows -> T {
     #endif
 }
 
+/// Copies a file a piece at a time. A copy that fails takes away what it had written, which on a
+/// full phone is room the next song may need.
 func streamCopy(from source: URL, to destination: URL) throws -> Int64 {
+    do {
+        return try copyBytes(from: source, to: destination)
+    } catch {
+        try? FileManager.default.removeItem(at: destination)
+        throw error
+    }
+}
+
+private func copyBytes(from source: URL, to destination: URL) throws -> Int64 {
     let input = try FileHandle(forReadingFrom: source)
     defer { try? input.close() }
     _ = FileManager.default.createFile(atPath: destination.path, contents: nil)
@@ -289,6 +300,9 @@ public func importFailure(for error: Error) -> ImportFailureReason {
     if let posix = error as? POSIXError, posix.code == .ENOSPC { return .noSpace }
     let nsError = error as NSError
     if nsError.domain == NSPOSIXErrorDomain, nsError.code == Int(POSIXError.ENOSPC.rawValue) { return .noSpace }
+    // Foundation says it in its own words, with the system's error underneath.
+    if nsError.domain == NSCocoaErrorDomain, nsError.code == CocoaError.fileWriteOutOfSpace.rawValue { return .noSpace }
+    if let cause = nsError.userInfo[NSUnderlyingErrorKey] as? NSError, cause != nsError { return importFailure(for: cause) }
     return .unreadable
 }
 

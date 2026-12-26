@@ -22,19 +22,43 @@ final class Extras {
     private(set) var photos: [URL] = []
     private(set) var photoIndex = 0
     private(set) var deleteArmed = false
-    private(set) var snake = SnakeGame()
+    private(set) var snake: SnakeGame
+    private(set) var brick: BrickGame
+    /// Where Brick's paddle is drawn, on its way to where the wheel put it.
+    private(set) var paddle = BrickGame.width / 2
+    let quiz: QuizRunner
     private(set) var stopwatch = Stopwatch()
     private(set) var shutterCount = 0
 
     @ObservationIgnored private let directory: URL
+    @ObservationIgnored private let scoresFile: URL
+    @ObservationIgnored private var scores = GameScores()
+    @ObservationIgnored private let frames = FrameClock()
     @ObservationIgnored private var gameTimer: Timer?
     @ObservationIgnored private var turnDebt = 0
     @ObservationIgnored var onGameEvent: ((ExtraFeedback) -> Void)?
 
     init(root: URL) {
         directory = root.appendingPathComponent("Photos", isDirectory: true)
+        scoresFile = root.appendingPathComponent("scores.json")
+        if let data = try? Data(contentsOf: scoresFile), let saved = try? JSONDecoder().decode(GameScores.self, from: data) { scores = saved }
+        snake = SnakeGame(best: scores.snake)
+        brick = BrickGame(best: scores.brick)
+        quiz = QuizRunner(best: scores.quiz)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         reloadPhotos()
+        frames.onFrame = { [weak self] seconds in
+            MainActor.assumeIsolated { self?.advanceBrick(seconds) }
+        }
+        quiz.onEvent = { [weak self] feedback in self?.onGameEvent?(feedback) }
+        quiz.onBest = { [weak self] best in self?.keep { $0.quiz = best } }
+    }
+
+    private func keep(_ change: (inout GameScores) -> Void) {
+        let before = scores
+        change(&scores)
+        guard scores != before, let data = try? JSONEncoder().encode(scores) else { return }
+        try? data.write(to: scoresFile, options: .atomic)
     }
 
     func open(_ app: ExtraApp) {
@@ -49,6 +73,11 @@ final class Extras {
             break
         case .snake:
             if snake.phase == .over { snake = SnakeGame(best: snake.best) }
+        case .brick:
+            if brick.phase == .over { brick.press() }
+            frames.start()
+        case .quiz:
+            break
         }
     }
 
@@ -57,11 +86,27 @@ final class Extras {
         case .camera:
             camera.stop()
         case .snake:
-            if snake.phase == .running { snake.phase = .paused }
+            pause()
             stopGame()
+        case .brick:
+            pause()
+            frames.stop()
+        case .quiz:
+            quiz.close()
         case .photos, .clock:
             break
         }
+    }
+
+    /// The player is not on screen any more. A game that is running waits.
+    func pause() {
+        if snake.phase == .running {
+            snake.phase = .paused
+            stopGame()
+        }
+        brick.pause()
+        keep { $0.brick = brick.best }
+        quiz.pause()
     }
 
     /// Returns nil for commands the app leaves to the player, such as MENU and play or pause.
@@ -102,9 +147,6 @@ final class Extras {
         case (.clock, .next), (.clock, .previous):
             stopwatch.reset()
             return .press
-        case (.clock, .wheel):
-            return ExtraFeedback.none
-
         case (.snake, .select):
             switch snake.phase {
             case .ready, .paused:
@@ -130,6 +172,27 @@ final class Extras {
             snake.turn(turnDebt > 0 ? 1 : -1)
             turnDebt = 0
             return .tick
+
+        case (.brick, .select):
+            brick.press()
+            return .press
+        case (.brick, .wheel(let steps)):
+            return brick.move(steps) ? .tick : ExtraFeedback.none
+        case (.brick, .previous):
+            return brick.move(-1) ? .tick : ExtraFeedback.none
+        case (.brick, .next):
+            return brick.move(1) ? .tick : ExtraFeedback.none
+
+        // The quiz plays songs of its own, so play and pause are for them.
+        case (.quiz, .select), (.quiz, .playPause):
+            quiz.press()
+            return ExtraFeedback.none
+        case (.quiz, .wheel(let steps)):
+            return quiz.turn(steps)
+        case (.quiz, .previous):
+            return quiz.turn(-1)
+        case (.quiz, .next):
+            return quiz.turn(1)
 
         default:
             return nil
@@ -173,9 +236,26 @@ final class Extras {
             if snake.interval != before { startGame() }
         case .died:
             stopGame()
+            keep { $0.snake = snake.best }
             onGameEvent?(.bump)
         case .moved:
             break
+        }
+    }
+
+    private func advanceBrick(_ seconds: TimeInterval) {
+        // Most of the way in a twentieth of a second, so a step of the wheel is not seen as a jump.
+        let away = brick.paddleX - paddle
+        if away != 0 { paddle = abs(away) < 0.05 ? brick.paddleX : paddle + away * (1 - exp(-seconds * 45)) }
+        guard brick.phase == .running else { return }
+        switch brick.step(seconds) {
+        case .moved, .bounced: break
+        case .hit: onGameEvent?(.tick)
+        case .cleared: onGameEvent?(.shutter)
+        case .lost: onGameEvent?(.bump)
+        case .over:
+            onGameEvent?(.bump)
+            keep { $0.brick = brick.best }
         }
     }
 }
@@ -207,6 +287,7 @@ final class CameraFeed: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
 
     func start() {
         wanted = true
+        zoom = 1
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
             configure()
@@ -304,6 +385,11 @@ final class CameraFeed: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
             }
             session.commitConfiguration()
             if !session.isRunning { session.startRunning() }
+            // The camera keeps the zoom it was left at. The finder starts at 1×, so it does as well.
+            if (try? device.lockForConfiguration()) != nil {
+                device.videoZoomFactor = 1
+                device.unlockForConfiguration()
+            }
             DispatchQueue.main.async {
                 guard self.wanted else { return }
                 self.device = device
@@ -459,8 +545,10 @@ struct ExtraScreen: View {
         switch app {
         case .camera: CameraScreen(extras: model.extras, metrics: metrics, accent: model.navigation.settings.lcd)
         case .photos: PhotosScreen(extras: model.extras, metrics: metrics)
-        case .clock: ClockScreen(extras: model.extras, metrics: metrics, accent: model.navigation.settings.lcd)
+        case .clock: ClockScreen(extras: model.extras, sleep: model.sleep, metrics: metrics, accent: model.navigation.settings.lcd)
         case .snake: SnakeScreen(game: model.extras.snake, metrics: metrics, accent: model.navigation.settings.lcd)
+        case .brick: BrickScreen(game: model.extras.brick, paddle: model.extras.paddle, metrics: metrics, accent: model.navigation.settings.lcd)
+        case .quiz: QuizScreen(runner: model.extras.quiz, metrics: metrics, accent: model.navigation.settings.lcd)
         }
     }
 }
@@ -598,6 +686,7 @@ private struct PhotosScreen: View {
 
 private struct ClockScreen: View {
     var extras: Extras
+    var sleep: SleepTimer
     var metrics: LCDMetrics
     var accent: LCDAccent
 
@@ -625,21 +714,36 @@ private struct ClockScreen: View {
                     .font(.lcd(14 * m.unit, strong: false))
                     .foregroundStyle(Theme.lcdSecondary)
                 Spacer(minLength: 0)
-                HStack {
-                    Text("Stopwatch")
-                    Spacer()
-                    Text(lap(extras.stopwatch.elapsed(at: now)))
-                        .font(.lcd(17 * m.unit).monospacedDigit())
-                        .foregroundStyle(extras.stopwatch.running ? Theme.selection(accent) : Theme.lcdInk)
+                VStack(spacing: 0) {
+                    line("Sleep timer", left(at: now), on: sleep.setting != .off)
+                    line("Stopwatch", lap(extras.stopwatch.elapsed(at: now)), on: extras.stopwatch.running)
                 }
-                .font(.lcd(13 * m.unit))
-                .padding(.horizontal, 12 * m.unit)
-                .frame(height: m.row * 0.82)
-                .background(Theme.lcdTitle.opacity(0.7))
-                .overlay(alignment: .top) { Rectangle().fill(Theme.lcdRule).frame(height: 1) }
             }
         }
         .frame(width: m.body.width, height: m.body.height)
+    }
+
+    private func line(_ name: String, _ value: String, on: Bool) -> some View {
+        let m = metrics
+        return HStack {
+            Text(name)
+            Spacer()
+            Text(value)
+                .font(.lcd(17 * m.unit).monospacedDigit())
+                .foregroundStyle(on ? Theme.selection(accent) : Theme.lcdInk)
+        }
+        .font(.lcd(13 * m.unit))
+        .padding(.horizontal, 12 * m.unit)
+        .frame(height: m.row * 0.82)
+        .background(Theme.lcdTitle.opacity(0.7))
+        .overlay(alignment: .top) { Rectangle().fill(Theme.lcdRule).frame(height: 1) }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// The time left, or the setting while there is none to count.
+    private func left(at now: Date) -> String {
+        guard let seconds = sleep.left(at: now) else { return sleep.setting.title }
+        return clock(seconds.rounded(.up))
     }
 
     private func lap(_ seconds: TimeInterval) -> String {
@@ -706,17 +810,11 @@ private struct SnakeScreen: View {
     @ViewBuilder
     private func prompt(_ m: LCDMetrics) -> some View {
         if game.phase != .running {
-            VStack(spacing: 3 * m.unit) {
-                Text(game.phase == .over ? "Game over" : game.phase == .paused ? "Paused" : "Snake")
-                    .font(.lcd(17 * m.unit))
-                Text(game.phase == .over ? "Center to play again" : "Center to start · ◀◀ ▶▶ to turn")
-                    .font(.lcd(11.5 * m.unit, strong: false))
-                    .foregroundStyle(Theme.lcdSecondary)
-            }
-            .padding(.horizontal, 12 * m.unit)
-            .padding(.vertical, 8 * m.unit)
-            .background(Theme.lcdSurface)
-            .overlay(Rectangle().strokeBorder(Theme.lcdInk, lineWidth: 1.5))
+            GamePrompt(
+                title: game.phase == .over ? "Game over" : game.phase == .paused ? "Paused" : "Snake",
+                line: game.phase == .over ? "Center to play again" : "Center to start · ◀◀ ▶▶ to turn",
+                metrics: m
+            )
         }
     }
 }

@@ -18,6 +18,8 @@ enum class ExtraApp(val title: String) {
     photos("Photos"),
     clock("Clock"),
     snake("Snake"),
+    brick("Brick"),
+    quiz("Music Quiz"),
 }
 
 @Serializable
@@ -141,6 +143,10 @@ sealed interface Page {
     @Serializable @SerialName("icons")
     data class Icons(override val index: Int) : Page
 
+    /** Settings › EQ: the sound settings to choose from. */
+    @Serializable @SerialName("equalizer")
+    data class Equalizer(override val index: Int) : Page
+
     /** Settings › Labs: features that are not finished, each off until turned on. The app supplies the rows. */
     @Serializable @SerialName("labs")
     data class Labs(override val index: Int) : Page
@@ -156,6 +162,9 @@ sealed interface Page {
     /** A place on the listener's own music server. The app supplies the rows. */
     @Serializable @SerialName("server")
     data class Server(val place: ServerPlace, override val index: Int) : Page
+
+    @Serializable @SerialName("serverSearch")
+    data class ServerSearch(override val index: Int) : Page
 
     /**
      * The phone's own music library (Android's media store), played where it lies. On the iPhone
@@ -221,6 +230,7 @@ sealed interface Page {
         is Extra -> Extra(app)
         is Podcasts -> Podcasts(index)
         is PodcastSearch -> PodcastSearch(index)
+        is ServerSearch -> ServerSearch(index)
         is PodcastShow -> PodcastShow(show, index)
         is Search -> Search(index)
         is Playlists -> Playlists(index)
@@ -231,6 +241,7 @@ sealed interface Page {
         is ArtistInfo -> ArtistInfo(name)
         About -> About
         is Icons -> Icons(index)
+        is Equalizer -> Equalizer(index)
         is Labs -> Labs(index)
         is Watch -> Watch(index)
         is Cloud -> Cloud(path, index)
@@ -270,7 +281,7 @@ sealed interface Page {
             is Extras -> "Extras"
             is Extra -> app.title
             is Podcasts -> "Podcasts"
-            is PodcastSearch -> "Search"
+            is PodcastSearch, is ServerSearch -> "Search"
             is PodcastShow -> show.title
             is Search -> "Search"
             is Playlists -> "Playlists"
@@ -281,6 +292,7 @@ sealed interface Page {
             is ArtistInfo -> name
             About -> "About"
             is Icons -> "App icon"
+            is Equalizer -> "EQ"
             is Labs -> "Labs"
             is Watch -> "Apple Watch"
             is Cloud -> if (path.isEmpty()) "Nextcloud" else lastPathComponent(path)
@@ -317,18 +329,23 @@ data class NavigationState(
     val settings: PlayerSettings = PlayerSettings(),
 ) {
     companion object {
+        /**
+         * Where the app starts: what was playing, or else the first song. An episode or a part of a
+         * book is no song, and is shown only when it is what was playing.
+         */
         fun launch(
             demo: List<Track>,
             owned: List<Track>,
             savedCollection: CollectionKind?,
             checkpoint: PlaybackCheckpoint?,
             settings: PlayerSettings,
+            isEpisode: (Track) -> Boolean = { false },
         ): NavigationState {
             val collection = savedCollection ?: (if (owned.isEmpty()) CollectionKind.demo else CollectionKind.owned)
             val tracks = if (collection == CollectionKind.owned) owned else demo
             val selected = checkpoint?.let { saved ->
                 if (collection == saved.collection) tracks.firstOrNull { it.id == saved.trackID }?.id else null
-            } ?: tracks.firstOrNull()?.id
+            } ?: tracks.firstOrNull { !it.isAudiobook && !isEpisode(it) }?.id
             val page: Page = if (selected == null) Page.Home(index = 0) else Page.NowPlaying(seekMode = false)
             return NavigationState(
                 surface = Surface.player,
@@ -423,6 +440,9 @@ sealed interface MenuAction {
     data object OpenServer : MenuAction
     data object OpenMediaLibrary : MenuAction
     data object OpenIcons : MenuAction
+    data object OpenEqualizer : MenuAction
+    data class SetEqualizer(val preset: EqualizerPreset) : MenuAction
+    data object ToggleSoundCheck : MenuAction
     data object OpenLabs : MenuAction
     data object CycleHapticStrength : MenuAction
     data object OpenExtras : MenuAction
@@ -529,6 +549,8 @@ fun menuRows(page: Page, tracks: List<Track>, collection: CollectionKind, settin
             MenuRow("Wheel tint", settings.wheel.title, MenuAction.CycleWheel),
             MenuRow("Night dim", settings.dim.title, MenuAction.CycleDim),
             MenuRow("Position", if (settings.lowered) "Lower" else "Centered", MenuAction.TogglePosition),
+            MenuRow("EQ", settings.equalizer.title, MenuAction.OpenEqualizer),
+            MenuRow("Sound Check", if (settings.soundCheck) "On" else "Off", MenuAction.ToggleSoundCheck),
             MenuRow("Click sound", if (settings.clicks) "On" else "Off", MenuAction.ToggleClicks),
             MenuRow("Haptics", if (settings.haptics) "On" else "Off", MenuAction.ToggleHaptics),
             MenuRow("Haptic strength", settings.hapticStrength.title, MenuAction.CycleHapticStrength),
@@ -537,6 +559,7 @@ fun menuRows(page: Page, tracks: List<Track>, collection: CollectionKind, settin
             MenuRow("About", "›", MenuAction.OpenAbout),
             MenuRow("Labs", "›", MenuAction.OpenLabs),
         )
+        is Page.Equalizer -> EqualizerPreset.entries.map { MenuRow(it.title, if (it == settings.equalizer) "✓" else "", MenuAction.SetEqualizer(it)) }
         is Page.ImportMusic -> {
             val toggle = if (collection == CollectionKind.owned) "Open demo collection" else "Open my collection"
             // The iPhone says "Cloud" here when Apple Music is let in. Android has no such opt-in.
@@ -558,7 +581,7 @@ fun menuRows(page: Page, tracks: List<Track>, collection: CollectionKind, settin
             emptyList()
         is Page.Shelf, is Page.NowPlaying, is Page.Extra, is Page.Audiobooks, is Page.Audiobook, is Page.Podcasts,
         is Page.PodcastSearch, is Page.PodcastShow, is Page.Search, is Page.Playlists, is Page.Playlist, is Page.ArtistInfo,
-        Page.About, is Page.Cloud, is Page.Server, is Page.Icons, is Page.Labs, is Page.Watch, is Page.MediaLibrary, is Page.MediaPlaylist ->
+        Page.About, is Page.Cloud, is Page.Server, is Page.ServerSearch, is Page.Icons, is Page.Labs, is Page.Watch, is Page.MediaLibrary, is Page.MediaPlaylist ->
             emptyList()
         is Page.GenreMixes, is Page.MoodMixes, is Page.Mix ->
             emptyList()
@@ -796,6 +819,15 @@ private fun perform(state: NavigationState, action: MenuAction, tracks: List<Tra
         MenuAction.OpenServer -> NavStep(push(state, Page.Server(ServerPlace.root, index = 0)), plain)
         MenuAction.OpenMediaLibrary -> NavStep(push(state, Page.MediaLibrary(index = 0)), plain)
         MenuAction.OpenIcons -> NavStep(push(state, Page.Icons(index = 0)), plain)
+        MenuAction.OpenEqualizer -> NavStep(push(state, Page.Equalizer(index = state.settings.equalizer.ordinal)), plain)
+        is MenuAction.SetEqualizer -> {
+            state = state.copy(settings = state.settings.copy(equalizer = action.preset))
+            NavStep(state, plain)
+        }
+        MenuAction.ToggleSoundCheck -> {
+            state = state.copy(settings = state.settings.copy(soundCheck = !state.settings.soundCheck))
+            NavStep(state, plain)
+        }
         MenuAction.OpenLabs -> NavStep(push(state, Page.Labs(index = 0)), plain)
         MenuAction.CycleHapticStrength -> {
             state = state.copy(

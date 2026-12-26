@@ -5,6 +5,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -152,5 +153,72 @@ class QueueTests {
         assertEquals(TransportRequest.ShuffleAll, step.effect.transport)
         assertEquals(Page.NowPlaying(seekMode = false), step.state.page)
         assertNull(reduce(onMusic, NavCommand.Select, emptyList()).effect.transport, "nothing to shuffle, nothing plays")
+    }
+
+    @Test fun testWhatIsMadeReadyIsWhatPlaysNext() {
+        val songs = (1..5).map { sampleTrack(id = "t$it", title = "T$it", number = it).copy(available = it != 3) }
+        val list = songs + songs[0]
+        // The file of the fourth cannot be found.
+        val files = { track: Track -> if (track.id.rawValue == "t4") null else url(track) }
+        for (mode in listOf(RepeatMode.off, RepeatMode.all, RepeatMode.one)) {
+            for (start in listOf(0, 1, 4, 5)) {
+                val engine = ManualEngine()
+                val player = PlaybackController(engine)
+                player.play(list[start], url = url(list[start])!!, collection = CollectionKind.owned, at = start)
+                val ready = player.following(tracks = list, url = files, repeatMode = mode)
+                player.advanceAfterEnd(tracks = list, url = files, repeatMode = mode)
+                if (ready != null) {
+                    assertEquals(ready, engine.loadedURL, "$mode from $start")
+                    assertTrue(engine.isPlaying)
+                } else {
+                    assertEquals(url(list[start]), engine.loadedURL, "nothing else was to follow, $mode from $start")
+                }
+            }
+        }
+        // From the first: the second. From the second, past two that cannot play: the fifth.
+        val player = PlaybackController(ManualEngine())
+        assertNull(player.following(tracks = list, url = files), "nothing plays")
+        player.play(list[1], url = url(list[1])!!, collection = CollectionKind.owned, at = 1)
+        assertEquals(url(list[4]), player.following(tracks = list, url = files))
+        assertNull(player.following(tracks = list, url = files, repeatMode = RepeatMode.one))
+        assertNull(player.following(tracks = listOf(list[1]), url = files, repeatMode = RepeatMode.all), "one song going round")
+        assertNull(player.following(tracks = emptyList(), url = files, repeatMode = RepeatMode.all))
+    }
+
+    @Test fun testTheListComesBackAfterTheAppWasClosed() {
+        val songs = (1..5).map { sampleTrack(id = "t$it", title = "T$it", album = "One", number = it) }
+        val library = songs.associateBy { it.id }
+        val ids = songs.map { it.id }
+        // Shuffled, and saved to a file and back.
+        val playing = SavedQueue(tracks = listOf(ids[3], ids[0], ids[4]), source = listOf(ids[0], ids[3], ids[4]), index = 1)
+        val saved = storedJson.decodeFromString<SavedQueue>(storedJson.encodeToString(playing))
+        val back = assertNotNull(saved.restored(playing = ids[0], from = library))
+        assertEquals(listOf(ids[3], ids[0], ids[4]), back.tracks.map { it.id })
+        assertEquals(1, back.index)
+        assertEquals(listOf(ids[0], ids[3], ids[4]), back.source?.map { it.id })
+
+        // A song that is gone is left out, and the place moves with the one playing.
+        val fewer = library - ids[3]
+        val left = assertNotNull(saved.restored(playing = ids[0], from = fewer))
+        assertEquals(listOf(ids[0], ids[4]), left.tracks.map { it.id })
+        assertEquals(0, left.index)
+        assertEquals(listOf(ids[0], ids[4]), left.source?.map { it.id })
+
+        // The place was saved before the last skips: the song says where it is.
+        assertEquals(2, saved.restored(playing = ids[4], from = library)?.index)
+        // Something else was playing, or the song itself is gone.
+        assertNull(saved.restored(playing = ids[1], from = library))
+        assertNull(saved.restored(playing = ids[3], from = fewer))
+    }
+
+    @Test fun testASongListedTwiceComesBackAtItsPlace() {
+        val songs = (1..3).map { sampleTrack(id = "t$it", title = "T$it", album = "One", number = it) }
+        val library = songs.associateBy { it.id }
+        val ids = songs.map { it.id }
+        val saved = SavedQueue(tracks = listOf(ids[0], ids[1], ids[0], ids[2]), index = 2)
+        assertEquals(2, saved.restored(playing = ids[0], from = library)?.index)
+        val fewer = library - ids[1]
+        assertEquals(1, saved.restored(playing = ids[0], from = fewer)?.index)
+        assertNull(assertNotNull(saved.restored(playing = ids[0], from = library)).source)
     }
 }

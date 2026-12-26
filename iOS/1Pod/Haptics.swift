@@ -20,6 +20,8 @@ final class Haptics {
     private let fallbackPress = UIImpactFeedbackGenerator(style: .rigid)
     private var clickPlayers: [AVAudioPlayer] = []
     private var nextClick = 0
+    private var others = false
+    private var othersAsked: TimeInterval = 0
 
     init() {
         startEngine()
@@ -106,13 +108,24 @@ final class Haptics {
         ])
     }
 
-    /// The click from the player's own speaker. It mixes with the music and does not stop it.
+    /// The click from the player's own speaker. It mixes with the player's music and does not stop
+    /// it. Another app's music it would stop, so while that plays the wheel is silent.
     func click() {
-        guard !clickPlayers.isEmpty else { return }
+        guard !clickPlayers.isEmpty, !othersPlaying() else { return }
         let player = clickPlayers[nextClick]
         nextClick = (nextClick + 1) % clickPlayers.count
         player.currentTime = 0
         player.play()
+    }
+
+    /// Whether another app is playing, asked at most twice a second: the wheel clicks far oftener.
+    private func othersPlaying() -> Bool {
+        let now = CACurrentMediaTime()
+        if now - othersAsked > 0.5 {
+            others = AVAudioSession.sharedInstance().isOtherAudioPlaying
+            othersAsked = now
+        }
+        return others
     }
 
     // MARK: Engine
@@ -202,7 +215,8 @@ final class Haptics {
         for _ in 0..<4 {
             guard let player = try? AVAudioPlayer(data: wav, fileTypeHint: AVFileType.wav.rawValue) else { continue }
             player.volume = 0.6
-            player.prepareToPlay()
+            // Getting ready takes the sound over, which would stop another app's.
+            if !othersPlaying() { player.prepareToPlay() }
             clickPlayers.append(player)
         }
     }

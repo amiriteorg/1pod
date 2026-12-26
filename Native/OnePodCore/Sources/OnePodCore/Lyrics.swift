@@ -235,6 +235,7 @@ public func plainLyricLines(_ text: String) -> [String] {
     let unified = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
     var lines: [String] = []
     for raw in unified.components(separatedBy: "\n") {
+        if isHeaderTag(raw) { continue }
         let line = withoutTimeTags(raw).trimmingCharacters(in: .whitespacesAndNewlines)
         if !line.isEmpty {
             lines.append(line)
@@ -248,11 +249,19 @@ public func plainLyricLines(_ text: String) -> [String] {
 
 /// The line without the LRC time tags it starts with.
 private func withoutTimeTags(_ line: String) -> String {
-    var rest = Substring(line)
+    var rest = Substring(line).drop { $0.isWhitespace }
     while rest.first == "[", let close = rest.firstIndex(of: "]"), isTimeTag(rest[rest.index(after: rest.startIndex)..<close]) {
-        rest = rest[rest.index(after: close)...]
+        rest = rest[rest.index(after: close)...].drop { $0.isWhitespace }
     }
     return String(rest)
+}
+
+/// A line that says something about the lyrics and is not sung: "[ar:Queen]", "[offset:+500]".
+private func isHeaderTag(_ line: String) -> Bool {
+    let text = line.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard text.hasPrefix("["), text.hasSuffix("]"), let colon = text.firstIndex(of: ":") else { return false }
+    let name = text[text.index(after: text.startIndex)..<colon].lowercased()
+    return ["ar", "ti", "al", "au", "by", "re", "ve", "la", "offset", "length", "tool"].contains(name)
 }
 
 /// "mm:ss", "mm:ss.xx" or "mm:ss:xx", in ASCII digits.

@@ -49,8 +49,10 @@ public struct ResumePoints: Codable, Equatable, Sendable {
         point.position = position
         if duration.isFinite, duration > 0 { point.duration = duration }
         point.updatedMillis = atMillis
-        // Listening again to one that was heard makes it part heard once more.
-        if point.played, position >= Self.lead { point.played = false }
+        // Listening again to one that was heard makes it part heard once more. One that stays loaded
+        // at its end has not been started again.
+        let atEnd = point.duration > 0 && position >= point.duration - Self.tail
+        if point.played, position >= Self.lead, !atEnd { point.played = false }
         points[id.rawValue] = point
     }
 

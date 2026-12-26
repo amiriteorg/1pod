@@ -102,6 +102,7 @@ extension Page {
         case .extra(let app): return "extra/\(app.rawValue)"
         case .podcasts: return "podcasts"
         case .podcastSearch: return "podcasts/search"
+        case .serverSearch: return "server/search"
         case .podcastShow(let show, _): return "podcasts/\(show.feed)"
         case .search: return "search"
         case .playlists: return "playlists"
@@ -116,6 +117,7 @@ extension Page {
         case .mediaLibrary: return "media-library"
         case .mediaPlaylist(let ref, _): return "media-playlist/\(ref.id)"
         case .icons: return "icons"
+        case .equalizer: return "equalizer"
         case .labs: return "labs"
         case .watch: return "watch"
         case .nowPlaying: return "now"
@@ -153,6 +155,7 @@ struct LCDScreens: View {
         .frame(width: size.width, height: size.height, alignment: .top)
         .foregroundStyle(Theme.lcdInk)
         .overlay(alignment: .bottom) { bannerView(metrics) }
+        .overlay { letterView(metrics) }
         .onChange(of: page) { _, new in remember(new, metrics) }
         .onChange(of: model.notices) { show(model.notice) }
         .onAppear { show(model.notice) }
@@ -199,6 +202,12 @@ struct LCDScreens: View {
                     .fill(Theme.selection(model.navigation.settings.lcd))
                     .frame(width: 13 * m.unit, height: 13 * m.unit)
                     .accessibilityLabel(model.isPlaying ? "Playing" : "Paused")
+                if model.sleep.setting != .off {
+                    Image(systemName: "moon.fill")
+                        .font(.system(size: 9.5 * m.unit, weight: .bold))
+                        .foregroundStyle(Theme.lcdSecondary)
+                        .accessibilityLabel("Sleep timer on")
+                }
                 Spacer(minLength: 0)
                 if model.navigation.settings.clicks {
                     Circle()
@@ -245,6 +254,20 @@ struct LCDScreens: View {
                     results: model.podcasts.results.map { LCDRow(title: $0.title, hint: $0.author, thumb: .image(model.podcasts.cover(for: $0.feed))) },
                     note: model.podcasts.searching ? "Searching…"
                         : model.podcasts.searchNote.isEmpty ? "Turn the wheel to pick letters.\nPress the center to type one." : model.podcasts.searchNote,
+                    onQueryTap: { model.wantsKeyboard = true },
+                    onPick: { pick(result: $0) }
+                )
+            case .serverSearch(let index):
+                SearchScreen(
+                    metrics: m,
+                    accent: model.navigation.settings.lcd,
+                    placeholder: "Search the server",
+                    query: model.server.query,
+                    keyIndex: model.server.keyIndex,
+                    index: index,
+                    results: model.serverSearchRows,
+                    note: model.server.searching ? "Searching…"
+                        : model.server.searchNote.isEmpty ? "Artist, album or song.\nTurn the wheel to pick letters." : model.server.searchNote,
                     onQueryTap: { model.wantsKeyboard = true },
                     onPick: { pick(result: $0) }
                 )
@@ -463,6 +486,25 @@ struct LCDScreens: View {
     /// A tap on a search result: move the highlight there, then press the center.
     private func pick(result slot: Int) {
         model.pickSearchResult(slot)
+    }
+
+    // MARK: The letter a running list is at
+
+    private func letterView(_ m: LCDMetrics) -> some View {
+        Group {
+            if let letter = model.letter {
+                Text(letter)
+                    .font(.lcd(44 * m.unit))
+                    .foregroundStyle(Theme.lcdSurface)
+                    .frame(width: 74 * m.unit, height: 74 * m.unit)
+                    .background(Theme.lcdInk.opacity(0.86), in: RoundedRectangle(cornerRadius: 6 * m.unit))
+                    .padding(.top, m.title)
+                    .transition(.opacity)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.letter == nil)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     // MARK: Notices
@@ -899,8 +941,9 @@ private struct LyricsScreen: View {
                     .padding(.trailing, 2 * m.unit)
             }
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel("Lyrics")
+        .accessibilityValue(lyrics.isTimed && lyrics.lines.indices.contains(focus) ? lyrics.lines[focus].text : lyrics.lines.map(\.text).joined(separator: "\n"))
     }
 
 }

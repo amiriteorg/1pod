@@ -187,6 +187,25 @@ final class MusicServerTests: XCTestCase {
         XCTAssertEqual(try parseServerPlaylist(twice).get().map(\.id), ["s-1", "s-2", "s-1"])
     }
 
+    func testASearchFindsArtistsAlbumsAndSongs() throws {
+        let answer = Data("""
+        {"subsonic-response":{"status":"ok","version":"1.16.1","searchResult3":{
+          "artist":[{"id":"ar-1","name":"Night Ferry","albumCount":3}],
+          "album":[{"id":"al-1","name":"Night Bus","artist":"Ana Reis","year":2021,"songCount":9,"coverArt":"al-1"}],
+          "song":[
+            {"id":"s1","title":"Nightfall","artist":"Ana Reis","album":"Night Bus","track":2,"duration":201,"suffix":"flac","isDir":false},
+            {"id":"s2","title":"Nightfall","artist":"Ana Reis","album":"Night Bus","track":2,"duration":202,"suffix":"mp3","isDir":false},
+            {"id":"d1","title":"A folder","isDir":true}]}}}
+        """.utf8)
+        let found = try parseServerSearch(answer).get()
+        XCTAssertEqual(found.artists, [ServerArtist(id: "ar-1", name: "Night Ferry", albumCount: 3)])
+        XCTAssertEqual(found.albums.map(\.name), ["Night Bus"])
+        XCTAssertEqual(found.songs.map(\.id), ["s1"], "the copy is not listed again, and a folder is no song")
+        // With nothing found, Navidrome leaves all three out.
+        XCTAssertEqual(try parseServerSearch(Data(#"{"subsonic-response":{"status":"ok","searchResult3":{}}}"#.utf8)).get(), ServerFinds())
+        XCTAssertEqual(parseServerSearch(Data(#"{"subsonic-response":{"status":"failed","error":{"code":40,"message":"no"}}}"#.utf8)), .failure(.wrongPassword))
+    }
+
     func testASongFromTheServerBecomesATrackAndAFiledPath() throws {
         let song = ServerSong(id: "s/../3", title: "Shout: 12\" Version / Edit", artist: "Tears for Fears", album: "..", albumArtist: "", track: 3, disc: 2, seconds: 393, suffix: "flac", byteLength: 49, cover: nil)
         let track = try XCTUnwrap(serverTrack(song))

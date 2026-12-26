@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import app.onepod.core.ArtistInfo
 import app.onepod.core.EmbeddedArtwork
 import app.onepod.core.Page
+import app.onepod.core.ServerPlace
 import app.onepod.core.RecentItems
 import app.onepod.core.TrackID
 import app.onepod.core.nameKey
@@ -125,7 +126,22 @@ object SearchKeys {
 }
 
 val Page.isSearch: Boolean
-    get() = this is Page.Search || this is Page.PodcastSearch
+    get() = this is Page.Search || this is Page.PodcastSearch || this is Page.ServerSearch
+
+/** Whether a fast wheel runs through this page. Everywhere else a step is always one step. */
+internal val Page.isLongList: Boolean
+    get() = when (this) {
+        is Page.NowPlaying, is Page.Shelf, is Page.Extra, is Page.PodcastSearch, is Page.ServerSearch, is Page.Search, is Page.ArtistInfo, Page.About -> false
+        else -> true
+    }
+
+/** The pages whose rows run by name, where a letter says how far down the list is. */
+internal val Page.isSortedByName: Boolean
+    get() = when (this) {
+        is Page.Songs, is Page.Artists, is Page.Albums, is Page.Compilations, is Page.Genres, is Page.GenreSongs, is Page.Folders -> true
+        is Page.Server -> place.kind == ServerPlace.Kind.artists
+        else -> false
+    }
 
 /**
  * Decoded covers: the last ones used kept whatever happens, and more as memory allows. See

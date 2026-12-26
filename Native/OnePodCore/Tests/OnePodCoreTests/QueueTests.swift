@@ -139,4 +139,74 @@ final class QueueTests: XCTestCase {
         XCTAssertEqual(step.state.page, .nowPlaying(seekMode: false))
         XCTAssertNil(reduce(onMusic, .select, tracks: []).effect.transport, "nothing to shuffle, nothing plays")
     }
+
+    func testWhatIsMadeReadyIsWhatPlaysNext() throws {
+        var list = (1...5).map { sampleTrack(id: "t\($0)", title: "T\($0)", number: $0) }
+        list[2].available = false
+        list.append(list[0])
+        // The file of the fourth cannot be found.
+        let files: (Track) -> URL? = { $0.id.rawValue == "t4" ? nil : self.url($0) }
+        for mode in [RepeatMode.off, .all, .one] {
+            for start in [0, 1, 4, 5] {
+                let engine = ManualEngine()
+                let player = PlaybackController(engine: engine)
+                try player.play(list[start], url: XCTUnwrap(url(list[start])), collection: .owned, at: start)
+                let ready = player.following(tracks: list, url: files, repeatMode: mode)
+                try player.advanceAfterEnd(tracks: list, url: files, repeatMode: mode)
+                if let ready {
+                    XCTAssertEqual(engine.loadedURL, ready, "\(mode) from \(start)")
+                    XCTAssertTrue(engine.isPlaying)
+                } else {
+                    XCTAssertEqual(engine.loadedURL, url(list[start]), "nothing else was to follow, \(mode) from \(start)")
+                }
+            }
+        }
+        // From the first: the second. From the second, past two that cannot play: the fifth.
+        let player = PlaybackController(engine: ManualEngine())
+        XCTAssertNil(player.following(tracks: list, url: files), "nothing plays")
+        try player.play(list[1], url: XCTUnwrap(url(list[1])), collection: .owned, at: 1)
+        XCTAssertEqual(player.following(tracks: list, url: files), url(list[4]))
+        XCTAssertNil(player.following(tracks: list, url: files, repeatMode: .one))
+        XCTAssertNil(player.following(tracks: [list[1]], url: files, repeatMode: .all), "one song going round")
+        XCTAssertNil(player.following(tracks: [], url: files, repeatMode: .all))
+    }
+
+    func testTheListComesBackAfterTheAppWasClosed() throws {
+        let songs = (1...5).map { sampleTrack(id: "t\($0)", title: "T\($0)", album: "One", number: $0) }
+        let library = Dictionary(uniqueKeysWithValues: songs.map { ($0.id, $0) })
+        let ids = songs.map(\.id)
+        // Shuffled, and saved to a file and back.
+        let playing = SavedQueue(tracks: [ids[3], ids[0], ids[4]], source: [ids[0], ids[3], ids[4]], index: 1)
+        let saved = try JSONDecoder().decode(SavedQueue.self, from: JSONEncoder().encode(playing))
+        let back = try XCTUnwrap(saved.restored(playing: ids[0], from: library))
+        XCTAssertEqual(back.tracks.map(\.id), [ids[3], ids[0], ids[4]])
+        XCTAssertEqual(back.index, 1)
+        XCTAssertEqual(back.source?.map(\.id), [ids[0], ids[3], ids[4]])
+
+        // A song that is gone is left out, and the place moves with the one playing.
+        var fewer = library
+        fewer[ids[3]] = nil
+        let left = try XCTUnwrap(saved.restored(playing: ids[0], from: fewer))
+        XCTAssertEqual(left.tracks.map(\.id), [ids[0], ids[4]])
+        XCTAssertEqual(left.index, 0)
+        XCTAssertEqual(left.source?.map(\.id), [ids[0], ids[4]])
+
+        // The place was saved before the last skips: the song says where it is.
+        XCTAssertEqual(saved.restored(playing: ids[4], from: library)?.index, 2)
+        // Something else was playing, or the song itself is gone.
+        XCTAssertNil(saved.restored(playing: ids[1], from: library))
+        XCTAssertNil(saved.restored(playing: ids[3], from: fewer))
+    }
+
+    func testASongListedTwiceComesBackAtItsPlace() throws {
+        let songs = (1...3).map { sampleTrack(id: "t\($0)", title: "T\($0)", album: "One", number: $0) }
+        let library = Dictionary(uniqueKeysWithValues: songs.map { ($0.id, $0) })
+        let ids = songs.map(\.id)
+        let saved = SavedQueue(tracks: [ids[0], ids[1], ids[0], ids[2]], index: 2)
+        XCTAssertEqual(saved.restored(playing: ids[0], from: library)?.index, 2)
+        var fewer = library
+        fewer[ids[1]] = nil
+        XCTAssertEqual(saved.restored(playing: ids[0], from: fewer)?.index, 1)
+        XCTAssertNil(saved.restored(playing: ids[0], from: library)?.source)
+    }
 }

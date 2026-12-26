@@ -42,3 +42,30 @@ public func playOrder(_ list: [Track], from index: Int, shuffle: ShuffleMode) ->
     var rng = SystemRandomNumberGenerator()
     return playOrder(list, from: index, shuffle: shuffle, using: &rng)
 }
+
+/// The list being played, as it is kept for the next start. iOS closes apps that are not in use, and
+/// without this the song came back alone: next went on through the whole library.
+public struct SavedQueue: Codable, Equatable, Sendable {
+    /// In the order they play.
+    public var tracks: [TrackID]
+    /// The same songs in the order they were shown, so switching Shuffle off still puts them back.
+    public var source: [TrackID]?
+    /// Where in the list it was. A song listed twice needs it.
+    public var index: Int?
+
+    public init(tracks: [TrackID], source: [TrackID]? = nil, index: Int? = nil) {
+        self.tracks = tracks
+        self.source = source
+        self.index = index
+    }
+
+    /// The list again, as far as its songs are still here. Nothing when the song that comes back is
+    /// not in it: then it is not the list that song was playing from.
+    public func restored(playing current: TrackID, from library: [TrackID: Track]) -> (tracks: [Track], index: Int, source: [Track]?)? {
+        let kept = tracks.indices.filter { library[tracks[$0]] != nil }
+        let place = index.flatMap { index in kept.firstIndex { $0 == index && tracks[$0] == current } }
+            ?? kept.firstIndex { tracks[$0] == current }
+        guard let place else { return nil }
+        return (kept.compactMap { library[tracks[$0]] }, place, source.map { $0.compactMap { library[$0] } })
+    }
+}

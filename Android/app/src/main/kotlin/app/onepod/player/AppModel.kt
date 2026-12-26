@@ -35,6 +35,7 @@ import app.onepod.core.Audiobook
 import app.onepod.core.AudiobookBookmark
 import app.onepod.core.AudiobookBookmarks
 import app.onepod.core.BookKey
+import app.onepod.core.BookPlace
 import app.onepod.core.CloudItem
 import app.onepod.core.CollectionKind
 import app.onepod.core.DailyMix
@@ -72,8 +73,10 @@ import app.onepod.core.PlayerSettings
 import app.onepod.core.PlaylistsRow
 import app.onepod.core.PodcastEpisode
 import app.onepod.core.PodcastRef
+import app.onepod.core.QuizSong
 import app.onepod.core.RepeatMode
 import app.onepod.core.ResumePoints
+import app.onepod.core.SavedQueue
 import app.onepod.core.SensoryOutput
 import app.onepod.core.ServerPlace
 import app.onepod.core.ServerSong
@@ -81,6 +84,8 @@ import app.onepod.core.ServerStation
 import app.onepod.core.SessionAction
 import app.onepod.core.SessionCommand
 import app.onepod.core.ShuffleMode
+import app.onepod.core.SleepSetting
+import app.onepod.core.SleepTimer
 import app.onepod.core.SmartPlaylist
 import app.onepod.core.SongCopies
 import app.onepod.core.SongIndex
@@ -88,12 +93,14 @@ import app.onepod.core.Track
 import app.onepod.core.TrackID
 import app.onepod.core.TransportRequest
 import app.onepod.core.UserPlaylists
+import app.onepod.core.WheelSpin
 import app.onepod.core.AlbumMates
 import app.onepod.core.AudioFormat
 import app.onepod.core.audioDuration
 import app.onepod.core.audiobookKey
 import app.onepod.core.audiobookRelativePath
 import app.onepod.core.audiobookRowHint
+import app.onepod.core.bookmarkNoting
 import app.onepod.core.chapterIndex
 import app.onepod.core.chapterSkipTarget
 import app.onepod.core.coverCacheKey
@@ -107,6 +114,7 @@ import app.onepod.core.formatBookClock
 import app.onepod.core.groupAlbums
 import app.onepod.core.groupAudiobooks
 import app.onepod.core.importNotice
+import app.onepod.core.indexLetter
 import app.onepod.core.isStationList
 import app.onepod.core.listedTracks
 import app.onepod.core.localDay
@@ -117,11 +125,13 @@ import app.onepod.core.menuRows
 import app.onepod.core.newScratchFolder
 import app.onepod.core.nowPlayingInfo
 import app.onepod.core.playOrder
+import app.onepod.core.playedIntoNextChapter
 import app.onepod.core.playlistsRows
 import app.onepod.core.readMP4Chapters
 import app.onepod.core.readTags
 import app.onepod.core.recordPlay
 import app.onepod.core.reduce
+import app.onepod.core.resumePlace
 import app.onepod.core.sensoryOutputs
 import app.onepod.core.serverLibraryPath
 import app.onepod.core.serverTags
@@ -334,12 +344,32 @@ class AppModel(context: Context) {
      * The list that plays, in the order it plays: the list a song was chosen from, shuffled if
      * Shuffle is on. Null means the whole collection.
      */
-    var queue by mutableStateOf<List<Track>?>(null)
-        private set
+    var queue: List<Track>?
+        get() = playOrdered
+        private set(value) {
+            playOrdered = value
+            queueChanged = true
+        }
+    private var playOrdered by mutableStateOf<List<Track>?>(null)
 
     /** The same list in the order it was shown, so switching Shuffle off puts it back. */
-    private var queueSource by mutableStateOf<List<Track>?>(null)
+    private var queueSource: List<Track>? = null
+        set(value) {
+            field = value
+            queueChanged = true
+        }
+
+    /** The list has not been written down since it changed. */
+    private var queueChanged = false
+
+    /** The list of the last run, while songs of it may still come from the phone's music library. */
+    private var lastQueue: SavedQueue? = null
+    private val queueFile: File
     private var queueForNextPlay by mutableStateOf<List<Track>?>(null)
+
+    /** A song is in the list twice, so its place in it is written down at every skip. */
+    private var queueRepeats = false
+    private var savedIndex: Int? = null
 
     /** The shuffle a play asks for, whatever Settings says. Shuffle Songs shuffles even with Shuffle off. */
     private var shuffleForNextPlay: ShuffleMode? = null
@@ -405,9 +435,27 @@ class AppModel(context: Context) {
     private val engine: MediaEngine
     private val haptics = Haptics(app)
     private val system = SystemAudio(app)
+    private val soundCheck: SoundCheck
     private val audioDirectory: File
     private val session = PlaybackSession()
     private var seekIdle: Job? = null
+    val sleep = SleepTimer()
+
+    /** What the sleep timer is set to, for the views. The timer itself is not seen to change. */
+    var sleepSetting by mutableStateOf(SleepSetting.off)
+        private set
+
+    /** Steps of the wheel that have not made a whole step of the timer yet. */
+    private var sleepDebt = 0
+
+    /** The music was playing when the quiz began, and goes on when it is left. */
+    private var waitsForQuiz = false
+    private val spin = WheelSpin()
+
+    /** The letter a list running under the wheel is at. */
+    var letter by mutableStateOf<String?>(null)
+        private set
+    private var letterIdle: Job? = null
 
     private var shownNavigation by mutableStateOf(
         NavigationState(surface = Surface.player, page = Page.Home(0), collection = CollectionKind.demo, selectedTrackID = null),
@@ -415,7 +463,10 @@ class AppModel(context: Context) {
     var navigation: NavigationState
         get() = shownNavigation
         set(value) {
-            if (value.page.screen != shownNavigation.page.screen) PageClock.pageChanged()
+            if (value.page.screen != shownNavigation.page.screen) {
+                PageClock.pageChanged()
+                letter = null
+            }
             shownNavigation = value
         }
 
@@ -464,6 +515,9 @@ class AppModel(context: Context) {
     /** Goes up with each notice, so the same one given again is shown again. */
     var notices by mutableIntStateOf(0)
         private set
+
+    /** How many of them the display has shown. A display made anew does not show the last one again. */
+    internal var noticesShown = 0
     var showFileImporter by mutableStateOf(false)
     var showFolderImporter by mutableStateOf(false)
     var importAsAudiobook by mutableStateOf(false)
@@ -540,10 +594,12 @@ class AppModel(context: Context) {
         store = opened ?: LibraryStore.inMemory()
         libraryOpened = opened != null
         engine = MediaEngine(app)
-        extras = Extras(root, app)
+        soundCheck = SoundCheck(app, root)
+        extras = Extras(root, sound = ExoQuizSound(app)) { CameraFeed(app) }
         podcasts = PodcastLibrary(app, root)
         lookup = Lookup(app, root)
         historyFile = File(root, "history.json")
+        queueFile = File(root, "queue.json")
         mixesFile = File(root, "mixes.json")
         keptMixes = readJson(mixesFile) { DailyMixes.read(it) } ?: DailyMixes()
         playlistsFile = File(root, "playlists.json")
@@ -576,7 +632,10 @@ class AppModel(context: Context) {
             savedCollection = try { store.loadCollection() } catch (_: Exception) { null },
             checkpoint = checkpoint,
             settings = settings,
+            isEpisode = { podcasts.holds(it.id) },
         )
+        engine.gainFor = { url -> if (navigation.settings.soundCheck) soundCheck.gain(url) else 1f }
+        engine.equalizer = settings.equalizer
         // Only pick up where it left off when that track is in the collection on screen.
         // Otherwise the display would name one track while another one played.
         if (checkpoint != null && checkpoint.collection == navigation.collection) {
@@ -586,16 +645,13 @@ class AppModel(context: Context) {
             if (track != null && url != null) {
                 // A book's bookmark is saved while it plays and when the app goes to the background. The
                 // general place may be older, so for a book the bookmark says where to come back to.
-                val mark = if (track.isAudiobook) bookmarks[audiobookKey(track).storageKey] else null
-                if (mark != null && mark.isResumable) {
-                    val marked = track(mark.trackID, checkpoint.collection)
-                    val markedURL = marked?.let { fileURL(it) }
-                    if (marked != null && markedURL != null) {
-                        track = marked
-                        url = markedURL
-                        restored = PlaybackCheckpoint(checkpoint.collection, marked.id, mark.position, wasPlaying = false)
-                        navigation = navigation.copy(selectedTrackID = marked.id)
-                    }
+                val marked = if (track.isAudiobook) bookPlace(track, checkpoint.collection) else null
+                val markedURL = marked?.let { fileURL(it.first) }
+                if (marked != null && markedURL != null) {
+                    track = marked.first
+                    url = markedURL
+                    restored = PlaybackCheckpoint(checkpoint.collection, track.id, marked.second, wasPlaying = false)
+                    navigation = navigation.copy(selectedTrackID = track.id)
                 }
                 engine.setRate(if (track.isAudiobook) settings.audiobookSpeed.rate else 1.0f)
                 attempt { playback.restore(restored, track, url) }
@@ -606,6 +662,9 @@ class AppModel(context: Context) {
                     val key = audiobookKey(track)
                     audiobooks.firstOrNull { it.key == key }?.let { queue = it.tracks }
                     loadChapters(track)
+                } else {
+                    lastQueue = readJson(queueFile) { storedJson.decodeFromString(SavedQueue.serializer(), it) }
+                    bringBackQueue()
                 }
             }
         }
@@ -613,15 +672,34 @@ class AppModel(context: Context) {
         // with no sound is one in which the phone may put the app to sleep.
         engine.onEnded = { trackEnded() }
         engine.onChange = { refreshPlayback() }
+        engine.following = { fileToFollow() }
+        soundCheck.onMeasured = { url ->
+            if (engine.loadedURL == url && playback.track?.let(::isChecked) == true) engine.setGain(soundCheck.gain(url))
+        }
         engine.onStreamTitle = { title ->
             val said = (title ?: "").trim()
             if (said != radioTitle) {
+                // A station does not end, but its song has when it names the next.
+                if (said.isNotEmpty() && radioTitle.isNotEmpty() && sleepAfterTrack()) remotePause()
                 radioTitle = if (playback.track?.id?.isRadio == true || title == null) said else ""
                 publishNowPlaying()
             }
         }
         haptics.strength = settings.hapticStrength.scale.toFloat()
         extras.onGameEvent = { feel(it) }
+        // Songs that are on the phone: a stream takes too long to begin.
+        extras.quiz.songs = { tracks.filter { it.available }.map(::QuizSong) }
+        extras.quiz.place = { id -> resolve(id)?.let { fileURL(it) } }
+        extras.quiz.onSound = { starts ->
+            // What was playing waits while the quiz plays songs of its own, and then goes on.
+            if (starts && playback.engine.isPlaying) {
+                waitsForQuiz = true
+                remotePause()
+            } else if (!starts && waitsForQuiz) {
+                waitsForQuiz = false
+                remotePlay()
+            }
+        }
         podcasts.onDownloaded = { episode, show, file -> adopt(episode, show, file) }
         podcasts.onLabelsChanged = { owned = labelled(owned, podcasts) }
         lookup.onArrival = { publishNowPlaying() }
@@ -652,6 +730,7 @@ class AppModel(context: Context) {
         )
         (app as? Application)?.registerActivityLifecycleCallbacks(Foreground { inFront ->
             if (!inFront) {
+                extras.pause()
                 recordBookProgress(force = true)
                 // The place is kept, in case the app is closed while it is away.
                 playback.remember()
@@ -772,8 +851,12 @@ class AppModel(context: Context) {
     }
 
     fun send(command: NavCommand) {
-        // An open Extras app reads the wheel itself. MENU and play or pause still reach the player.
         val open = navigation.page
+        if (open is Page.Extra && open.app == ExtraApp.clock && command is NavCommand.Wheel) {
+            turnSleep(command.steps)
+            return
+        }
+        // An open Extras app reads the wheel itself. MENU and play or pause still reach the player.
         if (open is Page.Extra) {
             val feedback = extras.handle(open.app, command)
             if (feedback != null) {
@@ -812,6 +895,8 @@ class AppModel(context: Context) {
             if (navigation.settings.lookup) prefetchCovers() else lookup.stopFetching()
         }
         if (navigation.settings.shuffle != before.settings.shuffle) reorderQueue()
+        engine.equalizer = navigation.settings.equalizer
+        if (navigation.settings.soundCheck != before.settings.soundCheck) soundCheckChanged()
         haptics.strength = navigation.settings.hapticStrength.scale.toFloat()
         feel(step.effect.feedback, command, moved = step.state != before)
         when (if (step.effect.present != null && !canAddToLibrary()) null else step.effect.present) {
@@ -866,7 +951,7 @@ class AppModel(context: Context) {
             }
             when (val page = navigation.page) {
                 is Page.ArtistInfo -> if (navigation.settings.lookup) lookup.findArtist(page.name)
-                is Page.Cloud -> cloud.list(page.path)
+                is Page.Cloud -> cloud.list(page.path, fresh = forward)
                 is Page.Server -> server.list(page.place)
                 is Page.MediaLibrary -> phoneLibrary.refreshAuthorization()
                 is Page.Audiobook -> {
@@ -884,13 +969,116 @@ class AppModel(context: Context) {
         leaveSeekWhenIdle()
     }
 
-    fun wheelSteps(steps: Int) = send(NavCommand.Wheel(steps))
+    /** Steps turned on the wheel itself. Kept turning fast in a long list, each takes more rows. */
+    fun wheelSteps(steps: Int) {
+        val page = navigation.page
+        if (!page.isLongList) {
+            send(NavCommand.Wheel(steps))
+            return
+        }
+        send(NavCommand.Wheel(spin.rows(steps, rows(page).size, uptime())))
+        showLetter()
+    }
+
+    /**
+     * While a list runs under the wheel its rows go by too fast to read, so the letter they are at
+     * is shown over them, on the pages sorted by name. It goes when the wheel rests.
+     */
+    private fun showLetter() {
+        letterIdle?.cancel()
+        val page = navigation.page
+        if (spin.stride <= 1 || !page.isSortedByName) {
+            letter = null
+            return
+        }
+        letter = rows(page).getOrNull(page.index)?.let { indexLetter(it.title) }
+        letterIdle = task {
+            delay(600)
+            letter = null
+        }
+    }
+
+    // MARK: Sleep timer
+
+    private fun setSleep(setting: SleepSetting) {
+        sleep.set(setting, System.currentTimeMillis())
+        sleepSetting = setting
+    }
+
+    /** True when the song that ended was to be the last. The timer is off again then. */
+    private fun sleepAfterTrack(): Boolean {
+        val last = sleep.trackEnded()
+        sleepSetting = sleep.setting
+        return last
+    }
+
+    /** The wheel on Extras › Clock: two steps go on to the next setting, and the time starts again. */
+    private fun turnSleep(steps: Int) {
+        sleepDebt += steps
+        val by = sleepDebt / 2
+        if (by == 0) return
+        sleepDebt -= by * 2
+        val next = sleep.setting.stepped(by)
+        if (next == sleep.setting) {
+            sleepDebt = 0
+            feel(ExtraFeedback.bump)
+            return
+        }
+        setSleep(next)
+        feel(ExtraFeedback.tick)
+    }
+
+    /**
+     * Follows the timer as the sound moves: goes quiet over its last seconds, then stops the music.
+     * `went` is whether it was playing before now. A timer that ran out while nothing played is only
+     * put away, so it does not stop what is started the next day.
+     */
+    private fun followSleep(playing: Boolean, went: Boolean, position: Double) {
+        if (!playing) return
+        val now = System.currentTimeMillis()
+        if (sleep.isDue(now)) {
+            setSleep(SleepSetting.off)
+            // The level stays down until something plays again, so nothing is heard of the stop.
+            if (went) {
+                remotePause()
+                return
+            }
+        }
+        engine.level = sleep.level(now).toFloat()
+        // For a book in one file, the song that ends is the chapter.
+        if (sleep.setting == SleepSetting.endOfTrack && went) {
+            val chapters = playback.track?.let { chaptersCache[it.id] } ?: return
+            if (playedIntoNextChapter(elapsed, position, chapters) && sleepAfterTrack()) remotePause()
+        }
+    }
+
+    // MARK: Sound Check
+
+    /** Whether Sound Check is about this track: songs, in files. Speech is made to one loudness already. */
+    private fun isChecked(track: Track): Boolean =
+        navigation.settings.soundCheck && !track.isAudiobook && !podcasts.holds(track.id) && !track.id.isRadio
+
+    private fun soundCheckChanged() {
+        val track = playback.track ?: return
+        val url = engine.loadedURL ?: return
+        engine.setGain(if (isChecked(track)) soundCheck.gain(url) else 1f)
+        val list = playingList
+        measureLoudness(list.indexOfFirst { it.id == track.id }.takeIf { it >= 0 }, list)
+    }
+
+    /** Has the song playing and the next one measured, if they have not been. */
+    private fun measureLoudness(around: Int?, list: List<Track>) {
+        if (around == null || !navigation.settings.soundCheck) return
+        for (near in listOfNotNull(list.getOrNull(around), list.getOrNull(around + 1))) {
+            if (isChecked(near)) fileURL(near)?.let(soundCheck::measure)
+        }
+    }
 
     // MARK: Lists
 
     /** The rows a list page shows. Podcast pages are filled from the podcast store. */
     fun rows(page: Page): List<LCDRow> = when (page) {
-        is Page.Podcasts -> listOf(LCDRow(title = "Search", hint = "›")) + podcasts.subscriptions.map { show ->
+        is Page.Podcasts -> listOf(LCDRow(title = "Search", hint = "›")) + podcasts.shows.map { show ->
             val new = unheardEpisodes(show.feed)
             LCDRow(title = show.title, hint = if (new > 0) "$new new" else "›", thumb = LCDRow.Thumb.Image(podcasts.cover(show.feed)))
         }
@@ -940,7 +1128,7 @@ class AppModel(context: Context) {
             LCDRow(title = it.title, hint = if (it.set == iconSet) "✓" else "", thumb = LCDRow.Thumb.Image(AppIcons.preview(app, it.key)))
         }
         is Page.Labs -> listOf(LCDRow(title = "Lyrics", hint = if (navigation.settings.lyricsServer == null) "Off" else "On"))
-        is Page.PodcastSearch, is Page.Search, is Page.ArtistInfo, Page.About -> emptyList()
+        is Page.PodcastSearch, is Page.ServerSearch, is Page.Search, is Page.ArtistInfo, Page.About -> emptyList()
         else -> menuRows(page, tracks, navigation.collection, navigation.settings).map { LCDRow(title = it.title, hint = it.hint) }
     }
 
@@ -1037,6 +1225,45 @@ class AppModel(context: Context) {
     /** The list Now Playing counts through and that next and previous walk. */
     val playingList: List<Track> get() = queue ?: tracks
 
+    /**
+     * Brings back the list that was playing when the app was closed. The phone's music library is
+     * read a moment after the start, so a list with songs of it is brought back again then.
+     */
+    private fun bringBackQueue() {
+        val saved = lastQueue ?: return
+        lastQueue = null
+        val current = playback.track
+        if (queueChanged || current == null) return
+        val phone = if (navigation.settings.mediaLibrary) phoneLibrary.tracks else emptyList()
+        val library = (if (navigation.collection == CollectionKind.owned) phone + owned else demo).associateBy { it.id }
+        val back = saved.restored(playing = current.id, from = library)
+        if (back != null) {
+            queue = back.tracks
+            queueSource = back.source
+            playback.moved(back.index)
+        }
+        if (navigation.settings.mediaLibrary && !phoneLibrary.loaded && saved.tracks.any { it.isFromPhoneLibrary && it !in library }) lastQueue = saved
+        // A list that is not the one playing is let go, so it cannot come back at a later start.
+        queueChanged = back == null && lastQueue == null
+    }
+
+    /** Writes the list down when it has changed, for the next start. Nothing is kept for the whole library. */
+    private fun saveQueue() {
+        if (!queueChanged && !(queueRepeats && playback.listIndex != savedIndex)) return
+        queueChanged = false
+        lastQueue = null
+        savedIndex = playback.listIndex
+        val queue = queue
+        if (queue == null) {
+            queueRepeats = false
+            queueFile.delete()
+            return
+        }
+        queueRepeats = queue.map { it.id }.toSet().size < queue.size
+        val saved = SavedQueue(tracks = queue.map { it.id }, source = queueSource?.map { it.id }, index = savedIndex)
+        writeJson(queueFile) { storedJson.encodeToString(SavedQueue.serializer(), saved) }
+    }
+
     private fun play(track: Track, list: List<Track>) {
         queueForNextPlay = list
         send(NavCommand.Play(track.id))
@@ -1069,6 +1296,7 @@ class AppModel(context: Context) {
         val order = playOrder(source, shown, navigation.settings.shuffle)
         queue = order.tracks
         playback.moved(order.index)
+        saveQueue()
         publishNowPlaying()
     }
 
@@ -1286,9 +1514,17 @@ class AppModel(context: Context) {
 
     /** The text the system keyboard is typing into: whichever search is on screen. */
     var typedQuery: String
-        get() = if (navigation.page is Page.PodcastSearch) podcasts.query else songQuery
+        get() = when (navigation.page) {
+            is Page.PodcastSearch -> podcasts.query
+            is Page.ServerSearch -> server.query
+            else -> songQuery
+        }
         set(value) {
-            if (navigation.page is Page.PodcastSearch) podcasts.query = value else songQuery = value
+            when (navigation.page) {
+                is Page.PodcastSearch -> podcasts.query = value
+                is Page.ServerSearch -> server.query = value
+                else -> songQuery = value
+            }
         }
 
     // MARK: Covers
@@ -1375,8 +1611,8 @@ class AppModel(context: Context) {
                     pressFeedback()
                     if (index == 0) {
                         open(Page.PodcastSearch(index = 0))
-                    } else if (index - 1 in podcasts.subscriptions.indices) {
-                        openShow(podcasts.subscriptions[index - 1].ref)
+                    } else {
+                        podcasts.shows.getOrNull(index - 1)?.let { openShow(it.ref) }
                     }
                 } else {
                     moveRow(steps, rows(navigation.page).size)
@@ -1409,6 +1645,19 @@ class AppModel(context: Context) {
                     podcasts.query, { podcasts.query = it }, podcasts.keyIndex, { podcasts.keyIndex = it }, podcasts.results.size,
                 )
                 if (picked != null && picked in podcasts.results.indices) openShow(podcasts.results[picked].ref)
+                return true
+            }
+
+            is Page.ServerSearch -> {
+                val picked = searchInput(
+                    page.index, steps, isSelect, turnedWheel,
+                    server.query, { server.query = it }, server.keyIndex, { server.keyIndex = it }, server.results.size,
+                )
+                when (val found = picked?.let { server.results.getOrNull(it) }) {
+                    is ServerEntry.Place -> perform(ServerAction.Open(found.place), ServerPlace.root)
+                    is ServerEntry.Song -> playServer(found.song, server.results.filterIsInstance<ServerEntry.Song>().map { it.song })
+                    is ServerEntry.Station, null -> {}
+                }
                 return true
             }
 
@@ -1704,6 +1953,7 @@ class AppModel(context: Context) {
         wantsKeyboard = false
         val found = when (navigation.page) {
             is Page.PodcastSearch -> podcasts.results.size
+            is Page.ServerSearch -> server.results.size
             is Page.Search -> songResults.size
             else -> return
         }
@@ -1825,6 +2075,7 @@ class AppModel(context: Context) {
         data class AskDeletePlaylist(val id: String) : SongAction
         data class MarkPlayed(val played: Boolean) : SongAction
         data class MarkFinished(val finished: Boolean) : SongAction
+        data object CycleSleep : SongAction
         data object Confirm : SongAction
         data object Cancel : SongAction
     }
@@ -1913,6 +2164,8 @@ class AppModel(context: Context) {
             val finished = bookmarks[audiobookKey(held.first()).storageKey]?.finished == true
             entries.add(Entry(LCDRow(title = if (finished) "Mark as Not Finished" else "Mark as Finished"), SongAction.MarkFinished(!finished)))
         }
+        // Opened on Now Playing, the menu is also about how long it plays.
+        if (from is Page.NowPlaying) entries.add(Entry(LCDRow(title = "Sleep Timer", hint = sleepSetting.title), SongAction.CycleSleep))
         if (held.all(::deletable)) {
             val title = if (held.size == 1) "Delete from Phone" else if (book) "Delete Book from Phone" else "Delete Album from Phone"
             entries.add(Entry(LCDRow(title = title), SongAction.AskDelete))
@@ -1999,6 +2252,7 @@ class AppModel(context: Context) {
                 saveResumePoints()
                 leaveMenu()
             }
+            SongAction.CycleSleep -> setSleep(sleep.setting.next)
             is SongAction.MarkFinished -> {
                 heldTracks.firstOrNull()?.let { first ->
                     if (action.finished) {
@@ -2091,6 +2345,7 @@ class AppModel(context: Context) {
         // What was added keeps its place if Shuffle is switched afterwards.
         queueSource = null
         playback.moved(if (at - 1 >= 0) at - 1 else null)
+        saveQueue()
         notice = if (list.size == 1) "${list[0].title} plays next" else "${list.size} songs play next"
         publishNowPlaying()
     }
@@ -2160,7 +2415,7 @@ class AppModel(context: Context) {
     }
 
     private sealed interface AudiobookDetailAction {
-        data class Resume(val mark: AudiobookBookmark) : AudiobookDetailAction
+        data class Resume(val place: BookPlace) : AudiobookDetailAction
         data class PlayPart(val track: Track, val at: Double) : AudiobookDetailAction
         data object Nothing : AudiobookDetailAction
     }
@@ -2204,11 +2459,10 @@ class AppModel(context: Context) {
         val book = audiobooks.firstOrNull { it.key == key }
         if (book == null || book.tracks.isEmpty()) return listOf(Entry(LCDRow(title = "Book not found"), AudiobookDetailAction.Nothing))
         val entries = mutableListOf<Entry<AudiobookDetailAction>>()
-        val mark = bookmarks[key.storageKey]
-        if (mark != null && mark.isResumable && book.tracks.any { it.id == mark.trackID }) {
-            val part = book.tracks.indexOfFirst { it.id == mark.trackID }
-            val hint = if (book.tracks.size > 1 && part >= 0) "Part ${part + 1} · ${formatBookClock(mark.position)}" else formatBookClock(mark.position)
-            entries.add(Entry(LCDRow(title = "Resume", hint = hint), AudiobookDetailAction.Resume(mark)))
+        val place = resumePlace(book, bookmarks[key.storageKey])
+        if (place != null) {
+            val clock = formatBookClock(place.position)
+            entries.add(Entry(LCDRow(title = "Resume", hint = if (book.tracks.size > 1) "Part ${place.part + 1} · $clock" else clock), AudiobookDetailAction.Resume(place)))
         }
         val single = book.tracks.singleOrNull()
         if (single != null) {
@@ -2223,11 +2477,8 @@ class AppModel(context: Context) {
                 entries.add(Entry(LCDRow(title = label, hint = if (length > 0) formatBookClock(length) else single.format.label), AudiobookDetailAction.PlayPart(single, 0.0)))
             }
         } else {
-            val currentSlot = mark?.let { m -> book.tracks.indexOfFirst { it.id == m.trackID } } ?: -1
             for ((slot, part) in book.tracks.withIndex()) {
-                val isCurrent = mark?.trackID == part.id && mark.isResumable
-                val isDone = currentSlot >= 0 && slot < currentSlot
-                val hint = if (isCurrent) "▶" else if (isDone) "✓" else part.format.label
+                val hint = if (place == null || slot > place.part) part.format.label else if (slot == place.part) "▶" else "✓"
                 entries.add(Entry(LCDRow(title = part.title, hint = hint), AudiobookDetailAction.PlayPart(part, 0.0)))
             }
         }
@@ -2238,12 +2489,24 @@ class AppModel(context: Context) {
         val book = audiobooks.firstOrNull { it.key == key } ?: return
         when (action) {
             is AudiobookDetailAction.Resume -> {
-                val target = book.tracks.firstOrNull { it.id == action.mark.trackID } ?: book.tracks.firstOrNull() ?: return
-                startAudiobook(target, book.tracks, action.mark.position)
+                val target = book.tracks.getOrNull(action.place.part) ?: return
+                startAudiobook(target, book.tracks, action.place.position)
             }
             is AudiobookDetailAction.PlayPart -> startAudiobook(action.track, book.tracks, action.at)
             AudiobookDetailAction.Nothing -> {}
         }
+    }
+
+    /**
+     * Where the book a track is part of goes on. A phone library that has not been read yet has no
+     * books, only the tracks asked for by name, so there the part the bookmark names stands alone.
+     */
+    private fun bookPlace(track: Track, collection: CollectionKind): Pair<Track, Double>? {
+        val key = audiobookKey(track)
+        val mark = bookmarks[key.storageKey] ?: return null
+        val book = audiobooks.firstOrNull { it.key == key }
+            ?: Audiobook(key = key, title = key.title, author = "", tracks = listOfNotNull(this.track(mark.trackID, collection)))
+        return resumePlace(book, mark)?.let { book.tracks[it.part] to it.position }
     }
 
     private fun startAudiobook(track: Track, list: List<Track>, time: Double) {
@@ -2305,7 +2568,7 @@ class AppModel(context: Context) {
         val key = audiobookKey(track).storageKey
         val position = playback.engine.position
         val length = if (playback.engine.duration > 0) playback.engine.duration else expectedDuration()
-        bookmarks = bookmarks + (key to AudiobookBookmark.of(track.id, position, length, now))
+        bookmarks = bookmarks + (key to bookmarkNoting(bookmarks[key], track.id, position, length, now))
         lastBookmarkSave = now
         saveBookmarks()
     }
@@ -2487,6 +2750,7 @@ class AppModel(context: Context) {
         if (navigation.collection == CollectionKind.owned && navigation.selectedTrackID == null) {
             navigation = navigation.copy(selectedTrackID = tracks.firstOrNull()?.id)
         }
+        bringBackQueue()
         followMovedMediaLibraryTracks()
         val playing = playback.track
         if (playing != null && playing.id.isFromPhoneLibrary && phoneLibrary.track(playing.id) == null) stopMediaLibraryPlayback()
@@ -2548,6 +2812,7 @@ class AppModel(context: Context) {
 
     private sealed interface ServerAction {
         data object Connect : ServerAction
+        data object Search : ServerAction
         data class Open(val place: ServerPlace) : ServerAction
         data class Play(val song: ServerSong) : ServerAction
         data class Tune(val station: ServerStation) : ServerAction
@@ -2561,6 +2826,7 @@ class AppModel(context: Context) {
     private fun serverEntries(place: ServerPlace): List<Entry<ServerAction>> {
         if (server.account == null) return listOf(Entry(LCDRow(title = "Connect to a music server", hint = "›"), ServerAction.Connect))
         val entries = mutableListOf<Entry<ServerAction>>()
+        if (place.kind == ServerPlace.Kind.root) entries.add(Entry(LCDRow(title = "Search", hint = "›"), ServerAction.Search))
         if ((place.kind == ServerPlace.Kind.album || place.kind == ServerPlace.Kind.playlist) && server.songs(place).isNotEmpty()) {
             entries.add(Entry(LCDRow(title = "Keep on this phone", hint = keepLine.hint(place.key) ?: "↓"), ServerAction.Keep))
         }
@@ -2586,6 +2852,7 @@ class AppModel(context: Context) {
             if (found.isEmpty()) {
                 entries.add(Entry(LCDRow(title = if (place.kind == ServerPlace.Kind.radio) "No stations on this server" else "Nothing here"), ServerAction.Nothing))
             }
+            server.failed[place.key]?.let { entries.add(Entry(LCDRow(title = "$it Press to retry."), ServerAction.Reload)) }
         } else {
             val line = server.failed[place.key]?.let { "$it Press to retry." } ?: "Loading…"
             entries.add(Entry(LCDRow(title = line), ServerAction.Reload))
@@ -2594,13 +2861,24 @@ class AppModel(context: Context) {
         return entries
     }
 
+    /** What a search on the server found, as rows. */
+    val serverSearchRows: List<LCDRow>
+        get() = server.results.map {
+            when (it) {
+                is ServerEntry.Place -> LCDRow(title = it.place.title, hint = it.hint)
+                is ServerEntry.Song -> LCDRow(title = it.song.title, hint = shownArtist(it.song.artist))
+                is ServerEntry.Station -> LCDRow(title = it.station.name)
+            }
+        }
+
     private fun perform(action: ServerAction, place: ServerPlace) {
         when (action) {
             ServerAction.Connect -> showServerSetup = true
+            ServerAction.Search -> open(Page.ServerSearch(index = 0))
             is ServerAction.Open -> {
                 val next = action.place
-                server.list(next)
-                openWhenReady(Page.Server(next, index = 0)) { server.entries(next) != null || server.failed[next.key] != null }
+                server.list(next, fresh = true)
+                openWhenReady(Page.Server(next, index = 0)) { next.key !in server.loading }
             }
             is ServerAction.Play -> playServer(action.song, server.songs(place))
             is ServerAction.Tune -> tune(action.station, server.stations(place))
@@ -2926,8 +3204,8 @@ class AppModel(context: Context) {
             is CloudAction.AddFolder -> addCloudFolder(action.path)
             is CloudAction.Open -> {
                 val item = action.item
-                cloud.list(item.path)
-                openWhenReady(Page.Cloud(item.path, index = 0)) { cloud.listings[item.path] != null || item.path in cloud.failed }
+                cloud.list(item.path, fresh = true)
+                openWhenReady(Page.Cloud(item.path, index = 0)) { item.path !in cloud.loading }
             }
             is CloudAction.Play -> playCloud(action.item, (cloud.listings[path] ?: emptyList()).filter { !it.isFolder })
             is CloudAction.Reload -> cloud.list(action.path, force = true)
@@ -2955,7 +3233,7 @@ class AppModel(context: Context) {
     /** A file on the server as a track. Its tags are read once it is on the phone. */
     private fun cloudTrack(item: CloudItem, file: File): Track? {
         val id = TrackID.of("cloud-" + cloud.stableName(item.path)) ?: return null
-        cloudTracks[id.rawValue]?.let { return it.first }
+        cloudTracks[id.rawValue]?.let { if (it.second == item) return it.first }
         val described = describeTrack(item.path, readTags(file))
         val track = Track(
             id = id,
@@ -3062,10 +3340,11 @@ class AppModel(context: Context) {
         cloudJob = task {
             val scratch = newScratchFolder(within = importScratch)
             try {
-                val files = cloud.everything(under = path)
+                val found = cloud.everything(under = path)
+                val files = found.files
                 if (!isActive) return@task
                 if (files.isEmpty()) {
-                    notice = "No audio files in that folder."
+                    notice = if (found.missed > 0) "Could not reach ${cloud.host}." else "No audio files in that folder."
                     return@task
                 }
                 // Paths are kept from the chosen folder down, so albums stay in their folders.
@@ -3114,7 +3393,9 @@ class AppModel(context: Context) {
                 owned = labelled(attempt { store.ownedTracks() } ?: owned, podcasts)
                 if (!isActive) return@task
                 val report = ImportReport(results)
-                notice = importNotice(report)
+                notice = importNotice(report) +
+                    (if (found.missed > 0) " · ${found.missed} ${if (found.missed == 1) "folder" else "folders"} could not be read" else "") +
+                    (if (found.more) " · There is more. Add the folders inside it one by one." else "")
                 // Songs opens when the listener is still where the folder was picked, as after a
                 // picker import. Anywhere else they are left to what they are doing.
                 if (navigation.page.screen == entry.job.screen) showImported(report)
@@ -3194,6 +3475,7 @@ class AppModel(context: Context) {
             else -> "LOCAL"
         }
         if (from != source) source = from
+        followSleep(playback.engine.isPlaying, went = isPlaying, position = playback.engine.position)
         val playing = playback.engine.isPlaying
         val position = playback.engine.position
         val length = if (playback.engine.duration > 0) playback.engine.duration else expectedDuration()
@@ -3222,6 +3504,11 @@ class AppModel(context: Context) {
         if (engine.failed && track != null && track.id.isFromPhoneLibrary && streamFailure != track.id) {
             streamFailure = track.id
             notice = "Could not play ${track.title} from Phone music."
+        }
+        // Nor does a file of a kind this phone has no decoder for sit there without a word.
+        if (engine.failed && track != null && engine.loadedURL?.startsWith("file:") == true && streamFailure != track.id) {
+            streamFailure = track.id
+            notice = "Could not play ${track.title}."
         }
     }
 
@@ -3577,6 +3864,8 @@ class AppModel(context: Context) {
     }
 
     private fun handleSession(command: SessionCommand) {
+        // A call or the headphones going stops the quiz's own songs too, which the session does not know of.
+        if (command == SessionCommand.InterruptionBegan || command is SessionCommand.RouteDeviceRemoved) extras.quiz.pause()
         when (val action = session.handle(command)) {
             SessionAction.Play -> remotePlay()
             SessionAction.Pause -> remotePause()
@@ -3597,6 +3886,8 @@ class AppModel(context: Context) {
     }
 
     private fun remotePlay() {
+        // Started from the headphones or the lock screen, the music does not play over the quiz.
+        extras.quiz.pause()
         if (playback.engine.isPlaying) {
             syncSession()
             return
@@ -3649,6 +3940,16 @@ class AppModel(context: Context) {
         publishNowPlaying()
     }
 
+    /**
+     * The song to have ready when the one playing ends, for no silence between the songs of an
+     * album. Books and episodes keep their place at the very end, so the player stays on them.
+     */
+    private fun fileToFollow(): String? {
+        val track = playback.track ?: return null
+        if (track.isAudiobook || podcasts.holds(track.id) || sleep.setting == SleepSetting.endOfTrack) return null
+        return playback.following(playingList, { fileURL(it) }, navigation.settings.repeatMode)
+    }
+
     private fun trackEnded() {
         stayAwake()
         val playing = playback.track
@@ -3673,6 +3974,9 @@ class AppModel(context: Context) {
             resumePoints = resumePoints.finished(endedTrack.id, System.currentTimeMillis())
             saveResumePoints()
         }
+        // The timer waited for this song. The next is made ready, unheard, for whenever Play is pressed.
+        val wasLast = sleepAfterTrack()
+        if (wasLast) engine.level = 0f
         val ended = Pair(playback.track?.id, playback.listIndex)
         // Books and episodes are not repeated: one heard to its end is finished.
         val spoken = endedTrack?.let { it.isAudiobook || podcasts.holds(it.id) } ?: false
@@ -3691,6 +3995,7 @@ class AppModel(context: Context) {
         }
         navigation = navigation.copy(selectedTrackID = playback.track?.id ?: navigation.selectedTrackID)
         if (bookEnded && endedTrack != null) finishBook(endedTrack)
+        if (wasLast) playback.pause()
         persistPlayback()
         syncSession()
         publishNowPlaying()
@@ -3700,6 +4005,7 @@ class AppModel(context: Context) {
 
     private fun persistPlayback() {
         attempt { store.saveCheckpoint(playback.checkpoint) }
+        saveQueue()
         refreshPlayback()
     }
 
@@ -3726,6 +4032,7 @@ class AppModel(context: Context) {
         if (!gate.pass(info, extra, uptime())) return
         system.update(info, cover, index, list.size, live = track.id.isRadio)
         warmCovers(index, list)
+        measureLoudness(index, list)
     }
 
     /**

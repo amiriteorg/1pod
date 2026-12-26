@@ -75,8 +75,9 @@ fun musicServerURL(typed: String): String? {
     parts.query = null
     parts.fragment = null
     var path = parts.path
+    while (SwiftText.hasSuffix(path, "/")) path = path.dropLast(1)
     // The address bar of the server's own web player ends in one of these.
-    for (tail in listOf("/app/", "/app", "/rest", "/login")) {
+    for (tail in listOf("/app", "/rest", "/login")) {
         if (SwiftText.hasSuffix(path.lowercase(), tail)) path = path.dropLast(tail.length)
     }
     while (SwiftText.hasSuffix(path, "/")) path = path.dropLast(1)
@@ -401,6 +402,23 @@ fun distinctAlbumSongs(songs: List<ServerSong>): List<ServerSong> {
         kept.add(song)
     }
     return kept
+}
+
+/** What a search on the server found, the best first in each. */
+data class ServerFinds(
+    val artists: List<ServerArtist> = emptyList(),
+    val albums: List<ServerAlbum> = emptyList(),
+    val songs: List<ServerSong> = emptyList(),
+)
+
+fun parseServerSearch(data: ByteArray): ServerResult<ServerFinds> = open(data) { body ->
+    val found = body.requiredObject("searchResult3")
+    // A song kept in two folders is found twice, and is listed once, as in its album.
+    ServerFinds(
+        artists = (found.optionalArray("artist")?.map(::artistBody) ?: emptyList()).mapNotNull { it.value },
+        albums = (found.optionalArray("album")?.map(::albumBody) ?: emptyList()).mapNotNull { it.value },
+        songs = distinctAlbumSongs((found.optionalArray("song")?.map(::songBody) ?: emptyList()).mapNotNull { it.value }),
+    )
 }
 
 fun parseServerPlaylists(data: ByteArray): ServerResult<List<ServerPlaylist>> = open(data) { body ->
@@ -1065,15 +1083,15 @@ internal object ReplyJSON {
 
 /**
  * Swift's `Loose`: text as it is, a whole number as its digits, any other number cut to a whole
- * one, anything else empty. Where the Swift would stop on a number past Int64's range, this
- * takes the nearest Int64.
+ * one, anything else empty. A number past what a count can hold, Int64's range, is no count: empty.
  */
 private fun loose(value: JsonElement): String = when (value) {
     is JsonNull -> ""
     is JsonPrimitive -> when {
         value.isString -> if (value.content == ReplyJSON.invalid) "" else value.content
         value.content == "true" || value.content == "false" -> ""
-        else -> ReplyJSON.integral(value.content)?.toString() ?: ReplyJSON.double(value.content)?.toLong()?.toString() ?: ""
+        else -> ReplyJSON.integral(value.content)?.toString()
+            ?: ReplyJSON.double(value.content)?.takeIf { it >= -9223372036854775808.0 && it < 9223372036854775808.0 }?.toLong()?.toString() ?: ""
     }
     else -> ""
 }

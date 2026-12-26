@@ -38,6 +38,10 @@ final class ShufflePlayer {
     @ObservationIgnored private let engine = WatchEngine()
     @ObservationIgnored private lazy var controller = PlaybackController(engine: engine)
     @ObservationIgnored private let speech = AVSpeechSynthesizer()
+    @ObservationIgnored private let voice = Voice()
+    /// What a call, or headphones taken away, does to the sound: the same rules as on the phone.
+    @ObservationIgnored private var session = PlaybackSession()
+    @ObservationIgnored private var keeping: Task<Void, Never>?
     @ObservationIgnored private let link: PhoneLink
     @ObservationIgnored private let songsFile: URL
     @ObservationIgnored private let stateFile: URL
@@ -85,6 +89,13 @@ final class ShufflePlayer {
             songs = kept.filter { FileManager.default.fileExists(atPath: file(for: $0).path) }
         }
         engine.volume = Float(volume)
+        speech.delegate = voice
+        voice.onQuiet = { [weak self] in
+            Task { @MainActor in
+                guard let self, self.voice.speaking == nil else { return }
+                self.engine.volume = Float(self.volume)
+            }
+        }
         engine.onEnd = { [weak self] in Task { @MainActor in self?.songEnded() } }
         cued = current.flatMap { id in songs.first { $0.id.rawValue == id } }
         arrange(keeping: cued)
@@ -94,6 +105,7 @@ final class ShufflePlayer {
         link.onSong = { [weak self] track, url in self?.arrived(track, at: url) }
         link.start()
         installRemoteCommands()
+        listenToSession()
     }
 
     /// The song playing, or the one Play starts from. Kept here, not read from the controller,
@@ -324,18 +336,41 @@ final class ShufflePlayer {
         }
     }
 
+    /// A call or Siri takes the sound, and headphones may go: the system pauses the song without
+    /// telling the player, which has to show it, keep its place, and open the session again.
+    private func listenToSession() {
+        let center = NotificationCenter.default
+        center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            let began = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue
+            let options = AVAudioSession.InterruptionOptions(rawValue: note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+            MainActor.assumeIsolated { self?.heard(began ? .interruptionBegan : .interruptionEnded(shouldResume: options.contains(.shouldResume))) }
+        }
+        center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+            let gone = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
+            let before = (note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription)?.outputs.first?.portType.rawValue
+            MainActor.assumeIsolated { if gone { self?.heard(routeCommand(reason: .oldDeviceUnavailable, previousPort: before, currentPort: nil)) } }
+        }
+    }
+
+    private func heard(_ command: SessionCommand) {
+        session.notePlayback(isPlaying: playing)
+        let action = session.handle(command)
+        if action == .pause, playing {
+            sessionActive = false
+            pause()
+        } else if action == .play, position != .off {
+            play()
+        }
+    }
+
     private func say(_ text: String) {
         speech.stopSpeaking(at: .immediate)
         let utterance = AVSpeechUtterance(string: text)
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate
         // The song goes quiet under the voice and comes back after it.
         engine.volume = Float(volume) * 0.25
+        voice.speaking = ObjectIdentifier(utterance)
         speech.speak(utterance)
-        Task { [weak self] in
-            while self?.speech.isSpeaking == true { try? await Task.sleep(for: .milliseconds(200)) }
-            guard let self else { return }
-            self.engine.volume = Float(self.volume)
-        }
     }
 
     // MARK: Songs from the phone
@@ -415,6 +450,22 @@ final class ShufflePlayer {
         playing = engine.isPlaying
         publishNowPlaying()
         save()
+        keepPlaceWhilePlaying()
+    }
+
+    /// The watch may end the app at any time, so where a book is gets kept while it plays, not only
+    /// when it is paused.
+    private func keepPlaceWhilePlaying() {
+        keeping?.cancel()
+        guard playing, engine.duration >= 600 else { return }
+        keeping = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(20))
+                guard !Task.isCancelled, let self, self.engine.isPlaying else { return }
+                self.keepPlace()
+                self.save()
+            }
+        }
     }
 
     private func save() {
@@ -461,6 +512,26 @@ final class ShufflePlayer {
             MPNowPlayingInfoPropertyElapsedPlaybackTime: engine.position,
             MPNowPlayingInfoPropertyPlaybackRate: playing ? 1.0 : 0.0,
         ]
+    }
+}
+
+/// Hears when the voice is done. Asked whether it is speaking, the synthesizer says no until it has
+/// begun, a tenth of a second or so after it was told to.
+private final class Voice: NSObject, AVSpeechSynthesizerDelegate {
+    /// What was said last. An earlier line cut off by it is not the end of the speaking.
+    var speaking: ObjectIdentifier?
+    var onQuiet: (() -> Void)?
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) { done(utterance) }
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) { done(utterance) }
+
+    private func done(_ utterance: AVSpeechUtterance) {
+        let id = ObjectIdentifier(utterance)
+        DispatchQueue.main.async {
+            guard self.speaking == id else { return }
+            self.speaking = nil
+            self.onQuiet?()
+        }
     }
 }
 

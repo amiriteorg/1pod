@@ -11,6 +11,8 @@ public enum ExtraApp: String, Codable, Equatable, Sendable, CaseIterable {
     case photos
     case clock
     case snake
+    case brick
+    case quiz
 
     public var title: String {
         switch self {
@@ -18,6 +20,8 @@ public enum ExtraApp: String, Codable, Equatable, Sendable, CaseIterable {
         case .photos: return "Photos"
         case .clock: return "Clock"
         case .snake: return "Snake"
+        case .brick: return "Brick"
+        case .quiz: return "Music Quiz"
         }
     }
 }
@@ -65,6 +69,8 @@ public enum Page: Equatable, Codable, Sendable {
     case about
     /// The app icons to choose from. The app supplies the rows.
     case icons(index: Int)
+    /// Settings › EQ: the sound settings to choose from.
+    case equalizer(index: Int)
     /// Settings › Labs: features that are not finished, each off until turned on. The app supplies the rows.
     case labs(index: Int)
     /// Settings › Labs › Apple Watch: what is on the watch, each to take off. The app supplies the rows.
@@ -73,6 +79,7 @@ public enum Page: Equatable, Codable, Sendable {
     case cloud(String, index: Int)
     /// A place on the listener's own music server. The app supplies the rows.
     case server(ServerPlace, index: Int)
+    case serverSearch(index: Int)
     /// The iPhone's own iTunes / Music library of owned, DRM-free music (and optional cloud playback).
     case mediaLibrary(index: Int)
     /// A playlist synced or built in the iPhone's iTunes / Music library. The app supplies the rows.
@@ -94,7 +101,7 @@ public enum Page: Equatable, Codable, Sendable {
             return index
         case .genre(_, let index), .genreSongs(_, let index):
             return index
-        case .home(let index), .music(let index), .shelf(let index), .songs(let index), .artists(let index), .folders(let index), .audiobooks(let index), .settings(let index), .importMusic(let index), .extras(let index), .podcasts(let index), .podcastSearch(let index), .search(let index), .playlists(let index), .icons(let index), .labs(let index), .watch(let index), .mediaLibrary(let index):
+        case .home(let index), .music(let index), .shelf(let index), .songs(let index), .artists(let index), .folders(let index), .audiobooks(let index), .settings(let index), .importMusic(let index), .extras(let index), .podcasts(let index), .podcastSearch(let index), .serverSearch(let index), .search(let index), .playlists(let index), .icons(let index), .equalizer(let index), .labs(let index), .watch(let index), .mediaLibrary(let index):
             return index
         case .genreMixes(let index), .moodMixes(let index), .mix(_, let index):
             return index
@@ -134,6 +141,7 @@ public enum Page: Equatable, Codable, Sendable {
         case .extra(let app): return .extra(app)
         case .podcasts: return .podcasts(index: index)
         case .podcastSearch: return .podcastSearch(index: index)
+        case .serverSearch: return .serverSearch(index: index)
         case .podcastShow(let show, _): return .podcastShow(show, index: index)
         case .search: return .search(index: index)
         case .playlists: return .playlists(index: index)
@@ -144,6 +152,7 @@ public enum Page: Equatable, Codable, Sendable {
         case .artistInfo(let name): return .artistInfo(name)
         case .about: return .about
         case .icons: return .icons(index: index)
+        case .equalizer: return .equalizer(index: index)
         case .labs: return .labs(index: index)
         case .watch: return .watch(index: index)
         case .cloud(let path, _): return .cloud(path, index: index)
@@ -184,7 +193,7 @@ public enum Page: Equatable, Codable, Sendable {
         case .extras: return "Extras"
         case .extra(let app): return app.title
         case .podcasts: return "Podcasts"
-        case .podcastSearch: return "Search"
+        case .podcastSearch, .serverSearch: return "Search"
         case .podcastShow(let show, _): return show.title
         case .search: return "Search"
         case .playlists: return "Playlists"
@@ -195,6 +204,7 @@ public enum Page: Equatable, Codable, Sendable {
         case .artistInfo(let name): return name
         case .about: return "About"
         case .icons: return "App icon"
+        case .equalizer: return "EQ"
         case .labs: return "Labs"
         case .watch: return "Apple Watch"
         case .cloud(let path, _): return path.isEmpty ? "Nextcloud" : (path as NSString).lastPathComponent
@@ -236,12 +246,14 @@ public struct NavigationState: Equatable, Sendable {
         self.settings = settings
     }
 
-    public static func launch(demo: [Track], owned: [Track], savedCollection: CollectionKind?, checkpoint: PlaybackCheckpoint?, settings: PlayerSettings) -> NavigationState {
+    /// Where the app starts: what was playing, or else the first song. An episode or a part of a
+    /// book is no song, and is shown only when it is what was playing.
+    public static func launch(demo: [Track], owned: [Track], savedCollection: CollectionKind?, checkpoint: PlaybackCheckpoint?, settings: PlayerSettings, isEpisode: (Track) -> Bool = { _ in false }) -> NavigationState {
         let collection = savedCollection ?? (owned.isEmpty ? .demo : .owned)
         let tracks = collection == .owned ? owned : demo
         let selected = checkpoint.flatMap { saved in
             (collection == saved.collection ? tracks.first { $0.id == saved.trackID }?.id : nil)
-        } ?? tracks.first?.id
+        } ?? tracks.first { !$0.isAudiobook && !isEpisode($0) }?.id
         let page: Page = selected == nil ? .home(index: 0) : .nowPlaying(seekMode: false)
         return NavigationState(
             surface: .player,
@@ -339,6 +351,9 @@ public enum MenuAction: Equatable, Sendable {
     case openServer
     case openMediaLibrary
     case openIcons
+    case openEqualizer
+    case setEqualizer(EqualizerPreset)
+    case toggleSoundCheck
     case openLabs
     case cycleHapticStrength
     case openExtras
@@ -449,6 +464,8 @@ public func menuRows(page: Page, tracks: [Track], collection: CollectionKind, se
             MenuRow(title: "Wheel tint", hint: settings.wheel.title, action: .cycleWheel),
             MenuRow(title: "Night dim", hint: settings.dim.title, action: .cycleDim),
             MenuRow(title: "Position", hint: settings.lowered ? "Lower" : "Centered", action: .togglePosition),
+            MenuRow(title: "EQ", hint: settings.equalizer.title, action: .openEqualizer),
+            MenuRow(title: "Sound Check", hint: settings.soundCheck ? "On" : "Off", action: .toggleSoundCheck),
             MenuRow(title: "Click sound", hint: settings.clicks ? "On" : "Off", action: .toggleClicks),
             MenuRow(title: "Haptics", hint: settings.haptics ? "On" : "Off", action: .toggleHaptics),
             MenuRow(title: "Haptic strength", hint: settings.hapticStrength.title, action: .cycleHapticStrength),
@@ -470,11 +487,13 @@ public func menuRows(page: Page, tracks: [Track], collection: CollectionKind, se
             MenuRow(title: "Music server", hint: "›", action: .openServer),
             MenuRow(title: toggle, hint: "›", action: .toggleCollection),
         ]
+    case .equalizer:
+        return EqualizerPreset.allCases.map { MenuRow(title: $0.title, hint: $0 == settings.equalizer ? "✓" : "", action: .setEqualizer($0)) }
     case .extras:
         return ExtraApp.allCases.map { MenuRow(title: $0.title, hint: "›", action: .openExtra($0)) }
     case .songMenu, .albumMenu, .onTheGo, .userPlaylist, .addToPlaylist, .confirmDelete:
         return []
-    case .shelf, .nowPlaying, .extra, .audiobooks, .audiobook, .podcasts, .podcastSearch, .podcastShow, .search, .playlists, .playlist, .artistInfo, .about, .cloud, .server, .icons, .labs, .watch, .mediaLibrary, .mediaPlaylist:
+    case .shelf, .nowPlaying, .extra, .audiobooks, .audiobook, .podcasts, .podcastSearch, .podcastShow, .search, .playlists, .playlist, .artistInfo, .about, .cloud, .server, .serverSearch, .icons, .labs, .watch, .mediaLibrary, .mediaPlaylist:
         return []
     case .genreMixes, .moodMixes, .mix:
         return []
@@ -740,6 +759,15 @@ private func perform(_ state: inout NavigationState, _ action: MenuAction, track
         return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
     case .openIcons:
         push(&state, .icons(index: 0))
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
+    case .openEqualizer:
+        push(&state, .equalizer(index: EqualizerPreset.allCases.firstIndex(of: state.settings.equalizer) ?? 0))
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
+    case .setEqualizer(let preset):
+        state.settings.equalizer = preset
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
+    case .toggleSoundCheck:
+        state.settings.soundCheck.toggle()
         return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
     case .openLabs:
         push(&state, .labs(index: 0))

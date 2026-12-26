@@ -83,6 +83,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -123,6 +124,12 @@ class CloudLibrary internal constructor(
         private set
 
     private var signIn: Job? = null
+
+    /** The time, in milliseconds. */
+    internal var now: () -> Long = System::currentTimeMillis
+
+    /** When each folder was read from the server. */
+    private val listed = HashMap<String, Long>()
 
     /** The pictures each listed folder holds, which only serve as covers. */
     private val pictures = HashMap<String, List<CloudItem>>()
@@ -231,12 +238,14 @@ class CloudLibrary internal constructor(
                     account = found
                     note = ""
                     listings = emptyMap()
+                    listed.clear()
                     list("")
                     return@launch
                 }
                 note = "The sign-in timed out. Try again."
             } finally {
-                signingIn = false
+                // Stopped, or tried again with another address: that attempt says nothing more.
+                if (isActive) signingIn = false
             }
         }
     }
@@ -253,6 +262,7 @@ class CloudLibrary internal constructor(
      */
     fun disconnect() {
         signIn?.cancel()
+        signingIn = false
         identifying = null
         identityAnswered = false
         signedIn += 1
@@ -263,6 +273,7 @@ class CloudLibrary internal constructor(
         keychain.delete()
         account = null
         listings = emptyMap()
+        listed.clear()
         pictures.clear()
         folderCovers.clear()
         keptRead.clear()
@@ -275,8 +286,13 @@ class CloudLibrary internal constructor(
 
     // MARK: Browsing
 
-    fun list(path: String, force: Boolean = false) {
-        if (account == null || path in loading || !(force || listings[path] == null)) return
+    /**
+     * Asks for a folder's rows unless they are here. `fresh` is for a folder being opened: rows read
+     * some minutes ago are asked for again, and shown until the new ones come.
+     */
+    fun list(path: String, force: Boolean = false, fresh: Boolean = false) {
+        val old = fresh && now() - (listed[path] ?: 0) > 300_000
+        if (account == null || path in loading || !(force || old || listings[path] == null)) return
         loading = loading + path
         failed = failed - path
         val started = signedIn
@@ -286,7 +302,12 @@ class CloudLibrary internal constructor(
                 PageClock.settled()
                 // Signed out meanwhile: the answer is not shown, and the listing is not kept.
                 if (signedIn != started) return@launch
-                if (answer != null) listings = listings + (path to answer) else failed = failed + path
+                if (answer != null) {
+                    listings = listings + (path to answer)
+                    listed[path] = now()
+                } else if (listings[path] == null) {
+                    failed = failed + path
+                }
             } finally {
                 if (signedIn == started) loading = loading - path
             }
@@ -463,22 +484,33 @@ class CloudLibrary internal constructor(
         return reply.body
     }
 
-    /** Every audio file under a folder, including the folders inside it, in the order they are listed. */
-    suspend fun everything(under: String, limit: Int = 2000): List<CloudItem> {
+    /** What is under a folder: the audio files, how many folders the server did not give, and whether there was more. */
+    class Everything(val files: List<CloudItem>, val missed: Int, val more: Boolean)
+
+    /**
+     * Every audio file under a folder, including the folders inside it, in the order they are
+     * listed, how many folders the server did not give, and whether there was more than `limit`.
+     */
+    suspend fun everything(under: String, limit: Int = 2000): Everything {
         val started = signedIn
         val files = mutableListOf<CloudItem>()
         val waiting = ArrayDeque(listOf(under))
+        var missed = 0
         while (waiting.isNotEmpty() && files.size < limit) {
             val folder = waiting.removeFirst()
             val found = fetchListing(folder)
             // Signed out, or in as someone else: nothing more is asked, and nothing found is added.
-            if (signedIn != started) return emptyList()
-            val items = found ?: continue
+            if (signedIn != started) return Everything(emptyList(), 0, false)
+            if (found == null) {
+                missed += 1
+                continue
+            }
+            val items = found
             listings = listings + (folder to items)
             files += items.filter { !it.isFolder }
             waiting += items.filter { it.isFolder }.map { it.path }
         }
-        return files.take(limit)
+        return Everything(files.take(limit), missed, files.size > limit || waiting.isNotEmpty())
     }
 
     // MARK: Files
@@ -486,9 +518,23 @@ class CloudLibrary internal constructor(
     /**
      * Where a file from the server is kept on the phone while it is being played. The name comes
      * from the account as well as the path, so a file fetched for one account is never taken for
-     * another's at the same path.
+     * another's at the same path, and from its date and size, so one replaced on the server is
+     * fetched again.
      */
-    fun local(item: CloudItem): File = File(cache, stableName(accountKey + "\n" + item.path) + "." + pathExtension(item.path).lowercase())
+    fun local(item: CloudItem): File =
+        File(cache, place(item) + "-" + stableName("${item.modifiedAtMillis}/${item.byteLength ?: -1}") + "." + pathExtension(item.path).lowercase())
+
+    /** The part of a kept file's name that says which file on the server it is, whatever its date. */
+    private fun place(item: CloudItem): String = stableName(accountKey + "\n" + item.path)
+
+    /** Lets go of copies of this file as it was on the server before, which nothing asks for any more. */
+    private fun dropOlder(item: CloudItem) {
+        val place = place(item)
+        val current = local(item).name
+        for (name in cache.list().orEmpty()) {
+            if (name != current && (name.startsWith("$place-") || name.startsWith("$place."))) File(cache, name).delete()
+        }
+    }
 
     /** The server and the name signed in with, which say whose files these are. */
     private val accountKey: String get() = account?.let { it.server + "\n" + it.user } ?: ""
@@ -534,6 +580,7 @@ class CloudLibrary internal constructor(
                     destination.delete()
                     if (!arrival.renameTo(destination)) throw IOException("Could not keep ${item.name}.")
                 }
+                dropOlder(item)
                 destination
             } finally {
                 // Gone already when it was kept.

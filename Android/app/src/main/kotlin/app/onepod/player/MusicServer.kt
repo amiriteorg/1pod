@@ -46,6 +46,7 @@ import app.onepod.core.parseServerArtists
 import app.onepod.core.parseServerPing
 import app.onepod.core.parseServerPlaylist
 import app.onepod.core.parseServerPlaylists
+import app.onepod.core.parseServerSearch
 import app.onepod.core.parseServerStations
 import app.onepod.core.parseStationList
 import app.onepod.core.serverCoverURL
@@ -63,6 +64,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -117,6 +119,15 @@ class MusicServer internal constructor(
     /** Called when the listener signs in or out. */
     var onAccountChange: (() -> Unit)? = null
 
+    /** The time, in milliseconds. */
+    internal var now: () -> Long = System::currentTimeMillis
+
+    /** When each place was read from the server. */
+    private val listed = HashMap<String, Long>()
+
+    /** Long lists the server stopped answering for part way through. */
+    private val cutShort = HashSet<String>()
+
     private val cache = File(cacheRoot, "1Pod-server")
     private val covers = CoverCache(megabytes = 48)
     private val coverAsked = HashSet<String>()
@@ -136,6 +147,27 @@ class MusicServer internal constructor(
     /** Covers the server did not give: how many times, and when last. Asked again later, each time later. */
     private val coverFailures = HashMap<String, CoverFailure>()
     private var signIn: Job? = null
+
+    /**
+     * What the listener is looking for on the server, and what it found: the artists, then the
+     * albums, then the songs.
+     */
+    private var queryState by mutableStateOf("")
+    var query: String
+        get() = queryState
+        set(value) {
+            if (value == queryState) return
+            queryState = value
+            searchSoon()
+        }
+    var keyIndex by mutableIntStateOf(SearchKeys.start)
+    var results by mutableStateOf<List<ServerEntry>>(emptyList())
+        private set
+    var searching by mutableStateOf(false)
+        private set
+    var searchNote by mutableStateOf("")
+        private set
+    private var searchTask: Job? = null
 
     init {
         File(cache, "covers").mkdirs()
@@ -181,11 +213,14 @@ class MusicServer internal constructor(
                 keychain.save(made)
                 account = made
                 listings = emptyMap()
+                listed.clear()
+                cutShort.clear()
                 failed = emptyMap()
                 note = ""
                 onAccountChange?.invoke()
             } finally {
-                signingIn = false
+                // Stopped, or tried again with another address: that attempt says nothing more.
+                if (isActive) signingIn = false
             }
         }
     }
@@ -198,10 +233,14 @@ class MusicServer internal constructor(
 
     fun disconnect() {
         signIn?.cancel()
+        signingIn = false
         keychain.delete()
         account = null
         listings = emptyMap()
+        listed.clear()
+        cutShort.clear()
         failed = emptyMap()
+        query = ""
         covers.removeAll()
         coverAsked.clear()
         coverQueue.clear()
@@ -230,8 +269,16 @@ class MusicServer internal constructor(
     fun stations(place: ServerPlace): List<ServerStation> =
         (listings[place.key] ?: emptyList()).filterIsInstance<ServerEntry.Station>().map { it.station }
 
-    fun list(place: ServerPlace, force: Boolean = false) {
-        if (account == null || place.kind == ServerPlace.Kind.root || place.key in loading || !(force || listings[place.key] == null)) return
+    /**
+     * Asks for a place's rows unless they are here. `fresh` is for a place being opened: rows read
+     * some minutes ago are asked for again, and shown until the new ones come. Coming back to a
+     * place leaves it as it was.
+     */
+    fun list(place: ServerPlace, force: Boolean = false, fresh: Boolean = false) {
+        if (account == null || place.kind == ServerPlace.Kind.root || place.key in loading) return
+        if (fresh && place.kind == ServerPlace.Kind.albums && place.id == "random") listings = listings - place.key
+        val old = fresh && now() - (listed[place.key] ?: 0) > 300_000
+        if (!force && !old && listings[place.key] != null) return
         loading = loading + place.key
         failed = failed - place.key
         scope.launch {
@@ -242,8 +289,19 @@ class MusicServer internal constructor(
                 // Signed out, or in to another server, in the meantime.
                 if (account != asked) return@launch
                 when (answer) {
-                    is ServerResult.Success -> listings = listings + (place.key to answer.value)
-                    is ServerResult.Failure -> failed = failed + (place.key to explain(answer.failure, 200))
+                    is ServerResult.Success -> {
+                        listings = listings + (place.key to answer.value)
+                        // The start of a long list is shown, with a row to ask for the rest.
+                        if (place.key in cutShort) {
+                            listed.remove(place.key)
+                            failed = failed + (place.key to "Could not load the rest.")
+                        } else {
+                            listed[place.key] = now()
+                        }
+                    }
+                    is ServerResult.Failure ->
+                        // Rows read before stay, unless they were not all of them.
+                        if (listings[place.key] == null || place.key in cutShort) failed = failed + (place.key to explain(answer.failure, 200))
                 }
             } finally {
                 loading = loading - place.key
@@ -283,18 +341,22 @@ class MusicServer internal constructor(
                 val pages = if (place.id == "alphabeticalByName") 10 else 1
                 val size = if (place.id == "alphabeticalByName") 500 else 100
                 val found = mutableListOf<ServerAlbum>()
+                fun startOnly(): ServerResult<List<ServerEntry>> {
+                    cutShort.add(place.key)
+                    return ServerResult.Success(albums(found) { it.artist })
+                }
                 for (page in 0 until pages) {
                     val data = ask("getAlbumList2", listOf("type" to place.id, "size" to size.toString(), "offset" to (page * size).toString()))
-                        ?: return if (found.isEmpty()) unreachable else ServerResult.Success(albums(found) { it.artist })
+                        ?: return if (found.isEmpty()) unreachable else startOnly()
                     when (val more = read { parseServerAlbums(data) }) {
                         is ServerResult.Success -> {
                             found += more.value
-                            if (more.value.size < size) return ServerResult.Success(albums(found) { it.artist })
+                            if (more.value.size < size) break
                         }
-                        is ServerResult.Failure ->
-                            return if (found.isEmpty()) more else ServerResult.Success(albums(found) { it.artist })
+                        is ServerResult.Failure -> return if (found.isEmpty()) more else startOnly()
                     }
                 }
+                cutShort.remove(place.key)
                 ServerResult.Success(albums(found) { it.artist })
             }
             ServerPlace.Kind.album -> {
@@ -315,6 +377,47 @@ class MusicServer internal constructor(
                 val data = ask("getPlaylist", listOf("id" to place.id)) ?: return unreachable
                 read { parseServerPlaylist(data) }.map { songs -> songs.map { ServerEntry.Song(it) } }
             }
+        }
+    }
+
+    // MARK: Search
+
+    /** Waits for typing to settle, then asks the server. */
+    private fun searchSoon() {
+        searchTask?.cancel()
+        val term = trimmingSpaces(query)
+        val asked = account
+        val url = if (asked == null || characterCount(term) < 2) {
+            null
+        } else {
+            serverRequestURL(asked, "search3", listOf("query" to term, "artistCount" to "5", "albumCount" to "10", "songCount" to "40"))
+        }
+        if (url == null) {
+            results = emptyList()
+            searching = false
+            searchNote = ""
+            return
+        }
+        searching = true
+        searchTask = scope.launch {
+            delay(650)
+            val reply = tryOrNull { send(url) }
+            val answer = reply?.let { withContext(Dispatchers.Default) { parseServerSearch(it.body) } }
+                ?: ServerResult.Failure(ServerFailure.Other("Could not reach $host."))
+            when (answer) {
+                is ServerResult.Success -> {
+                    val found = answer.value
+                    results = found.artists.map { ServerEntry.Place(ServerPlace(ServerPlace.Kind.artist, id = it.id, title = it.name), hint = "Artist", cover = null) } +
+                        found.albums.map { ServerEntry.Place(ServerPlace(ServerPlace.Kind.album, id = it.id, title = it.name), hint = "Album", cover = it.cover) } +
+                        found.songs.map { ServerEntry.Song(it) }
+                    searchNote = if (results.isEmpty()) "Nothing on the server matches." else ""
+                }
+                is ServerResult.Failure -> {
+                    results = emptyList()
+                    searchNote = explain(answer.failure, reply?.status ?: 0)
+                }
+            }
+            searching = false
         }
     }
 

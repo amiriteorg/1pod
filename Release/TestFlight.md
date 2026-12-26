@@ -27,20 +27,38 @@ What is in it:
 • Classic menu hierarchy: Music (Album Shelf, Playlists, Artists, Songs, Folders, Search), Audiobooks, Podcasts, Import, Extras, Settings
 • Audiobooks: import .m4b files or multi-file audiobook folders (or play audiobooks from your iTunes library), with per-book resume bookmarks, embedded chapter navigation, 30-second skip when unchaptered, and 1.0×–2.0× playback speed
 • Your iPhone's iTunes library: play owned, downloaded, DRM-free music, audiobooks and synced playlists offline, plus an opt-in Cloud & Apple Music switch to play undownloaded iCloud and Apple Music library tracks directly inside 1Pod
+• Songs on your iPhone follow each other without a gap, with the equalizer off
+• An equalizer with 17 presets, and Sound Check, which plays loud songs quieter
+• A sleep timer: 15 minutes to 2 hours with a fade at the end, or the end of the song
+• Long lists go by fast when you spin the wheel, with the letter you are at
 • Search across your songs that forgives a wrong letter
 • Playlists that build themselves: Today's Mix, Genre and Mood Mixes, Forgotten Favorites, Recently Added, Most Played, Top Rated and more
 • Apple Watch: put albums, playlists, mixes, audiobooks and podcasts on your watch from your iPhone, and play them on a small clip-on player with a round pad
 • Podcasts: search, follow, download and listen offline, kept apart from your music
 • Nextcloud: browse your own server, play from it, or add whole folders to the phone
-• Your own music server (Navidrome or any Subsonic server): stream your artists, albums, playlists and radio stations, or keep music on the phone
+• Your own music server (Navidrome or any Subsonic server): search it, stream your artists, albums, playlists and radio stations, or keep music on the phone
 • Lyrics, in Settings › Labs: a song's words on Now Playing from a Lyrica server you run yourself, with timed lines that follow the song
 • Two bodies, clear plastic that shows the parts inside or anodized metal, in seven colors each
 • Night dim for dark rooms
-• Extras: a camera, a clock with a stopwatch, and a game
+• Extras: a camera, a clock with a stopwatch, and three games, one of them a quiz on your own songs
 
 No account. No ads. No analytics. Nothing about you is collected.
 
 1Pod is an independent project and is not connected with Apple.
+
+**What's new in 1.5**
+• No gap between songs on your iPhone, for live albums and mixes. With the equalizer on there is still a short pause
+• Equalizer: 17 presets, in Settings › EQ
+• Sound Check, in Settings: loud songs play quieter, so you reach for the volume less
+• Sleep timer: 15 minutes to 2 hours with a fade at the end, or the end of the song. On the Clock, and in Now Playing when you hold the center
+• Fast wheel: spin to run through a long list, with the letter you are at on the screen
+• Two new games in Extras: Brick, and Music Quiz, which plays a few seconds of your own songs and asks which one it is. Best scores are kept
+• Music server: search your own server for artists, albums and songs
+• The album or shuffle you were playing is still there after iOS closes 1Pod
+• Opening 1Pod no longer stops another app's music
+• Songs that are missing or cannot be opened are passed over, and playback goes on
+• Apple Watch: playback follows calls and lost headphones, and places in books and podcasts are kept while they play
+• Fixes to imports, podcast feeds and downloads, places in audiobooks, Nextcloud, tags, and VoiceOver on lyrics
 
 **What's new in 1.4**
 • Apple Watch: 1Pod on your wrist, as a small clip-on player with a round pad, a three-way switch and a button that says what is playing. Choose Add to Apple Watch on an album, song, playlist, mix, audiobook or podcast on your iPhone, and it is copied to the watch, ready to play without your phone. With nothing on the watch, the pad works your iPhone's player
@@ -85,6 +103,8 @@ click wheel,music player,offline,flac,local music,mp3,podcast,retro,lossless,fil
 A click-wheel player for the music files you already own. This build is the first one on a real phone, so the feel of the wheel is what we most want to hear about.
 
 **What to test**
+App Store Connect takes 4,000 characters here, and the whole list is longer. For a new build, paste the items of its version: 23 to 29 for 1.5.
+
 1. The wheel. Turn it slowly and fast. Does each step land under your thumb? Is anything too strong, too weak or late? Try Settings › Haptic strength (Light, Medium, Strong) and Click sound, and tell us which strength you kept.
 2. Reach. Hold the phone in one hand. If the wheel sits too high, try Settings › Position › Lower and tell us which you kept.
 3. Import. Main menu › Import music. Add a few files, then a folder. Add the same files again and check they are not doubled.
@@ -107,6 +127,13 @@ A click-wheel player for the music files you already own. This build is the firs
 20. Albums, Genres and Compilations under Music. Lists should read A to Z.
 21. Podcasts and audiobooks. Stop an episode part way, close the app, open it again: it should go on from there. An episode heard to its end gets a tick, a book "Finished".
 22. Covers from a music server. Skip through an album: each song's cover should be there as it starts.
+23. No gap between songs. Play a live album or a mix, in FLAC if you have one. Listen where one song goes into the next. With the equalizer on there is still a short pause.
+24. Equalizer and Sound Check, in Settings. Try a few presets with headphones: does anything crackle or sound wrong? With Sound Check on, do loud and quiet songs come closer?
+25. Sleep timer. Hold the center on Now Playing, or Extras › Clock. Try 15 minutes with the phone locked, and End of song. How does the fade sound?
+26. Spin the wheel in a list of more than 40 songs. Letters should show, and you should be able to stop where you meant to.
+27. Extras › Brick and Music Quiz. After the quiz your own music should go on where it was.
+28. Play an album, let the phone alone for a few hours, open 1Pod and press next: it should be the next song of that album.
+29. Calls and other apps. Play in another app and open 1Pod: that music should go on. Take a call while 1Pod plays, on the phone and with the Apple Watch.
 
 **Feedback email** hello@1pod.app. It is set in App Store Connect, and testers see it. The owner turned on Email Routing for 1pod.app on 2026-11-30, and the domain has Cloudflare's mail records. Nobody has sent a test message to `hello@` or `privacy@` yet.
 
@@ -168,6 +195,8 @@ As of 2026-12-03, 09:57 CET, read from App Store Connect:
 - Build 1.3 (20261203.1516), uploaded 2026-12-03 from `main`, is 20261203.1412 with the cover fix of #31: only rows on screen ask for covers, and covers no longer decode over and over. Internal group only, like 20261203.1412.
 - Build 1.3 (20261203.2352), uploaded 2026-12-03 from `main`, adds #33: covers beside songs on Nextcloud are kept on the phone, a Nextcloud file is fetched once, and a cover that is not square stays inside its sleeve. 1.2.1 went on sale on 2026-12-03. On 2026-12-04 at 00:08 CET, at the owner's request, 1.3 was created with this build and the "What's new in 1.3" above, and submitted to App Review, to be released automatically on approval. The description and review notes carried over from 1.2.1 and match this file. It is in the Internal group; it was not added to External.
 - Build 1.3 (20261204.0030), uploaded 2026-12-04 from `main`, adds #35: book covers shown whole, and books added from Nextcloud open Audiobooks. The owner chose whole book covers after 20261203.2352 was submitted, so at 00:36 CET 1.3 was taken out of the queue before review began, this build attached, the "What's new in 1.3" above updated with the book covers line, and 1.3 submitted again, to be released automatically on approval. Internal group only; not in External.
+- Version 1.4 is on the App Store since 2026-12-06 (23:58 UTC), read from the public listing on 2026-12-26.
+- Build 1.5 (20261226.1739), uploaded 2026-12-26 at 17:45 CET from `feat/deep-dive` (pull request 9, not merged then), adds what "What's new in 1.5" lists. The upload was confirmed; its processing, the External group, beta review and the 1.5 version on the App Store were not done or seen from here. Before 1.5 goes on sale, `Site/privacy.html` has to be deployed: it names what is typed on the music server's Search page, and the live page is still the one of 4 December.
 - The listing: subtitle, category Music, description, keywords, promotional text, the three URLs, the age rating answers, content rights, the copyright line, the price, availability, and five 6.9-inch screenshots. The screenshots are in `Release/screenshots/6.9-inch/`: the app's own screen on an iPhone 17 Pro Max simulator, with the bundled demo recordings and nothing drawn around them.
 - The beta review contact and the App Review contact are the account holder, with the review notes above.
 
@@ -176,7 +205,7 @@ As of 2026-12-03, 09:57 CET, read from App Store Connect:
 1. Send a message to `hello@1pod.app` and to `privacy@1pod.app` and check that both arrive.
 2. Choose the launch icon. Settings › App icon offers sixteen, all drawn by `Scripts/make-app-icon.swift`. The default, and the one on sale, is the boot wordmark.
 3. New builds: `ONEPOD_TEAM=<team id> Scripts/release.sh` runs the checks, archives and uploads. The build number is the date and time, `YYYYMMDD.HHMM`. Apple drops the leading zeros, so 20261130.0044 is listed as 20261130.44. A new build has to be added to the External group. The first build of a new version also has to be submitted for beta review.
-4. After 1.3 is on sale, raise `MARKETING_VERSION` in `iOS/project.yml` and the project file before the next upload. Apple refuses new builds of a version that is on sale.
+4. After a version is on sale, raise `MARKETING_VERSION` in `iOS/project.yml` and the project file before the next upload. Apple refuses new builds of a version that is on sale.
 
 ## What could stop a review
 
@@ -192,15 +221,13 @@ Apple approved 1.0 with both bodies on 2026-12-01. Each update is reviewed again
 
 ## Worth adding next
 
-In rough order of how much a listener would miss them. Shuffle and repeat, playlists the listener makes, On-The-Go, deleting, resume and played marks, and A–Z with Genres and Compilations were added on 2026-12-03.
+In rough order of how much a listener would miss them. Shuffle and repeat, playlists the listener makes, On-The-Go, deleting, resume and played marks, and A–Z with Genres and Compilations were added on 2026-12-03, and no gap between songs, the sleep timer and search on the music server on 2026-12-26.
 
 1. Volume on the wheel. On the original the wheel sets volume on Now Playing, and the center steps to seek. Here it goes straight to seek.
-2. Gapless playback for albums that need it.
-3. A sleep timer that fades out, for books and for falling asleep to music.
-4. Search on the music server, and the song menu on its pages.
-5. A track page with play count, year and format.
-6. A backlight that dims after a few seconds and wakes on touch, as the hardware did.
-7. A first-run hint for the wheel, for people who never used one.
-8. A VoiceOver pass on the LCD pages added since 1.2.
-9. CarPlay, and AirPlay route selection from Now Playing.
-10. Backup. The library is not in iCloud, so a new phone starts empty.
+2. The song menu on the music server's pages.
+3. A track page with play count, year and format.
+4. A backlight that dims after a few seconds and wakes on touch, as the hardware did.
+5. A first-run hint for the wheel, for people who never used one.
+6. A VoiceOver pass on the LCD pages added since 1.2.
+7. CarPlay, and AirPlay route selection from Now Playing.
+8. Backup. The library is not in iCloud, so a new phone starts empty.

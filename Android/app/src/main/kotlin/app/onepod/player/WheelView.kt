@@ -186,6 +186,13 @@ fun WheelView(
                     while (true) {
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull { it.id == id } ?: continue
+                        // The system took the touch away, for a gesture of its own or a call: Compose hands
+                        // it over as an end that is used up already.
+                        if (!change.pressed && change.isConsumed) {
+                            state.letGo()
+                            press.value = press.value.copy(depth = 0f)
+                            break
+                        }
                         if (!change.pressed) {
                             val location = change.position
                             val point = polar(location, side)
@@ -235,11 +242,20 @@ fun WheelView(
 
 /** What a touch on the wheel keeps between events. */
 private class WheelState {
-    val session = WheelSession()
+    var session = WheelSession()
+        private set
     var centerDown by mutableStateOf(false)
     var holdTimer: Job? = null
     /** The hold fired, so the release that follows is not a press as well. */
     var held = false
+
+    /** The touch is gone without an end. The wheel comes up, and nothing is pressed. */
+    fun letGo() {
+        session = WheelSession()
+        centerDown = false
+        held = false
+        holdTimer?.cancel()
+    }
 }
 
 private fun wheelKey(key: Key): WheelKey? = when (key) {

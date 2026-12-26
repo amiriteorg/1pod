@@ -51,8 +51,9 @@ public func musicServerURL(_ typed: String) -> URL? {
     parts.query = nil
     parts.fragment = nil
     var path = parts.path
+    while path.hasSuffix("/") { path.removeLast() }
     // The address bar of the server's own web player ends in one of these.
-    for tail in ["/app/", "/app", "/rest", "/login"] where path.lowercased().hasSuffix(tail) {
+    for tail in ["/app", "/rest", "/login"] where path.lowercased().hasSuffix(tail) {
         path = String(path.dropLast(tail.count))
     }
     while path.hasSuffix("/") { path.removeLast() }
@@ -223,7 +224,8 @@ private struct Loose: Decodable {
         } else if let number = try? value.decode(Int64.self) {
             text = String(number)
         } else if let number = try? value.decode(Double.self) {
-            text = String(Int64(number))
+            // One past what a count can hold is no count.
+            text = Int64(exactly: number.rounded(.towardZero)).map(String.init) ?? ""
         } else {
             text = ""
         }
@@ -380,6 +382,39 @@ public func distinctAlbumSongs(_ songs: [ServerSong]) -> [ServerSong] {
         kept.append(song)
     }
     return kept
+}
+
+/// What a search on the server found, the best first in each.
+public struct ServerFinds: Equatable, Sendable {
+    public var artists: [ServerArtist]
+    public var albums: [ServerAlbum]
+    public var songs: [ServerSong]
+
+    public init(artists: [ServerArtist] = [], albums: [ServerAlbum] = [], songs: [ServerSong] = []) {
+        self.artists = artists
+        self.albums = albums
+        self.songs = songs
+    }
+}
+
+public func parseServerSearch(_ data: Data) -> Result<ServerFinds, ServerFailure> {
+    struct Body: Decodable {
+        struct Found: Decodable {
+            var artist: [ArtistBody]?
+            var album: [AlbumBody]?
+            var song: [SongBody]?
+        }
+        var searchResult3: Found
+    }
+    return open(data, as: Body.self).map { body in
+        let found = body.searchResult3
+        // A song kept in two folders is found twice, and is listed once, as in its album.
+        return ServerFinds(
+            artists: (found.artist ?? []).compactMap(\.value),
+            albums: (found.album ?? []).compactMap(\.value),
+            songs: distinctAlbumSongs((found.song ?? []).compactMap(\.value))
+        )
+    }
 }
 
 public func parseServerPlaylists(_ data: Data) -> Result<[ServerPlaylist], ServerFailure> {

@@ -27,6 +27,9 @@ class MainActivity : ComponentActivity() {
         asked = null
     }
 
+    /** How this Activity asks for the phone's music. */
+    private var asks: (suspend () -> Boolean)? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
@@ -38,18 +41,20 @@ class MainActivity : ComponentActivity() {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             hide(WindowInsetsCompat.Type.systemBars())
         }
-        model.phoneLibrary.requestPermission = {
+        asks = {
             asked?.complete(false)
             val answer = CompletableDeferred<Boolean>()
             asked = answer
             permission.launch(PhoneLibrary.permission)
             answer.await()
         }
+        model.phoneLibrary.requestPermission = asks
         setContent { RootView(model) }
     }
 
     override fun onDestroy() {
-        if (!isChangingConfigurations) {
+        // One that goes after another has come leaves that one's in place.
+        if (!isChangingConfigurations && model.phoneLibrary.requestPermission === asks) {
             model.phoneLibrary.requestPermission = null
             asked?.complete(false)
             asked = null
