@@ -214,7 +214,7 @@ class QuizRunner(best: Int, private val scope: CoroutineScope, private val sound
     fun tap(index: Int) {
         val question = game.question ?: return
         if (paused || game.phase != MusicQuiz.Phase.Asking || index in question.gone) return
-        while (game.highlight != index && game.turn(if (index > game.highlight) 1 else -1)) Unit
+        while (game.highlight != index && game.turn(if (index > game.highlight) 1 else -1)) {}
         press()
     }
 
