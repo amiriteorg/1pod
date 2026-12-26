@@ -40,6 +40,47 @@ public struct WheelGesture: Equatable, Sendable {
     }
 }
 
+/// How far a turn of the wheel goes through a long list. Turned slowly, a step is a row. Kept
+/// turning fast, each step takes more and more rows, so the far end of a few thousand songs is some
+/// turns away and not hundreds. Slowing down, turning back or resting gives the single rows back.
+public struct WheelSpin: Equatable, Sendable {
+    /// Lists of up to this many rows always move a row a step.
+    public static let longList = 40
+    /// Steps a second from which the wheel counts as spinning: about half a turn.
+    static let fast = 13.0
+    /// Seconds without a step after which it is at rest.
+    static let rest = 0.35
+
+    /// Rows a step takes now. Above one the list is running.
+    public private(set) var stride = 1
+    /// Steps turned fast, all one way.
+    private var run = 0
+    private var direction = 0
+    private var pace = 0.0
+    private var last: TimeInterval?
+
+    public init() {}
+
+    /// The rows some steps move through a list of `count`, at a time in seconds that only goes up.
+    public mutating func rows(steps: Int, count: Int, at now: TimeInterval) -> Int {
+        guard steps != 0 else { return 0 }
+        let gap = last.map { now - $0 } ?? .infinity
+        last = now
+        if gap > Self.rest || steps.signum() != direction {
+            run = 0
+            pace = 0
+        } else {
+            // Steps come unevenly, so the pace is taken over the last few.
+            pace += (Double(abs(steps)) / max(gap, 0.004) - pace) * 0.4
+            run = pace >= Self.fast ? run + abs(steps) : run / 3
+        }
+        direction = steps.signum()
+        let most = min(max(count / 100, 2), 40)
+        stride = count > Self.longList ? min(most, 1 + run * run / 300) : 1
+        return steps * stride
+    }
+}
+
 public struct WheelPoint: Equatable, Sendable {
     public var angle: Double
     public var unitRadius: Double

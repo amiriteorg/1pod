@@ -153,6 +153,7 @@ struct LCDScreens: View {
         .frame(width: size.width, height: size.height, alignment: .top)
         .foregroundStyle(Theme.lcdInk)
         .overlay(alignment: .bottom) { bannerView(metrics) }
+        .overlay { letterView(metrics) }
         .onChange(of: page) { _, new in remember(new, metrics) }
         .onChange(of: model.notices) { show(model.notice) }
         .onAppear { show(model.notice) }
@@ -463,6 +464,25 @@ struct LCDScreens: View {
     /// A tap on a search result: move the highlight there, then press the center.
     private func pick(result slot: Int) {
         model.pickSearchResult(slot)
+    }
+
+    // MARK: The letter a running list is at
+
+    private func letterView(_ m: LCDMetrics) -> some View {
+        Group {
+            if let letter = model.letter {
+                Text(letter)
+                    .font(.lcd(44 * m.unit))
+                    .foregroundStyle(Theme.lcdSurface)
+                    .frame(width: 74 * m.unit, height: 74 * m.unit)
+                    .background(Theme.lcdInk.opacity(0.86), in: RoundedRectangle(cornerRadius: 6 * m.unit))
+                    .padding(.top, m.title)
+                    .transition(.opacity)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.letter == nil)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     // MARK: Notices

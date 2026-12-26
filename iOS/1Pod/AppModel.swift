@@ -185,10 +185,17 @@ final class AppModel {
     private let audioDirectory: URL
     private var session = PlaybackSession()
     private var seekIdle: Task<Void, Never>?
+    @ObservationIgnored private var spin = WheelSpin()
+    /// The letter a list running under the wheel is at.
+    private(set) var letter: String?
+    @ObservationIgnored private var letterIdle: Task<Void, Never>?
 
     var navigation: NavigationState {
         didSet {
-            if navigation.page.screen != oldValue.page.screen { PageClock.pageChanged() }
+            if navigation.page.screen != oldValue.page.screen {
+                PageClock.pageChanged()
+                letter = nil
+            }
             if navigation.settings.shell != oldValue.settings.shell || navigation.collection != oldValue.collection { offerWatchSoon() }
         }
     }
@@ -691,7 +698,46 @@ final class AppModel {
         leaveSeekWhenIdle()
     }
 
-    func wheelSteps(_ steps: Int) { send(.wheel(steps)) }
+    /// Steps turned on the wheel itself. Kept turning fast in a long list, each takes more rows.
+    func wheelSteps(_ steps: Int) {
+        let page = navigation.page
+        guard isLongList(page) else { return send(.wheel(steps)) }
+        send(.wheel(spin.rows(steps: steps, count: rows(for: page).count, at: ProcessInfo.processInfo.systemUptime)))
+        showLetter()
+    }
+
+    /// Whether a fast wheel runs through this page. Everywhere else a step is always one step.
+    private func isLongList(_ page: Page) -> Bool {
+        switch page {
+        case .nowPlaying, .shelf, .extra, .podcastSearch, .search, .artistInfo, .about: return false
+        default: return true
+        }
+    }
+
+    /// While a list runs under the wheel its rows go by too fast to read, so the letter they are at
+    /// is shown over them, on the pages sorted by name. It goes when the wheel rests.
+    private func showLetter() {
+        letterIdle?.cancel()
+        let page = navigation.page
+        guard spin.stride > 1, isSortedByName(page) else {
+            letter = nil
+            return
+        }
+        let shown = rows(for: page)
+        letter = shown.indices.contains(page.index) ? indexLetter(shown[page.index].title) : nil
+        letterIdle = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(600))
+            if !Task.isCancelled { self?.letter = nil }
+        }
+    }
+
+    private func isSortedByName(_ page: Page) -> Bool {
+        switch page {
+        case .songs, .artists, .albums, .compilations, .genres, .genreSongs, .folders: return true
+        case .server(let place, _): return place.kind == .artists
+        default: return false
+        }
+    }
 
     // MARK: Lists
 
