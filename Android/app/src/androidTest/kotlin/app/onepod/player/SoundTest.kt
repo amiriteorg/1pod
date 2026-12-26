@@ -34,7 +34,11 @@ class SoundTest {
         folder.mkdirs()
         // In front, or Android does not let the app have the sound.
         scenario = ActivityScenario.launch(MainActivity::class.java)
-        engine = main { MediaEngine(context) }
+        engine = main {
+            // The app's own engine lets go of the player, or it puts the app's next song in line there.
+            PlaybackHub.engine?.detach()
+            MediaEngine(context)
+        }
     }
 
     @After
