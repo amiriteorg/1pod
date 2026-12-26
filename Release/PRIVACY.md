@@ -1,6 +1,6 @@
 # 1Pod privacy policy
 
-Last updated 4 December 2026.
+Last updated 26 December 2026.
 
 1Pod does not collect any data. There is no account, no advertising, no analytics and no tracking. We do not run a server that the app talks to, so there is nothing of yours for us to hold.
 
@@ -26,7 +26,7 @@ Only when you use one of these features. The request goes straight from your iPh
 | Opening a podcast, downloading an episode | A request for the feed, the cover and the audio file | The podcast's own host |
 | Online lookup, which is off until you turn it on in Settings | The artist and album names of music that has no cover, or the artist you ask about | MusicBrainz, Wikidata and the Cover Art Archive |
 | Nextcloud, if you connect one | Once after you sign in, a request for your account's id on the server. Then requests for your folders and files. Each carries your app password | Your own Nextcloud server, over HTTPS only |
-| Music server, if you connect one | Requests for your artists, albums, playlists, covers and songs, with your user name and that key. When a song counts as played, a note saying so. | Your own server, over HTTPS only |
+| Music server, if you connect one | Requests for your artists, albums, playlists, covers and songs, and what you type on its Search page, with your user name and that key. When a song counts as played, a note saying so. | Your own server, over HTTPS only |
 | A radio station on your music server's list, if you play one | A request for its stream. Nothing about your account. | The station's own host, over HTTPS only |
 | Lyrics, which is off until you turn it on in Settings › Labs | When you turn it on, a check that the address is a Lyrica server. When you open a song's lyrics, that song's artist and title as 1Pod shows them, and the next song's in the list. Nothing else. For a file with no title tag, the title 1Pod shows is the file's name. | Your own Lyrica server, over HTTPS only. 1Pod comes with no lyrics and no lyrics server of its own. |
 | Cloud & Apple Music, which is off until you turn it on under Import › iTunes library | Playback of undownloaded iCloud purchases or Apple Music library items, handled by iOS's built-in MediaPlayer | Apple, through iOS |

@@ -146,11 +146,29 @@ When enabled (`PlayerSettings.mediaLibrary`), music tracks join `AppModel.tracks
 
 A song chosen on a page plays through what that page lists (`listedTracks`), not the whole library. `playOrder` in `Queue.swift` puts that list in the order Shuffle asks (off, songs, albums) from the chosen song; `AppModel.queue` holds it and `queueSource` the shown order, so switching Shuffle re-orders what follows. A song is looked up before the list changes: one that cannot play leaves the list as it was, says so, and the menus go back to where it was chosen. Every play and skip takes a new start ticket (`newStart`), so a start that waits for a Nextcloud file, a station's list or an episode's download plays only if nothing else was started meanwhile. `PlaybackController.listIndex` keeps the place in the list, so a song listed twice plays twice. Repeat is applied at a list's end in `advanceAfterEnd`. Books, episodes and stations are neither shuffled nor repeated.
 
+The list is written to `queue.json` when it changes (`SavedQueue`), so an album, a playlist or a shuffled order goes on after iOS has closed the app. At launch `bringBackQueue` finds its songs again, and once more when the iTunes library has been read. A list the song that comes back is not in is let go.
+
+There is no gap between two songs. In the last eight seconds of a song `AVPlayerEngine` opens the file `PlaybackController.following` names and puts it in line in its `AVQueuePlayer`. It asks again at every step of the clock (five a second), so whatever changes the order still counts. Three things about that player were measured and are easy to break: it says a song has ended before it moves on, and moves past anything put in until then; `replaceCurrentItem` at that moment can leave it empty, where `removeAllItems` and `insert` does not; and an item with an audio tap never follows without a gap. So with the equalizer on, songs change as they did before. Books, episodes and streams are not put in line either.
+
+`WheelSpin` in `WheelGesture.swift` gives a fast wheel more than one row a step in lists of over 40 rows. Lists sorted by name then show the letter they are at (`indexLetter`).
+
 `LibraryIndex` in `Browse.swift` sorts the library for Songs, Artists, Albums, Compilations, Genres and Folders: A to Z by `sortName`, which passes over "The", "A" and "An" and pads numbers so 2 comes before 10. It is built once per track list and kept while the same list is asked about; `AppModel.tracks` hands out the same array until what it is made from changes, so the comparison is free. Genre and the compilation mark are columns of their own in `tracks`, added when an older library opens and read once in the background (`detailsBacklog`, `settleDetails`).
 
 Holding the center (0.6 s in `WheelView`) or a row sends `.hold`. On a song, an album, the shelf or Now Playing the reducer opens `.songMenu` or `.albumMenu`; lists the app fills are handled in `holdOnAppPage`. The menu offers Play Next, On-The-Go, Add to Playlist, Remove from Playlist, Mark as Played or Finished, and Delete from iPhone. The listener's playlists and On-The-Go are `UserPlaylists`, in `playlists.json`. `LibraryStore.delete` removes a song's row, cover and file, row first; `recover` clears a file in `owned/` that no row refers to.
 
 Episodes keep their place in `episodes.json` (`ResumePoints`): noted every five seconds and at every change, used when an episode starts again, and marked played at its end. A book is marked finished in its bookmark. The general place is saved every 15 seconds and when the app goes to the background, and a book comes back at launch where its bookmark says.
+
+## Sound
+
+`Equalizer.swift` in the package has the settings of Settings › EQ, each ten bands of `Biquad` filters, and turns the whole down first by the most a setting raises anything, so nothing clips. `EqualizerTap` in `SoundShaping.swift` runs it inside `AVPlayer` with an audio tap. With EQ off there is no tap. It does not reach Apple Music, which another process plays.
+
+Sound Check measures a song's loudness (`LoudnessMeter`, ITU-R BS.1770) off the main thread before its turn, keeps it in `loudness.json` by the name of the file, which is the song's id, and turns songs over −18 LUFS down to that. Nothing is turned up. Books, episodes and streams are left alone.
+
+`SleepTimer` in `Sleep.swift` is asked by the app at every step of the clock. The sound goes down over its last 20 seconds (`AVPlayerEngine.level`). "End of song" is the end of a chapter in a book, and makes the next song ready, paused.
+
+## Games
+
+The rules of Brick and Music Quiz are in `Games.swift` in the package and take their chance from a `SeededGenerator`, so a test can play a known game. `iOS/1Pod/Games.swift` draws them and runs their clocks. The quiz plays its songs with a player of its own, and `AppModel` pauses the music for it and lets it go on. Best scores are in `scores.json`.
 
 ## Outside the app
 
