@@ -64,6 +64,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -117,6 +118,15 @@ class MusicServer internal constructor(
 
     /** Called when the listener signs in or out. */
     var onAccountChange: (() -> Unit)? = null
+
+    /** The time, in milliseconds. */
+    internal var now: () -> Long = System::currentTimeMillis
+
+    /** When each place was read from the server. */
+    private val listed = HashMap<String, Long>()
+
+    /** Long lists the server stopped answering for part way through. */
+    private val cutShort = HashSet<String>()
 
     private val cache = File(cacheRoot, "1Pod-server")
     private val covers = CoverCache(megabytes = 48)
@@ -203,11 +213,14 @@ class MusicServer internal constructor(
                 keychain.save(made)
                 account = made
                 listings = emptyMap()
+                listed.clear()
+                cutShort.clear()
                 failed = emptyMap()
                 note = ""
                 onAccountChange?.invoke()
             } finally {
-                signingIn = false
+                // Stopped, or tried again with another address: that attempt says nothing more.
+                if (isActive) signingIn = false
             }
         }
     }
@@ -220,9 +233,12 @@ class MusicServer internal constructor(
 
     fun disconnect() {
         signIn?.cancel()
+        signingIn = false
         keychain.delete()
         account = null
         listings = emptyMap()
+        listed.clear()
+        cutShort.clear()
         failed = emptyMap()
         query = ""
         covers.removeAll()
@@ -253,8 +269,16 @@ class MusicServer internal constructor(
     fun stations(place: ServerPlace): List<ServerStation> =
         (listings[place.key] ?: emptyList()).filterIsInstance<ServerEntry.Station>().map { it.station }
 
-    fun list(place: ServerPlace, force: Boolean = false) {
-        if (account == null || place.kind == ServerPlace.Kind.root || place.key in loading || !(force || listings[place.key] == null)) return
+    /**
+     * Asks for a place's rows unless they are here. `fresh` is for a place being opened: rows read
+     * some minutes ago are asked for again, and shown until the new ones come. Coming back to a
+     * place leaves it as it was.
+     */
+    fun list(place: ServerPlace, force: Boolean = false, fresh: Boolean = false) {
+        if (account == null || place.kind == ServerPlace.Kind.root || place.key in loading) return
+        if (fresh && place.kind == ServerPlace.Kind.albums && place.id == "random") listings = listings - place.key
+        val old = fresh && now() - (listed[place.key] ?: 0) > 300_000
+        if (!force && !old && listings[place.key] != null) return
         loading = loading + place.key
         failed = failed - place.key
         scope.launch {
@@ -265,8 +289,19 @@ class MusicServer internal constructor(
                 // Signed out, or in to another server, in the meantime.
                 if (account != asked) return@launch
                 when (answer) {
-                    is ServerResult.Success -> listings = listings + (place.key to answer.value)
-                    is ServerResult.Failure -> failed = failed + (place.key to explain(answer.failure, 200))
+                    is ServerResult.Success -> {
+                        listings = listings + (place.key to answer.value)
+                        // The start of a long list is shown, with a row to ask for the rest.
+                        if (place.key in cutShort) {
+                            listed.remove(place.key)
+                            failed = failed + (place.key to "Could not load the rest.")
+                        } else {
+                            listed[place.key] = now()
+                        }
+                    }
+                    is ServerResult.Failure ->
+                        // Rows read before stay, unless they were not all of them.
+                        if (listings[place.key] == null || place.key in cutShort) failed = failed + (place.key to explain(answer.failure, 200))
                 }
             } finally {
                 loading = loading - place.key
@@ -306,18 +341,22 @@ class MusicServer internal constructor(
                 val pages = if (place.id == "alphabeticalByName") 10 else 1
                 val size = if (place.id == "alphabeticalByName") 500 else 100
                 val found = mutableListOf<ServerAlbum>()
+                fun startOnly(): ServerResult<List<ServerEntry>> {
+                    cutShort.add(place.key)
+                    return ServerResult.Success(albums(found) { it.artist })
+                }
                 for (page in 0 until pages) {
                     val data = ask("getAlbumList2", listOf("type" to place.id, "size" to size.toString(), "offset" to (page * size).toString()))
-                        ?: return if (found.isEmpty()) unreachable else ServerResult.Success(albums(found) { it.artist })
+                        ?: return if (found.isEmpty()) unreachable else startOnly()
                     when (val more = read { parseServerAlbums(data) }) {
                         is ServerResult.Success -> {
                             found += more.value
-                            if (more.value.size < size) return ServerResult.Success(albums(found) { it.artist })
+                            if (more.value.size < size) break
                         }
-                        is ServerResult.Failure ->
-                            return if (found.isEmpty()) more else ServerResult.Success(albums(found) { it.artist })
+                        is ServerResult.Failure -> return if (found.isEmpty()) more else startOnly()
                     }
                 }
+                cutShort.remove(place.key)
                 ServerResult.Success(albums(found) { it.artist })
             }
             ServerPlace.Kind.album -> {

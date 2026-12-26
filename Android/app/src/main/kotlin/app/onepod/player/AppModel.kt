@@ -948,7 +948,7 @@ class AppModel(context: Context) {
             }
             when (val page = navigation.page) {
                 is Page.ArtistInfo -> if (navigation.settings.lookup) lookup.findArtist(page.name)
-                is Page.Cloud -> cloud.list(page.path)
+                is Page.Cloud -> cloud.list(page.path, fresh = forward)
                 is Page.Server -> server.list(page.place)
                 is Page.MediaLibrary -> phoneLibrary.refreshAuthorization()
                 is Page.Audiobook -> {
@@ -2849,6 +2849,7 @@ class AppModel(context: Context) {
             if (found.isEmpty()) {
                 entries.add(Entry(LCDRow(title = if (place.kind == ServerPlace.Kind.radio) "No stations on this server" else "Nothing here"), ServerAction.Nothing))
             }
+            server.failed[place.key]?.let { entries.add(Entry(LCDRow(title = "$it Press to retry."), ServerAction.Reload)) }
         } else {
             val line = server.failed[place.key]?.let { "$it Press to retry." } ?: "Loading…"
             entries.add(Entry(LCDRow(title = line), ServerAction.Reload))
@@ -2873,8 +2874,8 @@ class AppModel(context: Context) {
             ServerAction.Search -> open(Page.ServerSearch(index = 0))
             is ServerAction.Open -> {
                 val next = action.place
-                server.list(next)
-                openWhenReady(Page.Server(next, index = 0)) { server.entries(next) != null || server.failed[next.key] != null }
+                server.list(next, fresh = true)
+                openWhenReady(Page.Server(next, index = 0)) { next.key !in server.loading }
             }
             is ServerAction.Play -> playServer(action.song, server.songs(place))
             is ServerAction.Tune -> tune(action.station, server.stations(place))
@@ -3200,8 +3201,8 @@ class AppModel(context: Context) {
             is CloudAction.AddFolder -> addCloudFolder(action.path)
             is CloudAction.Open -> {
                 val item = action.item
-                cloud.list(item.path)
-                openWhenReady(Page.Cloud(item.path, index = 0)) { cloud.listings[item.path] != null || item.path in cloud.failed }
+                cloud.list(item.path, fresh = true)
+                openWhenReady(Page.Cloud(item.path, index = 0)) { item.path !in cloud.loading }
             }
             is CloudAction.Play -> playCloud(action.item, (cloud.listings[path] ?: emptyList()).filter { !it.isFolder })
             is CloudAction.Reload -> cloud.list(action.path, force = true)
@@ -3229,7 +3230,7 @@ class AppModel(context: Context) {
     /** A file on the server as a track. Its tags are read once it is on the phone. */
     private fun cloudTrack(item: CloudItem, file: File): Track? {
         val id = TrackID.of("cloud-" + cloud.stableName(item.path)) ?: return null
-        cloudTracks[id.rawValue]?.let { return it.first }
+        cloudTracks[id.rawValue]?.let { if (it.second == item) return it.first }
         val described = describeTrack(item.path, readTags(file))
         val track = Track(
             id = id,
@@ -3336,10 +3337,11 @@ class AppModel(context: Context) {
         cloudJob = task {
             val scratch = newScratchFolder(within = importScratch)
             try {
-                val files = cloud.everything(under = path)
+                val found = cloud.everything(under = path)
+                val files = found.files
                 if (!isActive) return@task
                 if (files.isEmpty()) {
-                    notice = "No audio files in that folder."
+                    notice = if (found.missed > 0) "Could not reach ${cloud.host}." else "No audio files in that folder."
                     return@task
                 }
                 // Paths are kept from the chosen folder down, so albums stay in their folders.
@@ -3388,7 +3390,9 @@ class AppModel(context: Context) {
                 owned = labelled(attempt { store.ownedTracks() } ?: owned, podcasts)
                 if (!isActive) return@task
                 val report = ImportReport(results)
-                notice = importNotice(report)
+                notice = importNotice(report) +
+                    (if (found.missed > 0) " · ${found.missed} ${if (found.missed == 1) "folder" else "folders"} could not be read" else "") +
+                    (if (found.more) " · There is more. Add the folders inside it one by one." else "")
                 // Songs opens when the listener is still where the folder was picked, as after a
                 // picker import. Anywhere else they are left to what they are doing.
                 if (navigation.page.screen == entry.job.screen) showImported(report)
