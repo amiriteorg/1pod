@@ -700,7 +700,7 @@ final class AppModel {
         switch page {
         case .podcasts:
             return [LCDRow(title: "Search", hint: "›")]
-                + podcasts.subscriptions.map { show in
+                + podcasts.shows.map { show in
                     let new = unheardEpisodes(of: show.feed)
                     return LCDRow(title: show.title, hint: new > 0 ? "\(new) new" : "›", thumb: .image(podcasts.cover(for: show.feed)))
                 }
@@ -1210,8 +1210,9 @@ final class AppModel {
                 pressFeedback()
                 if index == 0 {
                     open(.podcastSearch(index: 0))
-                } else if podcasts.subscriptions.indices.contains(index - 1) {
-                    openShow(podcasts.subscriptions[index - 1].ref)
+                } else {
+                    let shows = podcasts.shows
+                    if shows.indices.contains(index - 1) { openShow(shows[index - 1].ref) }
                 }
             } else {
                 moveRow(by: steps, count: rows(for: navigation.page).count)
@@ -3400,7 +3401,7 @@ final class AppModel {
         case .album(let key): return key.title.isEmpty ? "Album" : key.title
         case .song(let id): return resolve(id)?.title ?? "Song"
         case .audiobook(let key): return key.title
-        case .podcast(let feed): return podcasts.subscriptions.first { $0.feed == feed }?.title ?? "Podcast"
+        case .podcast(let feed): return podcasts.shows.first { $0.feed == feed }?.title ?? "Podcast"
         }
     }
 

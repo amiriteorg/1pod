@@ -91,12 +91,43 @@ final class PodcastLibrary {
                     showOfTrack[track] = feed
                 }
             }
+            // Downloads their feed dropped before such were kept in its list. Their own address is
+            // gone, so the feed's stands in: nothing is fetched from it while the episode is here.
+            for (episode, track) in owned {
+                guard let feed = showOfTrack[track], let title = titleOfTrack[track], let address = URL(string: feed),
+                      episodes[feed]?.contains(where: { $0.id == episode }) != true else { continue }
+                episodes[feed, default: []].append(PodcastEpisode(id: episode, title: title, published: nil, duration: nil, audio: address, byteLength: nil))
+            }
         }
+        sweepCovers()
     }
 
     // MARK: Covers
 
-    /// The show's cover, or nil while it is being fetched. It is kept on disk after the first fetch.
+    /// The shows whose covers and episodes are kept on the phone: subscribed, or with downloads.
+    private var heldFeeds: Set<String> { Set(subscriptions.map(\.feed)).union(showOfTrack.values) }
+
+    private func coverFile(_ feed: String) -> URL {
+        coverFolder.appendingPathComponent(coverCacheKey(artist: "podcast", album: feed) + ".jpg")
+    }
+
+    /// Covers on the phone for shows that are neither subscribed nor downloaded from go: a search
+    /// shows a page of them, once.
+    private func sweepCovers() {
+        let wanted = Set(heldFeeds.map { coverFile($0).lastPathComponent })
+        for file in (try? FileManager.default.contentsOfDirectory(at: coverFolder, includingPropertiesForKeys: nil)) ?? [] where !wanted.contains(file.lastPathComponent) {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
+    /// Puts the cover of a show that is now held on the phone. It came while the show was only looked at.
+    private func keepCover(_ feed: String) {
+        let file = coverFile(feed)
+        guard let image = covers[feed], !FileManager.default.fileExists(atPath: file.path) else { return }
+        try? image.jpegData(compressionQuality: 0.9)?.write(to: file, options: .atomic)
+    }
+
+    /// The show's cover, or nil while it is being fetched. A held show's is kept on disk after the first fetch.
     func cover(for feed: String) -> UIImage? {
         _ = coverRetries
         if let image = covers[feed] ?? kept[feed] { return image }
@@ -104,7 +135,7 @@ final class PodcastLibrary {
             return nil
         }
         guard coverAsked.insert(feed).inserted else { return nil }
-        let local = coverFolder.appendingPathComponent(coverCacheKey(artist: "podcast", album: feed) + ".jpg")
+        let local = coverFile(feed)
         // One fetched before is on the phone. It is read here and now, so it is in place when the page slides in.
         if let data = try? Data(contentsOf: local), let image = Lookup.picture(data) {
             kept[feed] = image
@@ -121,7 +152,7 @@ final class PodcastLibrary {
                 return
             }
             coverFailures[feed] = nil
-            try? bytes.write(to: local, options: .atomic)
+            if heldFeeds.contains(feed) { try? bytes.write(to: local, options: .atomic) }
             await PageClock.settled()
             covers[feed] = image
             onCover?()
@@ -191,6 +222,16 @@ final class PodcastLibrary {
 
     // MARK: Shows
 
+    /// The shows listed under Podcasts: the subscribed ones, and any other that episodes were
+    /// downloaded from, so those can be found.
+    var shows: [PodcastShow] {
+        let subscribed = Set(subscriptions.map(\.feed))
+        let others = Set(showOfTrack.values).subtracting(subscribed)
+        guard !others.isEmpty else { return subscriptions }
+        return (subscriptions + others.map { known[$0] ?? PodcastShow(feed: $0, title: $0, author: "") })
+            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+
     func isSubscribed(_ show: PodcastRef) -> Bool {
         subscriptions.contains { $0.feed == show.feed }
     }
@@ -202,6 +243,7 @@ final class PodcastLibrary {
             let author = results.first { $0.feed == show.feed }?.author ?? ""
             subscriptions.append(PodcastShow(feed: show.feed, title: show.title, author: author))
             subscriptions.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+            keepCover(show.feed)
         }
         save()
     }
@@ -226,7 +268,7 @@ final class PodcastLibrary {
                     if episodes[show.feed] == nil { failed.insert(show.feed) }
                     return
                 }
-                episodes[show.feed] = feed.episodes
+                episodes[show.feed] = episodesKeepingDownloads(feed.episodes, before: episodes[show.feed] ?? [], downloaded: Set(owned.keys))
                 refreshed[show.feed] = Date()
                 learn(PodcastShow(feed: show.feed, title: show.title.isEmpty ? feed.title : show.title, author: feed.author))
                 learnCover(feed.artwork, for: show.feed)
@@ -248,6 +290,7 @@ final class PodcastLibrary {
         showOfTrack[track.rawValue] = show.feed
         titleOfTrack[track.rawValue] = episode.title
         if known[show.feed] == nil { known[show.feed] = PodcastShow(feed: show.feed, title: show.title, author: "") }
+        keepCover(show.feed)
         save()
     }
 
@@ -259,6 +302,11 @@ final class PodcastLibrary {
     /// The episode kept as this track was deleted from the phone. It can be downloaded again.
     func forget(track: TrackID) {
         guard showOfTrack[track.rawValue] != nil || owned.values.contains(track.rawValue) else { return }
+        // One whose own address is gone cannot be downloaded again, so it leaves the list as well.
+        if let feed = showOfTrack[track.rawValue] {
+            let gone = Set(owned.filter { $0.value == track.rawValue }.keys)
+            episodes[feed]?.removeAll { gone.contains($0.id) && $0.audio.absoluteString == feed }
+        }
         owned = owned.filter { $0.value != track.rawValue }
         showOfTrack[track.rawValue] = nil
         titleOfTrack[track.rawValue] = nil
@@ -325,6 +373,12 @@ final class PodcastLibrary {
                 let (data, _) = try await URLSession.shared.data(for: Self.request(url))
                 guard !Task.isCancelled else { return }
                 results = try parsePodcastSearch(data)
+                // The covers of the search before this one are let go.
+                let shown = heldFeeds.union(results.map(\.feed))
+                for feed in covers.keys where !shown.contains(feed) {
+                    covers[feed] = nil
+                    coverAsked.remove(feed)
+                }
                 results.forEach {
                     learn($0)
                     learnCover($0.artwork, for: $0.feed)
@@ -346,11 +400,11 @@ final class PodcastLibrary {
     }
 
     private func save() {
-        // Cover addresses are kept only for shows that are subscribed or have downloads.
-        let kept = Set(subscriptions.map(\.feed)).union(showOfTrack.values)
+        // Episodes and cover addresses are kept only for shows that are subscribed or have downloads.
+        let kept = heldFeeds
         let saved = Saved(
             subscriptions: subscriptions,
-            episodes: episodes,
+            episodes: episodes.filter { kept.contains($0.key) },
             owned: owned,
             coverAddress: coverAddress.filter { kept.contains($0.key) },
             showOfTrack: showOfTrack,

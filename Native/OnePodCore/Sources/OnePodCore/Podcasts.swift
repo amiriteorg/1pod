@@ -138,6 +138,20 @@ public func parsePodcastFeed(_ data: Data, limit: Int = 60) -> PodcastFeed {
     return PodcastFeed(title: reader.title, author: reader.author, artwork: reader.artwork, episodes: Array(sorted.prefix(max(0, limit))))
 }
 
+/// A feed's episodes just read, with the downloaded ones it has dropped since still among them, each
+/// where its date puts it. A feed often lists only its latest, and an episode on the phone that no
+/// list shows can be neither played nor deleted.
+public func episodesKeepingDownloads(_ fresh: [PodcastEpisode], before: [PodcastEpisode], downloaded: Set<String>) -> [PodcastEpisode] {
+    let listed = Set(fresh.map(\.id))
+    var episodes = fresh
+    for episode in before where downloaded.contains(episode.id) && !listed.contains(episode.id) {
+        let date = episode.published ?? .distantPast
+        let place = episodes.firstIndex { ($0.published ?? .distantFuture) < date } ?? episodes.count
+        episodes.insert(episode, at: place)
+    }
+    return episodes
+}
+
 /// `1:02:03`, `62:03`, or a bare count of seconds. Nil for anything longer than some months.
 public func podcastDuration(_ text: String) -> TimeInterval? {
     let parts = text.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":").map { part in

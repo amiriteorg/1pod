@@ -232,6 +232,17 @@ final class HardeningTests: XCTestCase {
         XCTAssertEqual(secureURL(URL(string: "http://feeds.example.org:8080/rss")!).absoluteString, "https://feeds.example.org:8080/rss")
     }
 
+    func testDownloadedEpisodesStayListedWhenTheFeedDropsThem() {
+        func episode(_ id: String, _ day: Double?) -> PodcastEpisode {
+            PodcastEpisode(id: id, title: id, published: day.map { Date(timeIntervalSince1970: $0 * 86_400) }, duration: nil, audio: URL(string: "https://a.example/\(id).mp3")!, byteLength: nil)
+        }
+        let before = [episode("e", 5), episode("d", 4), episode("c", 3), episode("b", 2), episode("a", nil)]
+        let fresh = [episode("f", 6), episode("e", 5), episode("c", 3)]
+        XCTAssertEqual(episodesKeepingDownloads(fresh, before: before, downloaded: ["a", "b", "d", "e"]).map(\.id), ["f", "e", "d", "c", "b", "a"])
+        XCTAssertEqual(episodesKeepingDownloads(fresh, before: before, downloaded: []).map(\.id), ["f", "e", "c"])
+        XCTAssertEqual(episodesKeepingDownloads([], before: before, downloaded: ["b"]).map(\.id), ["b"])
+    }
+
     // MARK: Servers
 
     func testAnAddressPastedFromTheBrowserFindsTheServer() {
