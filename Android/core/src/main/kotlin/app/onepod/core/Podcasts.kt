@@ -1,5 +1,6 @@
 package app.onepod.core
 
+import java.io.ByteArrayOutputStream
 import java.time.Instant
 import java.time.ZoneId
 import java.util.GregorianCalendar
@@ -44,7 +45,8 @@ fun podcastSearchURL(term: String): String? {
     if (trimmed.isEmpty()) return null
     return "https://itunes.apple.com/search?" + queryString(
         listOf("media" to "podcast", "entity" to "podcast", "limit" to "25", "term" to trimmed),
-    )
+        // A plus sign means a space in a query, so a real one is written out.
+    ).replace("+", "%2B")
 }
 
 /**
@@ -92,6 +94,8 @@ fun secureURL(url: String): String {
     if (address.scheme?.lowercase() != "http") return address.text
     val parts = WebParts.of(address.text) ?: return address.text
     parts.setScheme("https")
+    // Port 80 is plain HTTP's own. Nothing answers HTTPS there.
+    if (parts.port == 80L) parts.port = null
     return parts.url ?: address.text
 }
 
@@ -119,24 +123,229 @@ data class PodcastFeed(
 
 /** Reads an RSS feed. Items without an audio enclosure are skipped. Newest first, capped at `limit`. */
 fun parsePodcastFeed(data: ByteArray, limit: Int = 60): PodcastFeed {
-    val reader = FeedReader()
-    XMLReading.parse(data, reader)
-    // Swift's own sort, because an episode without a date compares by its place in the feed and
-    // the order that gives depends on how the sort walks the list.
-    val sorted = swiftSorted(reader.episodes.withIndex().toList()) { lhs, rhs ->
-        val a = lhs.value.published
-        val b = rhs.value.published
-        if (a != null && b != null && a != b) a > b else lhs.index < rhs.index
-    }.map { it.value }
+    var reader = FeedReader()
+    // The parser stops at the first mistake, and many feeds have one. They are read again, mended.
+    if (!XMLReading.parse(data, reader)) {
+        val second = FeedReader()
+        XMLReading.parse(mendedFeed(data), second)
+        if (second.episodes.size >= reader.episodes.size) reader = second
+    }
+    // An episode with no date goes where it stands in the feed: with the one before it.
+    var date = reader.episodes.firstNotNullOfOrNull { it.published } ?: Long.MIN_VALUE
+    val dated = reader.episodes.map { episode ->
+        date = episode.published ?: date
+        date to episode
+    }
+    // Episodes of one date keep the feed's order: the sort is stable.
+    val sorted = dated.sortedByDescending { it.first }.map { it.second }
     return PodcastFeed(title = reader.title, author = reader.author, artwork = reader.artwork, episodes = sorted.take(maxOf(0, limit)))
 }
 
-/** `1:02:03`, `62:03`, or a bare count of seconds. */
+/**
+ * A feed's episodes just read, with the downloaded ones it has dropped since still among them, each
+ * where its date puts it. A feed often lists only its latest, and an episode on the phone that no
+ * list shows can be neither played nor deleted.
+ */
+fun episodesKeepingDownloads(fresh: List<PodcastEpisode>, before: List<PodcastEpisode>, downloaded: Set<String>): List<PodcastEpisode> {
+    val listed = fresh.map { it.id }.toSet()
+    val episodes = fresh.toMutableList()
+    for (episode in before) {
+        if (episode.id !in downloaded || episode.id in listed) continue
+        val date = episode.published ?: Long.MIN_VALUE
+        val place = episodes.indexOfFirst { (it.published ?: Long.MAX_VALUE) < date }
+        episodes.add(if (place < 0) episodes.size else place, episode)
+    }
+    return episodes
+}
+
+/** `1:02:03`, `62:03`, or a bare count of seconds. Null for anything longer than some months. */
 fun podcastDuration(text: String): Double? {
-    val parts = SwiftText.split(text.trim(), ":").map(::swiftDouble)
+    val parts = SwiftText.split(text.trim(), ":").map { part ->
+        // Digits and a point only: a number can also be written "inf", "nan" and "0x10".
+        if (part.all { it in '0'..'9' || it == '.' }) part.toDoubleOrNull() else null
+    }
     if (parts.isEmpty() || parts.size > 3 || parts.any { it == null }) return null
     val total = parts.filterNotNull().fold(0.0) { sum, part -> sum * 60 + part }
-    return if (total > 0) total else null
+    return if (total > 0 && total < 10_000_000) total else null
+}
+
+/**
+ * A date as feeds write it: "Mon, 05 Jan 2026 08:00:00 GMT", with or without the day of the week
+ * and the seconds, with a year of two digits, with a zone by name or by hours, or
+ * "2026-01-05T08:00:00Z". No zone means UTC. In milliseconds since 1970.
+ */
+fun podcastDate(text: String): Long? {
+    val clean = trimmingWhitespacesAndNewlines(text)
+    if (clean.firstOrNull()?.isDigit() == true && clean.indexOf('-') == 4) return isoDate(clean)
+    // Past the day of the week.
+    val words = clean.substring(clean.indexOf(',') + 1).pieces(Char::isWhitespace)
+    val months = listOf("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+    if (words.size < 3) return null
+    val day = SwiftText.int64(words[0]) ?: return null
+    val month = months.indexOf(words[1].lowercase().take(3))
+    var year = SwiftText.int64(words[2]) ?: return null
+    if (month < 0 || year < 0) return null
+    if (words[2].length == 2) year += if (year < 70) 2000 else 1900
+    val clock = if (words.size > 3) clockSeconds(words[3]) ?: return null else 0
+    val zone = if (words.size > 4) zoneSeconds(words[4]) ?: return null else 0
+    return date(year, month + 1L, day, clock - zone)
+}
+
+/** The pieces between the characters that match, none of them empty. */
+private fun String.pieces(separator: (Char) -> Boolean): List<String> {
+    val pieces = mutableListOf<String>()
+    var start = 0
+    for (i in 0..length) {
+        if (i < length && !separator(this[i])) continue
+        if (i > start) pieces += substring(start, i)
+        start = i + 1
+    }
+    return pieces
+}
+
+/** "2026-01-05", alone or with "T08:00:00", a fraction and a zone. */
+private fun isoDate(text: String): Long? {
+    val gap = text.indexOfFirst { it == 'T' || it == 't' || it == ' ' }
+    val days = (if (gap < 0) text else text.substring(0, gap)).pieces { it == '-' }.map(SwiftText::int64)
+    if (days.size != 3) return null
+    val year = days[0] ?: return null
+    val month = days[1] ?: return null
+    val day = days[2] ?: return null
+    if (gap < 0 || gap == text.length - 1) return date(year, month, day, 0)
+    val time = trimmingWhitespaces(text.substring(gap + 1))
+    val mark = time.indexOfFirst { !it.isDigit() && it != ':' && it != '.' }
+    val clock = clockSeconds(if (mark < 0) time else time.substring(0, mark)) ?: return null
+    val zone = if (mark < 0) 0 else zoneSeconds(trimmingWhitespaces(time.substring(mark))) ?: return null
+    return date(year, month, day, clock - zone)
+}
+
+/** "08:00" or "08:00:30", the fraction of a second left off. */
+private fun clockSeconds(text: String): Long? {
+    val parts = text.pieces { it == ':' }.map { SwiftText.int64(it.substringBefore('.')) }
+    if (parts.size !in 2..3) return null
+    val hour = parts[0] ?: return null
+    val minute = parts[1] ?: return null
+    val second = if (parts.size == 3) parts[2] ?: return null else 0
+    if (hour !in 0..23 || minute !in 0..59 || second !in 0..60) return null
+    return hour * 3600 + minute * 60 + second
+}
+
+private val zoneHours = mapOf(
+    "EST" to -5, "EDT" to -4, "CST" to -6, "CDT" to -5, "MST" to -7, "MDT" to -6, "PST" to -8, "PDT" to -7, "BST" to 1, "CET" to 1,
+    "CEST" to 2, "EET" to 2, "EEST" to 3, "JST" to 9, "AEST" to 10, "AEDT" to 11,
+)
+
+/** How far a zone is ahead of UTC. One that is not known counts as UTC: the day matters more than the hour. */
+private fun zoneSeconds(text: String): Long? {
+    if (text.startsWith("+") || text.startsWith("-")) {
+        val digits = text.substring(1).replace(":", "")
+        if (digits.length != 4 && digits.length != 2) return null
+        val value = SwiftText.int64(digits) ?: return null
+        val seconds = if (digits.length == 2) value * 3600 else (value / 100) * 3600 + (value % 100) * 60
+        return if (text.startsWith("-")) -seconds else seconds
+    }
+    return (zoneHours[text.uppercase()] ?: 0) * 3600L
+}
+
+private fun date(year: Long, month: Long, day: Long, seconds: Long): Long? {
+    val leap = year % 4 == 0L && (year % 100 != 0L || year % 400 == 0L)
+    val lengths = listOf(31, if (leap) 29 else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+    if (year !in 1900..9999 || month !in 1..12 || day !in 1..lengths[month.toInt() - 1]) return null
+    // Days since 1970, counting years from March so the leap day comes last.
+    val shifted = if (month <= 2) year - 1 else year
+    val era = shifted / 400
+    val ofEra = shifted - era * 400
+    val ofYear = (153 * (month + (if (month > 2) -3 else 9)) + 2) / 5 + day - 1
+    val days = era * 146_097 + ofEra * 365 + ofEra / 4 - ofEra / 100 + ofYear - 719_468
+    return (days * 86_400 + seconds) * 1000
+}
+
+/** The names web pages use for signs, and XML does not know. */
+private val entityNames = mapOf(
+    "amp" to 38, "lt" to 60, "gt" to 62, "quot" to 34, "apos" to 39, "nbsp" to 160, "iexcl" to 161, "cent" to 162, "pound" to 163, "yen" to 165, "sect" to 167,
+    "copy" to 169, "laquo" to 171, "reg" to 174, "deg" to 176, "plusmn" to 177, "middot" to 183, "raquo" to 187, "frac12" to 189, "iquest" to 191,
+    "Agrave" to 192, "Aacute" to 193, "Acirc" to 194, "Atilde" to 195, "Auml" to 196, "Aring" to 197, "AElig" to 198, "Ccedil" to 199, "Egrave" to 200,
+    "Eacute" to 201, "Ecirc" to 202, "Euml" to 203, "Iacute" to 205, "Icirc" to 206, "Iuml" to 207, "Ntilde" to 209, "Oacute" to 211, "Ocirc" to 212,
+    "Otilde" to 213, "Ouml" to 214, "times" to 215, "Oslash" to 216, "Uacute" to 218, "Ucirc" to 219, "Uuml" to 220, "szlig" to 223, "agrave" to 224,
+    "aacute" to 225, "acirc" to 226, "atilde" to 227, "auml" to 228, "aring" to 229, "aelig" to 230, "ccedil" to 231, "egrave" to 232, "eacute" to 233,
+    "ecirc" to 234, "euml" to 235, "igrave" to 236, "iacute" to 237, "icirc" to 238, "iuml" to 239, "ntilde" to 241, "ograve" to 242, "oacute" to 243,
+    "ocirc" to 244, "otilde" to 245, "ouml" to 246, "oslash" to 248, "ugrave" to 249, "uacute" to 250, "ucirc" to 251, "uuml" to 252, "yacute" to 253,
+    "ndash" to 8211, "mdash" to 8212, "lsquo" to 8216, "rsquo" to 8217, "sbquo" to 8218, "ldquo" to 8220, "rdquo" to 8221, "bdquo" to 8222,
+    "bull" to 8226, "hellip" to 8230, "euro" to 8364, "trade" to 8482,
+)
+
+/**
+ * The sign an entity stands for, given what is between "&" and ";". Null when it stands for none,
+ * or for one that text cannot hold.
+ */
+private fun entityScalar(name: String): Int? {
+    if (!name.startsWith("#")) return entityNames[name]
+    val digits = name.substring(1)
+    val value = if (digits.startsWith("x") || digits.startsWith("X")) {
+        digits.substring(1).takeIf { hex -> hex.all { it < '\u0080' } }?.toLongOrNull(16)
+    } else {
+        SwiftText.int64(digits)
+    } ?: return null
+    if (value < 32 && value != 9L && value != 10L && value != 13L) return null
+    return if (value > 0x10FFFF || value in 0xD800..0xDFFF) null else value.toInt()
+}
+
+/**
+ * Text with its entities read. Titles often carry them a second time, or inside CDATA, where XML
+ * leaves them as they are.
+ */
+internal fun decodedEntities(text: String): String {
+    val result = StringBuilder()
+    var at = 0
+    while (true) {
+        val start = text.indexOf('&', at)
+        if (start < 0) return result.append(text, at, text.length).toString()
+        result.append(text, at, start)
+        val near = text.substring(start + 1, minOf(start + 11, text.length))
+        val end = near.indexOf(';')
+        val scalar = if (end < 0) null else entityScalar(near.substring(0, end))
+        if (scalar != null) {
+            result.appendCodePoint(scalar)
+            at = start + 1 + end + 1
+        } else {
+            result.append('&')
+            at = start + 1
+        }
+    }
+}
+
+/**
+ * A feed with the mistakes that stop an XML parser put right: anything before the first tag,
+ * control characters, an "&" on its own, and entities XML has no name for. What stands in CDATA
+ * is left as it is. The bytes are worked on, so any encoding that keeps ASCII as ASCII is fine.
+ */
+internal fun mendedFeed(data: ByteArray): ByteArray {
+    val first = data.indexOf('<'.code.toByte())
+    if (first < 0) return data
+    fun found(text: String, at: Int): Boolean = at + text.length <= data.size && text.indices.all { data[at + it] == text[it].code.toByte() }
+    val mended = ByteArrayOutputStream(data.size + 256)
+    var at = first
+    var quoted = false
+    while (at < data.size) {
+        val byte = data[at].toInt() and 0xFF
+        if (byte < 32 && byte != 9 && byte != 10 && byte != 13) {
+            at += 1
+            continue
+        }
+        if (!quoted && found("<![CDATA[", at)) quoted = true
+        if (quoted && found("]]>", at)) quoted = false
+        if (!quoted && byte == '&'.code) {
+            var end = at + 1
+            while (end < data.size && end - at <= 10 && data[end] != ';'.code.toByte()) end += 1
+            val scalar = if (end < data.size && data[end] == ';'.code.toByte()) entityScalar(String(data, at + 1, end - at - 1, Charsets.UTF_8)) else null
+            mended.write((if (scalar != null) "&#$scalar;" else "&amp;").toByteArray(Charsets.UTF_8))
+            at = if (scalar != null) end + 1 else at + 1
+            continue
+        }
+        mended.write(byte)
+        at += 1
+    }
+    return mended.toByteArray()
 }
 
 /**
@@ -200,7 +409,7 @@ private class FeedReader : DefaultHandler() {
             val draft = item
             if (draft != null) {
                 when (name) {
-                    "title" -> if (draft.title.isEmpty()) draft.title = value
+                    "title" -> if (draft.title.isEmpty()) draft.title = decodedEntities(value)
                     "guid" -> draft.guid = value
                     "pubDate" -> draft.date = value
                     "itunes:duration" -> draft.duration = value
@@ -214,8 +423,8 @@ private class FeedReader : DefaultHandler() {
             }
             // Channel fields sit two levels down: rss, channel, field. An image block has its own title.
             if (path.size != 3) return
-            if (name == "title" && title.isEmpty()) title = value
-            if (name == "itunes:author" && author.isEmpty()) author = value
+            if (name == "title" && title.isEmpty()) title = decodedEntities(value)
+            if (name == "itunes:author" && author.isEmpty()) author = decodedEntities(value)
         } finally {
             if (path.lastOrNull() == name) path.removeAt(path.lastIndex)
             text.setLength(0)
@@ -229,7 +438,7 @@ private class FeedReader : DefaultHandler() {
         episodes += PodcastEpisode(
             id = draft.guid.ifEmpty { audio.text },
             title = draft.title.ifEmpty { "Untitled episode" },
-            published = WebDates.feed(draft.date),
+            published = podcastDate(draft.date),
             duration = podcastDuration(draft.duration),
             audio = audio.text,
             byteLength = draft.length,
@@ -265,163 +474,9 @@ private fun isAlphanumeric(scalar: Int): Boolean = when (Character.getType(scala
     else -> false
 }
 
-private val swiftDecimal = Regex("[+-]?([0-9]+\\.?[0-9]*|\\.[0-9]+)([eE][+-]?[0-9]+)?")
-private val swiftHex = Regex("([+-]?)0x([0-9a-fA-F]+\\.?[0-9a-fA-F]*|\\.[0-9a-fA-F]+)([pP][+-]?[0-9]+)?")
-private val swiftInfinity = Regex("[+-]?(inf|infinity)", RegexOption.IGNORE_CASE)
-private val swiftNaN = Regex("[+-]?s?nan(\\([0-9A-Za-z_]*\\))?", RegexOption.IGNORE_CASE)
-
 /**
- * Swift's `Double(text)`: decimal or hexadecimal ("0x", lower-case x), "inf", "infinity" and
- * "nan" in any case, and nothing around them, not even a space.
- */
-private fun swiftDouble(text: String): Double? = when {
-    swiftDecimal.matches(text) -> text.toDouble()
-    swiftHex.matches(text) -> {
-        val match = swiftHex.matchEntire(text)!!.groupValues
-        val mantissa = match[2].let { if (it.endsWith(".")) it.dropLast(1) else it }
-        (match[1] + "0x" + mantissa + match[3].ifEmpty { "p0" }).toDouble()
-    }
-    swiftInfinity.matches(text) -> if (text.startsWith("-")) Double.NEGATIVE_INFINITY else Double.POSITIVE_INFINITY
-    swiftNaN.matches(text) -> Double.NaN
-    else -> null
-}
-
-/**
- * Swift's `sorted(by:)`: a stable merge sort that takes runs as it finds them, with insertion
- * sort below the minimum run length. Ported so an ordering that is not consistent comes out as
- * the Swift's does.
- */
-private fun <T> swiftSorted(items: List<T>, areInIncreasingOrder: (T, T) -> Boolean): List<T> {
-    val elements = items.toMutableList()
-    val count = elements.size
-    val minimumRunLength = minimumMergeRunLength(count)
-    if (count <= minimumRunLength) {
-        if (count > 0) insertionSort(elements, 0, count, 1, areInIncreasingOrder)
-        return elements
-    }
-    val runs = mutableListOf<IntArray>()
-    var start = 0
-    while (start < count) {
-        var (end, descending) = findNextRun(elements, start, areInIncreasingOrder)
-        if (descending) elements.subList(start, end).reverse()
-        if (end < count && end - start < minimumRunLength) {
-            val newEnd = minOf(count, start + minimumRunLength)
-            insertionSort(elements, start, newEnd, end, areInIncreasingOrder)
-            end = newEnd
-        }
-        runs += intArrayOf(start, end)
-        mergeTopRuns(elements, runs, areInIncreasingOrder)
-        start = end
-    }
-    while (runs.size > 1) mergeRuns(elements, runs, runs.size - 1, areInIncreasingOrder)
-    return elements
-}
-
-private fun minimumMergeRunLength(count: Int): Int {
-    val bitsToUse = 6
-    if (count < (1 shl bitsToUse)) return count
-    val offset = (Int.SIZE_BITS - bitsToUse) - Integer.numberOfLeadingZeros(count)
-    val mask = (1 shl offset) - 1
-    return (count shr offset) + (if (count and mask == 0) 0 else 1)
-}
-
-private fun <T> insertionSort(elements: MutableList<T>, lower: Int, upper: Int, sortedEnd: Int, less: (T, T) -> Boolean) {
-    var end = sortedEnd
-    while (end != upper) {
-        var i = end
-        do {
-            val j = i - 1
-            if (!less(elements[i], elements[j])) break
-            val swap = elements[i]
-            elements[i] = elements[j]
-            elements[j] = swap
-            i = j
-        } while (i != lower)
-        end++
-    }
-}
-
-private fun <T> findNextRun(elements: List<T>, start: Int, less: (T, T) -> Boolean): Pair<Int, Boolean> {
-    var previous = start
-    var current = start + 1
-    if (current >= elements.size) return current to false
-    val descending = less(elements[current], elements[previous])
-    do {
-        previous = current
-        current++
-    } while (current < elements.size && descending == less(elements[current], elements[previous]))
-    return current to descending
-}
-
-private fun <T> merge(elements: MutableList<T>, low: Int, mid: Int, high: Int, less: (T, T) -> Boolean) {
-    val lowCount = mid - low
-    val highCount = high - mid
-    if (lowCount < highCount) {
-        val buffer = ArrayList(elements.subList(low, mid))
-        var destination = low
-        var bufferLow = 0
-        var source = mid
-        while (bufferLow < buffer.size && source < high) {
-            if (less(elements[source], buffer[bufferLow])) {
-                elements[destination] = elements[source]
-                source++
-            } else {
-                elements[destination] = buffer[bufferLow]
-                bufferLow++
-            }
-            destination++
-        }
-        while (bufferLow < buffer.size) elements[destination++] = buffer[bufferLow++]
-    } else {
-        val buffer = ArrayList(elements.subList(mid, high))
-        var bufferHigh = buffer.size
-        var destinationHigh = high
-        var sourceHigh = mid
-        var destinationLow = mid
-        while (bufferHigh > 0 && sourceHigh > low) {
-            destinationHigh--
-            if (less(buffer[bufferHigh - 1], elements[sourceHigh - 1])) {
-                sourceHigh--
-                elements[destinationHigh] = elements[sourceHigh]
-                destinationLow--
-            } else {
-                bufferHigh--
-                elements[destinationHigh] = buffer[bufferHigh]
-            }
-        }
-        for (k in 0 until bufferHigh) elements[destinationLow + k] = buffer[k]
-    }
-}
-
-private fun <T> mergeRuns(elements: MutableList<T>, runs: MutableList<IntArray>, i: Int, less: (T, T) -> Boolean) {
-    val low = runs[i - 1][0]
-    val middle = runs[i][0]
-    val high = runs[i][1]
-    merge(elements, low, middle, high, less)
-    runs[i - 1] = intArrayOf(low, high)
-    runs.removeAt(i)
-}
-
-private fun <T> mergeTopRuns(elements: MutableList<T>, runs: MutableList<IntArray>, less: (T, T) -> Boolean) {
-    fun size(run: IntArray) = run[1] - run[0]
-    while (runs.size > 1) {
-        var lastIndex = runs.size - 1
-        if (lastIndex >= 3 && size(runs[lastIndex - 3]) <= size(runs[lastIndex - 2]) + size(runs[lastIndex - 1])) {
-            if (size(runs[lastIndex - 2]) < size(runs[lastIndex])) lastIndex--
-        } else if (lastIndex >= 2 && size(runs[lastIndex - 2]) <= size(runs[lastIndex - 1]) + size(runs[lastIndex])) {
-            if (size(runs[lastIndex - 2]) < size(runs[lastIndex])) lastIndex--
-        } else if (size(runs[lastIndex - 1]) <= size(runs[lastIndex])) {
-            // Merge the top two.
-        } else {
-            break
-        }
-        mergeRuns(elements, runs, lastIndex, less)
-    }
-}
-
-/**
- * The dates the Swift reads with DateFormatter in the en_US_POSIX locale: an RSS pubDate, and
- * WebDAV's getlastmodified. ICU's parser is more forgiving than the patterns say, and this reads
+ * The dates the Swift reads with DateFormatter in the en_US_POSIX locale: WebDAV's
+ * getlastmodified. ICU's parser is more forgiving than the patterns say, and this reads
  * what it was seen to read on macOS 27: a day name in full or cut short, a month name in full or
  * cut short, any case, numbers of any length, a time with ":" or "." or "-" between its parts,
  * spaces where one is written, and an offset or one of the zone names ICU knows for these
@@ -429,9 +484,6 @@ private fun <T> mergeTopRuns(elements: MutableList<T>, runs: MutableList<IntArra
  * milliseconds since 1970.
  */
 internal object WebDates {
-    /** `EEE, dd MMM yyyy HH:mm:ss Z`, `EEE, dd MMM yyyy HH:mm:ss zzz`, then `dd MMM yyyy HH:mm:ss Z`. */
-    fun feed(text: String): Long? = parse(text, weekday = true, zoneNames = true) ?: parse(text, weekday = false, zoneNames = false)
-
     /** `EEE, dd MMM yyyy HH:mm:ss zzz`. */
     fun webDAV(text: String): Long? = parse(text, weekday = true, zoneNames = true)
 

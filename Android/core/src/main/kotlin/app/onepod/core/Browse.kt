@@ -356,9 +356,10 @@ private fun copyGroups(tracks: List<Track>): List<List<Int>> {
     for ((place, track) in tracks.withIndex()) {
         if (track.isAudiobook) continue
         val song = Song(
-            artist = track.groupingArtist.lowercase(),
-            album = track.album.lowercase(),
-            title = track.title.lowercase(),
+            // By canonical form, as Swift's Strings compare: an accent written apart is the same name.
+            artist = canonicalForm(track.groupingArtist.lowercase()),
+            album = canonicalForm(track.album.lowercase()),
+            title = canonicalForm(track.title.lowercase()),
             disc = track.disc,
             number = track.trackNumber,
             size = if (track.trackNumber == 0) track.byteLength else 0,

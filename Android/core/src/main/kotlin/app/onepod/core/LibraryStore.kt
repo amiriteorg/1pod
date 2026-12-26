@@ -284,7 +284,7 @@ class LibraryStore internal constructor(
         var used = artworkBytes(excluding = id.rawValue)
         while (used + size > artworkBudget.totalBytes) {
             val oldest = oldestArtwork(excluding = id.rawValue) ?: return false
-            deleteArtwork(oldest.id)
+            letGoOfArtwork(oldest.id)
             used -= oldest.bytes
         }
         writeArtFile(artwork.bytes, id.rawValue)
@@ -364,12 +364,13 @@ class LibraryStore internal constructor(
     fun imported(relativePath: String, byteLength: Long, modifiedAtMillis: Long): TrackID? {
         val rows = sql.query(
             """
-            SELECT id FROM tracks
+            SELECT id, stored_name FROM tracks
             WHERE relative_path = ? AND byte_length = ? AND modified_millis = ? AND pending_partial IS NULL
             """.trimIndent(),
             listOf(Bind.Text(relativePath), Bind.Integer(byteLength), Bind.Integer(modifiedAtMillis)),
         )
-        return rows.firstOrNull()?.let { TrackID.of(it[0].string) }
+        // One whose own file is gone is copied again.
+        return rows.firstOrNull()?.let { if (files.exists(it[1].string)) TrackID.of(it[0].string) else null }
     }
 
     /**
@@ -441,12 +442,12 @@ class LibraryStore internal constructor(
 
     /** The tracks a cover is kept for. */
     fun tracksWithArtwork(): Set<TrackID> =
-        sql.query("SELECT track_id FROM artwork WHERE mime != 'none'").mapNotNull { TrackID.of(it[0].string) }.toSet()
+        sql.query("SELECT track_id FROM artwork WHERE byte_length > 0").mapNotNull { TrackID.of(it[0].string) }.toSet()
 
     /** Whether a cover is kept for a track. Null when its file has not been read for one yet. */
     fun hasArtwork(id: TrackID): Boolean? {
-        val rows = sql.query("SELECT mime FROM artwork WHERE track_id = ?", listOf(Bind.Text(id.rawValue)))
-        return rows.firstOrNull()?.let { it[0].string != "none" }
+        val rows = sql.query("SELECT byte_length FROM artwork WHERE track_id = ?", listOf(Bind.Text(id.rawValue)))
+        return rows.firstOrNull()?.let { it[0].int > 0 }
     }
 
     fun artwork(id: TrackID): EmbeddedArtwork? {
@@ -595,7 +596,18 @@ class LibraryStore internal constructor(
             if (row[1].optionalString != null) recover()
             val settled = sql.query("SELECT id, pending_partial FROM tracks WHERE id = ?", listOf(Bind.Text(id.rawValue)))
             val settledRow = settled.firstOrNull()
-            if (settledRow != null && settledRow[1].optionalString == null) return ImportItemResult.Duplicate(id)
+            if (settledRow != null && settledRow[1].optionalString == null) {
+                val stored = row[2].string
+                if (files.exists(stored)) return ImportItemResult.Duplicate(id)
+                // Its file is gone. The new one takes its place, so playlists still find the song.
+                val partialName = "incoming/${id.rawValue}.partial"
+                if (takeFile(source, partialName) != counted) {
+                    try { files.remove(partialName) } catch (_: Exception) {}
+                    throw ImportFailure(ImportFailureReason.unreadable)
+                }
+                files.promotePartial(partialName, stored)
+                return ImportItemResult.Added(id)
+            }
         }
         // Read before the file moves: a staged copy is gone from where it was once it is taken.
         val tags = source.tags ?: readTags(file = source.file)
@@ -609,12 +621,7 @@ class LibraryStore internal constructor(
         val id = mintID()
         val partialName = "incoming/${id.rawValue}.partial"
         val finalName = "owned/${id.rawValue}.${format.rawValue}"
-        val byteLength = try {
-            if (source.staged) files.adoptPartial(source.file, partialName) else files.writePartial(source.file, partialName)
-        } catch (error: Exception) {
-            if (isNoSpace(error)) throw ImportFailure(ImportFailureReason.noSpace)
-            throw error
-        }
+        val byteLength = takeFile(source, partialName)
         if (byteLength != counted) {
             try { files.remove(partialName) } catch (_: Exception) {}
             throw ImportFailure(ImportFailureReason.unreadable)
@@ -643,6 +650,9 @@ class LibraryStore internal constructor(
         rememberArtwork(tags.artwork, id)
         return ImportItemResult.Added(id)
     }
+
+    private fun takeFile(source: ImportSource, partialName: String): Long =
+        if (source.staged) files.adoptPartial(source.file, partialName) else files.writePartial(source.file, partialName)
 
     /**
      * The track the library already holds for a file at another path: one of the same size, with
@@ -693,7 +703,7 @@ class LibraryStore internal constructor(
 
     private fun artworkBytes(excluding: String): Long {
         val rows = sql.query(
-            "SELECT COALESCE(SUM(byte_length), 0) FROM artwork WHERE track_id != ? AND mime != 'none'",
+            "SELECT COALESCE(SUM(byte_length), 0) FROM artwork WHERE track_id != ?",
             listOf(Bind.Text(excluding)),
         )
         return rows.firstOrNull()?.firstOrNull()?.int ?: 0
@@ -703,7 +713,7 @@ class LibraryStore internal constructor(
         val rows = sql.query(
             """
             SELECT track_id, byte_length FROM artwork
-            WHERE track_id != ? AND mime != 'none'
+            WHERE track_id != ? AND byte_length > 0
             ORDER BY added_at, track_id LIMIT 1
             """.trimIndent(),
             listOf(Bind.Text(excluding)),
@@ -738,6 +748,16 @@ class LibraryStore internal constructor(
         if (file.exists()) removeItem(file)
     }
 
+    /**
+     * Makes room by dropping a cover. That it was let go is remembered: a track nothing is known
+     * about is read again at the next launch, and past the budget that would push out another
+     * cover, at every launch, without end.
+     */
+    private fun letGoOfArtwork(id: String) {
+        deleteArtwork(id)
+        sql.run("INSERT INTO artwork(track_id, byte_length, mime, added_at) VALUES(?, 0, 'let go', 0)", listOf(Bind.Text(id)))
+    }
+
     private fun reconcileArtworkFiles() {
         val directory = File(root, "art")
         val names = directory.list()?.toList() ?: emptyList()
@@ -749,14 +769,14 @@ class LibraryStore internal constructor(
         for (name in names) {
             if (!name.endsWith(".partial") && name !in live) deleteArtwork(name)
         }
-        val artRows = sql.query("SELECT track_id, mime FROM artwork")
+        val artRows = sql.query("SELECT track_id, byte_length FROM artwork")
         for (row in artRows) {
             val id = row[0].string
             if (id !in live) {
                 deleteArtwork(id)
                 continue
             }
-            if (row[1].string != "none" && !artURL(id).exists()) {
+            if (row[1].int > 0 && !artURL(id).exists()) {
                 sql.run("DELETE FROM artwork WHERE track_id = ?", listOf(Bind.Text(id)))
             }
         }
@@ -766,12 +786,22 @@ class LibraryStore internal constructor(
         var used = artworkBytes(excluding = "")
         while (used > artworkBudget.totalBytes) {
             val oldest = oldestArtwork(excluding = "") ?: break
-            deleteArtwork(oldest.id)
+            letGoOfArtwork(oldest.id)
             used -= oldest.bytes
         }
     }
 
-    private fun readHeader(file: File): ByteArray = FileInputStream(file).use { it.readNBytes(16) }
+    /** The file's first 16 bytes, or all of a shorter one. `InputStream.readNBytes` came with Android 13. */
+    private fun readHeader(file: File): ByteArray = FileInputStream(file).use { input ->
+        val header = ByteArray(16)
+        var count = 0
+        while (count < header.size) {
+            val read = input.read(header, count, header.size - count)
+            if (read < 0) break
+            count += read
+        }
+        header.copyOf(count)
+    }
 
     private fun fileByteCount(file: File): Long =
         fileSize(file) ?: throw ImportFailure(ImportFailureReason.unreadable)

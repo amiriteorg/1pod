@@ -68,12 +68,10 @@ fun cloudServerURL(typed: String): String? {
     parts.password = null
     parts.query = null
     parts.fragment = null
-    var path = parts.path
-    for (tail in listOf("/index.php/login/v2", "/index.php/login", "/index.php", "/remote.php/dav", "/login")) {
-        if (SwiftText.hasSuffix(path.lowercase(), tail)) path = path.dropLast(tail.length)
-    }
-    while (SwiftText.hasSuffix(path, "/")) path = path.dropLast(1)
-    parts.path = path
+    // Everything from here on is a page of the server, as in an address copied from the browser.
+    val pages = setOf("index.php", "remote.php", "apps", "login")
+    val folders = SwiftText.split(parts.path, "/").takeWhile { it.lowercase() !in pages }
+    parts.path = folders.joinToString("") { "/$it" }
     return parts.url
 }
 
@@ -296,7 +294,8 @@ private class ListingReader : DefaultHandler() {
 internal object XMLReading {
     fun localName(qualifiedName: String): String = qualifiedName.substringAfter(':')
 
-    fun parse(data: ByteArray, handler: DefaultHandler) {
+    /** False when the parser met something it could not read, and stopped there. */
+    fun parse(data: ByteArray, handler: DefaultHandler): Boolean {
         val factory = SAXParserFactory.newInstance()
         factory.isNamespaceAware = false
         factory.isValidating = false
@@ -317,10 +316,12 @@ internal object XMLReading {
             reader.errorHandler = handler
             reader.entityResolver = EntityResolver { _, _ -> InputSource(StringReader("")) }
             reader.parse(InputSource(ByteArrayInputStream(data)))
+            return true
         } catch (e: SAXException) {
             // The document stops being read at its first error, as XMLParser stops.
         } catch (e: IOException) {
         } catch (e: ParserConfigurationException) {
         }
+        return false
     }
 }

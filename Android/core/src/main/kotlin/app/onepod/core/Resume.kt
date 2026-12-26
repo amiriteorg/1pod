@@ -49,8 +49,10 @@ data class ResumePoints(val points: Map<String, ResumePoint> = emptyMap()) {
         var point = (points[id.rawValue] ?: ResumePoint()).copy(position = position)
         if (duration.isFinite() && duration > 0) point = point.copy(duration = duration)
         point = point.copy(updatedMillis = atMillis)
-        // Listening again to one that was heard makes it part heard once more.
-        if (point.played && position >= lead) point = point.copy(played = false)
+        // Listening again to one that was heard makes it part heard once more. One that stays loaded
+        // at its end has not been started again.
+        val atEnd = point.duration > 0 && position >= point.duration - tail
+        if (point.played && position >= lead && !atEnd) point = point.copy(played = false)
         return copy(points = points + (id.rawValue to point))
     }
 

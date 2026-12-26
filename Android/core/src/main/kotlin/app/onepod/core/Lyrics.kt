@@ -221,6 +221,7 @@ fun plainLyricLines(text: String): List<String> {
     val unified = text.replace("\r\n", "\n").replace("\r", "\n")
     val lines = mutableListOf<String>()
     for (raw in unified.split("\n")) {
+        if (isHeaderTag(raw)) continue
         val line = trimmingWhitespacesAndNewlines(withoutTimeTags(raw))
         if (line.isNotEmpty()) {
             lines += line
@@ -234,13 +235,23 @@ fun plainLyricLines(text: String): List<String> {
 
 /** The line without the LRC time tags it starts with. */
 private fun withoutTimeTags(line: String): String {
-    var rest = line
+    var rest = line.trimStart()
     while (rest.startsWith("[")) {
         val close = rest.indexOf(']')
         if (close < 0 || !isTimeTag(rest.substring(1, close))) break
-        rest = rest.substring(close + 1)
+        rest = rest.substring(close + 1).trimStart()
     }
     return rest
+}
+
+private val headerTags = setOf("ar", "ti", "al", "au", "by", "re", "ve", "la", "offset", "length", "tool")
+
+/** A line that says something about the lyrics and is not sung: "[ar:Queen]", "[offset:+500]". */
+private fun isHeaderTag(line: String): Boolean {
+    val text = trimmingWhitespacesAndNewlines(line)
+    if (!text.startsWith("[") || !text.endsWith("]")) return false
+    val colon = text.indexOf(':')
+    return colon >= 0 && text.substring(1, colon).lowercase() in headerTags
 }
 
 /** "mm:ss", "mm:ss.xx" or "mm:ss:xx", in ASCII digits. */

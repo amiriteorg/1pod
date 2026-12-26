@@ -3,6 +3,7 @@ package app.onepod.core
 import java.io.File
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.KeepGeneratedSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.descriptors.PrimitiveKind
@@ -12,8 +13,11 @@ import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonTransformingSerializer
 
 // Ported from Native/OnePodCore/Sources/OnePodCore/Model.swift. Seconds are Doubles, as
 // TimeInterval is. Enum constants keep the Swift case names, which are also their saved names.
@@ -136,7 +140,9 @@ enum class ShuffleMode(val title: String) { off("Off"), songs("Songs"), albums("
 @Serializable
 enum class RepeatMode(val title: String) { off("Off"), one("One"), all("All") }
 
-@Serializable
+@OptIn(ExperimentalSerializationApi::class)
+@KeepGeneratedSerializer
+@Serializable(with = PlayerSettingsSerializer::class)
 data class PlayerSettings(
     val shell: ShellFinish = ShellFinish.violet,
     val wheel: WheelTint = WheelTint.original,
@@ -170,6 +176,20 @@ data class PlayerSettings(
      */
     @Serializable(with = KeptAddressSerializer::class) val lyricsServer: String? = null,
 )
+
+/**
+ * The settings as they are saved. One that cannot be read, such as a choice a later version added,
+ * falls back to its default, as a missing one does. The others are kept.
+ */
+@OptIn(ExperimentalSerializationApi::class)
+object PlayerSettingsSerializer : JsonTransformingSerializer<PlayerSettings>(PlayerSettings.generatedSerializer()) {
+    override fun transformDeserialize(element: JsonElement): JsonElement {
+        if (element !is JsonObject) return element
+        return JsonObject(element.filter { (key, value) ->
+            runCatching { storedJson.decodeFromJsonElement(PlayerSettings.generatedSerializer(), JsonObject(mapOf(key to value))) }.isSuccess
+        })
+    }
+}
 
 /**
  * An address kept in the settings. Anything there that is not text reads as none, so an address
