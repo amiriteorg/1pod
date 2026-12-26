@@ -899,8 +899,9 @@ private struct LyricsScreen: View {
                     .padding(.trailing, 2 * m.unit)
             }
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel("Lyrics")
+        .accessibilityValue(lyrics.isTimed && lyrics.lines.indices.contains(focus) ? lyrics.lines[focus].text : lyrics.lines.map(\.text).joined(separator: "\n"))
     }
 
 }
