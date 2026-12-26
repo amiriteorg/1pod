@@ -80,7 +80,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.onepod.core.BrickGame
 import app.onepod.core.ExtraApp
+import app.onepod.core.GameScores
 import app.onepod.core.LCDAccent
 import app.onepod.core.NavCommand
 import app.onepod.core.SleepSetting
@@ -93,6 +95,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.Calendar
 import java.util.Date
@@ -100,6 +103,7 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
@@ -114,23 +118,43 @@ enum class ExtraFeedback { none, tick, press, bump, shutter }
  * leaves the device: frames come from the camera and photos go to `root/Photos`, beside the
  * library. Photos shows the pictures Camera took, as on the iPhone, not the phone's own gallery.
  */
-class Extras(root: File, context: Context) {
-    val camera = CameraFeed(context)
+class Extras(
+    root: File,
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+    sound: QuizSound,
+    makeCamera: () -> CameraFeed,
+) {
+    val camera by lazy(LazyThreadSafetyMode.NONE, makeCamera)
     var photos by mutableStateOf<List<File>>(emptyList())
         private set
     var photoIndex by mutableIntStateOf(0)
         private set
     var deleteArmed by mutableStateOf(false)
         private set
-    var snake by mutableStateOf(SnakeGame())
+    private val scoresFile = File(root, "scores.json")
+    private var scores = try {
+        Json.decodeFromString(GameScores.serializer(), scoresFile.readText())
+    } catch (_: Exception) {
+        GameScores()
+    }
+    var snake by mutableStateOf(SnakeGame(best = scores.snake))
         private set
+    private val wall = BrickGame(best = scores.brick)
+
+    /** Brick as it is now. The game changes in place, which the views do not see, so they get a copy. */
+    var brick by mutableStateOf(wall.copy())
+        private set
+
+    /** Where Brick's paddle is drawn, on its way to where the wheel put it. */
+    var paddle by mutableDoubleStateOf(BrickGame.width / 2)
+        private set
+    val quiz = QuizRunner(scores.quiz, scope, sound)
     var stopwatch = Stopwatch()
         private set
     var shutterCount by mutableIntStateOf(0)
         private set
 
     private val directory = File(root, "Photos")
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var gameTimer: Job? = null
     private var turnDebt = 0
     var onGameEvent: ((ExtraFeedback) -> Unit)? = null
@@ -138,6 +162,15 @@ class Extras(root: File, context: Context) {
     init {
         directory.mkdirs()
         reloadPhotos()
+        quiz.onEvent = { onGameEvent?.invoke(it) }
+        quiz.onBest = { best -> keep { it.copy(quiz = best) } }
+    }
+
+    private fun keep(change: (GameScores) -> GameScores) {
+        val now = change(scores)
+        if (now == scores) return
+        scores = now
+        writeAtomically(scoresFile, Json.encodeToString(GameScores.serializer(), now).toByteArray(Charsets.UTF_8))
     }
 
     fun open(app: ExtraApp) {
@@ -148,8 +181,12 @@ class Extras(root: File, context: Context) {
                 photoIndex = max(0, photos.size - 1)
                 deleteArmed = false
             }
-            ExtraApp.clock -> {}
             ExtraApp.snake -> if (snake.phase == SnakeGame.Phase.over) snake = SnakeGame(best = snake.best)
+            ExtraApp.brick -> if (wall.phase == BrickGame.Phase.over) {
+                wall.press()
+                brick = wall.copy()
+            }
+            ExtraApp.clock, ExtraApp.quiz -> {}
         }
     }
 
@@ -157,11 +194,25 @@ class Extras(root: File, context: Context) {
         when (app) {
             ExtraApp.camera -> camera.stop()
             ExtraApp.snake -> {
-                if (snake.phase == SnakeGame.Phase.running) snake.phase = SnakeGame.Phase.paused
+                pause()
                 stopGame()
             }
+            ExtraApp.brick -> pause()
+            ExtraApp.quiz -> quiz.close()
             ExtraApp.photos, ExtraApp.clock -> {}
         }
+    }
+
+    /** The player is not on screen any more. A game that is running waits. */
+    fun pause() {
+        if (snake.phase == SnakeGame.Phase.running) {
+            snake.phase = SnakeGame.Phase.paused
+            stopGame()
+        }
+        wall.pause()
+        brick = wall.copy()
+        keep { it.copy(brick = brick.best) }
+        quiz.pause()
     }
 
     /** Returns null for commands the app leaves to the player, such as MENU and play or pause. */
@@ -246,7 +297,37 @@ class Extras(root: File, context: Context) {
                 }
                 else -> return null
             }
+
+            ExtraApp.brick -> when (command) {
+                NavCommand.Select -> {
+                    wall.press()
+                    brick = wall.copy()
+                    return ExtraFeedback.press
+                }
+                is NavCommand.Wheel -> return movePaddle(command.steps)
+                NavCommand.Previous -> return movePaddle(-1)
+                NavCommand.Next -> return movePaddle(1)
+                else -> return null
+            }
+
+            ExtraApp.quiz -> when (command) {
+                // The quiz plays songs of its own, so play and pause are for them.
+                NavCommand.Select, NavCommand.PlayPause -> {
+                    quiz.press()
+                    return ExtraFeedback.none
+                }
+                is NavCommand.Wheel -> return quiz.turn(command.steps)
+                NavCommand.Previous -> return quiz.turn(-1)
+                NavCommand.Next -> return quiz.turn(1)
+                else -> return null
+            }
         }
+    }
+
+    private fun movePaddle(steps: Int): ExtraFeedback {
+        if (!wall.move(steps)) return ExtraFeedback.none
+        brick = wall.copy()
+        return ExtraFeedback.tick
     }
 
     /** Swift's `browsePhotos(by:)`. */
@@ -289,9 +370,30 @@ class Extras(root: File, context: Context) {
             }
             SnakeGame.Outcome.died -> {
                 stopGame()
+                keep { it.copy(snake = snake.best) }
                 onGameEvent?.invoke(ExtraFeedback.bump)
             }
             SnakeGame.Outcome.moved -> {}
+        }
+    }
+
+    /** Moves Brick on by some seconds. Called for each frame its page draws. */
+    internal fun advanceBrick(seconds: Double) {
+        // Most of the way in a twentieth of a second, so a step of the wheel is not seen as a jump.
+        val away = wall.paddleX - paddle
+        if (away != 0.0) paddle = if (abs(away) < 0.05) wall.paddleX else paddle + away * (1 - exp(-seconds * 45))
+        if (wall.phase != BrickGame.Phase.running) return
+        val outcome = wall.step(seconds)
+        brick = wall.copy()
+        when (outcome) {
+            BrickGame.Outcome.moved, BrickGame.Outcome.bounced -> {}
+            BrickGame.Outcome.hit -> onGameEvent?.invoke(ExtraFeedback.tick)
+            BrickGame.Outcome.cleared -> onGameEvent?.invoke(ExtraFeedback.shutter)
+            BrickGame.Outcome.lost -> onGameEvent?.invoke(ExtraFeedback.bump)
+            BrickGame.Outcome.over -> {
+                onGameEvent?.invoke(ExtraFeedback.bump)
+                keep { it.copy(brick = wall.best) }
+            }
         }
     }
 }
@@ -595,6 +697,8 @@ fun ExtraScreen(extras: Extras, app: ExtraApp, sleep: SleepTimer, sleepSetting: 
         ExtraApp.photos -> PhotosScreen(extras, metrics)
         ExtraApp.clock -> ClockScreen(extras, sleep, sleepSetting, metrics, accent)
         ExtraApp.snake -> SnakeScreen(extras.snake, metrics, accent)
+        ExtraApp.brick -> BrickScreen(extras, metrics, accent)
+        ExtraApp.quiz -> QuizScreen(extras.quiz, metrics, accent)
     }
 }
 
@@ -869,7 +973,6 @@ private fun SnakeScreen(game: SnakeGame, metrics: LCDMetrics, accent: LCDAccent)
         SnakeGame.Phase.paused -> "Paused."
         SnakeGame.Phase.over -> "Game over."
     }
-    val small = m.lcd(11.5f * m.unit).monospacedDigit().copy(color = Theme.lcdSecondary)
     with(m.density) {
         Column(
             Modifier
@@ -877,14 +980,7 @@ private fun SnakeScreen(game: SnakeGame, metrics: LCDMetrics, accent: LCDAccent)
                 .clearAndSetSemantics { contentDescription = "Snake. Score ${game.score}. $status" },
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Row(
-                Modifier.fillMaxWidth().height(header.toDp()).padding(horizontal = (8 * m.unit).toDp()),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                BasicText("Score ${game.score}", style = small)
-                Spacer(Modifier.weight(1f))
-                BasicText("Best ${max(game.best, game.score)}", style = small)
-            }
+            GameHeader(game.score, max(game.best, game.score), m)
             Box(contentAlignment = Alignment.Center) {
                 Canvas(
                     Modifier
@@ -920,27 +1016,15 @@ private fun SnakeScreen(game: SnakeGame, metrics: LCDMetrics, accent: LCDAccent)
                     drawPath(Diamond().path(food), Theme.selection(accent))
                 }
                 if (game.phase != SnakeGame.Phase.running) {
-                    Column(
-                        Modifier
-                            .background(Theme.lcdSurface)
-                            .strokeBorder(Theme.lcdInk, m.points(1.5f))
-                            .padding(horizontal = (12 * m.unit).toDp(), vertical = (8 * m.unit).toDp()),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy((3 * m.unit).toDp()),
-                    ) {
-                        BasicText(
-                            when (game.phase) {
-                                SnakeGame.Phase.over -> "Game over"
-                                SnakeGame.Phase.paused -> "Paused"
-                                else -> "Snake"
-                            },
-                            style = m.lcd(17 * m.unit).copy(color = Theme.lcdInk),
-                        )
-                        BasicText(
-                            if (game.phase == SnakeGame.Phase.over) "Center to play again" else "Center to start · ◀◀ ▶▶ to turn",
-                            style = m.lcd(11.5f * m.unit, strong = false).copy(color = Theme.lcdSecondary),
-                        )
-                    }
+                    GamePrompt(
+                        when (game.phase) {
+                            SnakeGame.Phase.over -> "Game over"
+                            SnakeGame.Phase.paused -> "Paused"
+                            else -> "Snake"
+                        },
+                        if (game.phase == SnakeGame.Phase.over) "Center to play again" else "Center to start · ◀◀ ▶▶ to turn",
+                        m,
+                    )
                 }
             }
             Spacer(Modifier.weight(1f))

@@ -18,6 +18,8 @@ enum class ExtraApp(val title: String) {
     photos("Photos"),
     clock("Clock"),
     snake("Snake"),
+    brick("Brick"),
+    quiz("Music Quiz"),
 }
 
 @Serializable

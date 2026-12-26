@@ -126,7 +126,7 @@ class NavigationPlaybackTests {
         state = reduce(state, NavCommand.Select, listOf(track)).state
         assertEquals(Page.Extras(index = 0), state.page)
         val rows = menuRows(state.page, listOf(track), CollectionKind.demo, PlayerSettings())
-        assertEquals(listOf("Camera", "Photos", "Clock", "Snake"), rows.map { it.title })
+        assertEquals(listOf("Camera", "Photos", "Clock", "Snake", "Brick", "Music Quiz"), rows.map { it.title })
 
         state = reduce(state, NavCommand.Wheel(3), listOf(track)).state
         state = reduce(state, NavCommand.Select, listOf(track)).state

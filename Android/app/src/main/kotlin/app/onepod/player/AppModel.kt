@@ -72,6 +72,7 @@ import app.onepod.core.PlayerSettings
 import app.onepod.core.PlaylistsRow
 import app.onepod.core.PodcastEpisode
 import app.onepod.core.PodcastRef
+import app.onepod.core.QuizSong
 import app.onepod.core.RepeatMode
 import app.onepod.core.ResumePoints
 import app.onepod.core.SensoryOutput
@@ -421,6 +422,9 @@ class AppModel(context: Context) {
 
     /** Steps of the wheel that have not made a whole step of the timer yet. */
     private var sleepDebt = 0
+
+    /** The music was playing when the quiz began, and goes on when it is left. */
+    private var waitsForQuiz = false
     private val spin = WheelSpin()
 
     /** The letter a list running under the wheel is at. */
@@ -562,7 +566,7 @@ class AppModel(context: Context) {
         store = opened ?: LibraryStore.inMemory()
         libraryOpened = opened != null
         engine = MediaEngine(app)
-        extras = Extras(root, app)
+        extras = Extras(root, sound = ExoQuizSound(app)) { CameraFeed(app) }
         podcasts = PodcastLibrary(app, root)
         lookup = Lookup(app, root)
         historyFile = File(root, "history.json")
@@ -646,6 +650,19 @@ class AppModel(context: Context) {
         }
         haptics.strength = settings.hapticStrength.scale.toFloat()
         extras.onGameEvent = { feel(it) }
+        // Songs that are on the phone: a stream takes too long to begin.
+        extras.quiz.songs = { tracks.filter { it.available }.map(::QuizSong) }
+        extras.quiz.place = { id -> resolve(id)?.let { fileURL(it) } }
+        extras.quiz.onSound = { starts ->
+            // What was playing waits while the quiz plays songs of its own, and then goes on.
+            if (starts && playback.engine.isPlaying) {
+                waitsForQuiz = true
+                remotePause()
+            } else if (!starts && waitsForQuiz) {
+                waitsForQuiz = false
+                remotePlay()
+            }
+        }
         podcasts.onDownloaded = { episode, show, file -> adopt(episode, show, file) }
         podcasts.onLabelsChanged = { owned = labelled(owned, podcasts) }
         lookup.onArrival = { publishNowPlaying() }
@@ -676,6 +693,7 @@ class AppModel(context: Context) {
         )
         (app as? Application)?.registerActivityLifecycleCallbacks(Foreground { inFront ->
             if (!inFront) {
+                extras.pause()
                 recordBookProgress(force = true)
                 // The place is kept, in case the app is closed while it is away.
                 playback.remember()
@@ -3691,6 +3709,8 @@ class AppModel(context: Context) {
     }
 
     private fun handleSession(command: SessionCommand) {
+        // A call or the headphones going stops the quiz's own songs too, which the session does not know of.
+        if (command == SessionCommand.InterruptionBegan || command is SessionCommand.RouteDeviceRemoved) extras.quiz.pause()
         when (val action = session.handle(command)) {
             SessionAction.Play -> remotePlay()
             SessionAction.Pause -> remotePause()
@@ -3711,6 +3731,8 @@ class AppModel(context: Context) {
     }
 
     private fun remotePlay() {
+        // Started from the headphones or the lock screen, the music does not play over the quiz.
+        extras.quiz.pause()
         if (playback.engine.isPlaying) {
             syncSession()
             return
