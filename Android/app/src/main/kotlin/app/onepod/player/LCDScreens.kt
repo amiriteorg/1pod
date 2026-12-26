@@ -1065,6 +1065,8 @@ fun LCDScreens(model: AppModel, size: Size) {
     val windows = remember { HashMap<String, Int>() }
     var banner by remember { mutableStateOf("") }
     LaunchedEffect(model.notices) {
+        if (model.notices == model.noticesShown) return@LaunchedEffect
+        model.noticesShown = model.notices
         banner = model.notice
         if (banner.isEmpty()) return@LaunchedEffect
         delay(noticeSeconds * 1000)

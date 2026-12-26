@@ -515,6 +515,9 @@ class AppModel(context: Context) {
     /** Goes up with each notice, so the same one given again is shown again. */
     var notices by mutableIntStateOf(0)
         private set
+
+    /** How many of them the display has shown. A display made anew does not show the last one again. */
+    internal var noticesShown = 0
     var showFileImporter by mutableStateOf(false)
     var showFolderImporter by mutableStateOf(false)
     var importAsAudiobook by mutableStateOf(false)
