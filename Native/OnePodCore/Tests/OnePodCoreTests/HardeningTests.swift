@@ -231,4 +231,23 @@ final class HardeningTests: XCTestCase {
         XCTAssertEqual(secureURL(URL(string: "http://feeds.example.org:80/rss")!).absoluteString, "https://feeds.example.org/rss")
         XCTAssertEqual(secureURL(URL(string: "http://feeds.example.org:8080/rss")!).absoluteString, "https://feeds.example.org:8080/rss")
     }
+
+    // MARK: Servers
+
+    func testAnAddressPastedFromTheBrowserFindsTheServer() {
+        for pasted in ["https://c.example/login/", "https://c.example/index.php/", "https://c.example/remote.php/dav/files/mira/", "https://c.example/apps/files/files?dir=/", "c.example/index.php/apps/dashboard/", "https://c.example/"] {
+            XCTAssertEqual(cloudServerURL(pasted)?.absoluteString, "https://c.example", pasted)
+        }
+        XCTAssertEqual(cloudServerURL("https://home.example/nextcloud/index.php/login")?.absoluteString, "https://home.example/nextcloud")
+        for pasted in ["https://m.example/rest/", "https://m.example/login/", "https://m.example/app/", "https://m.example/app/#/login", "m.example"] {
+            XCTAssertEqual(musicServerURL(pasted)?.absoluteString, "https://m.example", pasted)
+        }
+        XCTAssertEqual(musicServerURL("https://home.example/music/app/")?.absoluteString, "https://home.example/music")
+    }
+
+    func testANumberTooLargeForACountDoesNotStopTheApp() {
+        let reply = Data(#"{"subsonic-response":{"status":"ok","album":{"id":"1","name":"x","song":[{"id":"1","title":"x","size":1e30,"duration":-1e40}]}}}"#.utf8)
+        guard case .success(let songs) = parseServerAlbum(reply) else { return XCTFail("not read") }
+        XCTAssertEqual(songs.map(\.title), ["x"])
+    }
 }

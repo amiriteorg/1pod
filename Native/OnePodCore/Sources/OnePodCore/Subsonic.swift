@@ -51,8 +51,9 @@ public func musicServerURL(_ typed: String) -> URL? {
     parts.query = nil
     parts.fragment = nil
     var path = parts.path
+    while path.hasSuffix("/") { path.removeLast() }
     // The address bar of the server's own web player ends in one of these.
-    for tail in ["/app/", "/app", "/rest", "/login"] where path.lowercased().hasSuffix(tail) {
+    for tail in ["/app", "/rest", "/login"] where path.lowercased().hasSuffix(tail) {
         path = String(path.dropLast(tail.count))
     }
     while path.hasSuffix("/") { path.removeLast() }
@@ -223,7 +224,8 @@ private struct Loose: Decodable {
         } else if let number = try? value.decode(Int64.self) {
             text = String(number)
         } else if let number = try? value.decode(Double.self) {
-            text = String(Int64(number))
+            // One past what a count can hold is no count.
+            text = Int64(exactly: number.rounded(.towardZero)).map(String.init) ?? ""
         } else {
             text = ""
         }
