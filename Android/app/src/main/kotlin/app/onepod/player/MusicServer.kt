@@ -46,6 +46,7 @@ import app.onepod.core.parseServerArtists
 import app.onepod.core.parseServerPing
 import app.onepod.core.parseServerPlaylist
 import app.onepod.core.parseServerPlaylists
+import app.onepod.core.parseServerSearch
 import app.onepod.core.parseServerStations
 import app.onepod.core.parseStationList
 import app.onepod.core.serverCoverURL
@@ -137,6 +138,27 @@ class MusicServer internal constructor(
     private val coverFailures = HashMap<String, CoverFailure>()
     private var signIn: Job? = null
 
+    /**
+     * What the listener is looking for on the server, and what it found: the artists, then the
+     * albums, then the songs.
+     */
+    private var queryState by mutableStateOf("")
+    var query: String
+        get() = queryState
+        set(value) {
+            if (value == queryState) return
+            queryState = value
+            searchSoon()
+        }
+    var keyIndex by mutableIntStateOf(SearchKeys.start)
+    var results by mutableStateOf<List<ServerEntry>>(emptyList())
+        private set
+    var searching by mutableStateOf(false)
+        private set
+    var searchNote by mutableStateOf("")
+        private set
+    private var searchTask: Job? = null
+
     init {
         File(cache, "covers").mkdirs()
         account = keychain.load()
@@ -202,6 +224,7 @@ class MusicServer internal constructor(
         account = null
         listings = emptyMap()
         failed = emptyMap()
+        query = ""
         covers.removeAll()
         coverAsked.clear()
         coverQueue.clear()
@@ -315,6 +338,47 @@ class MusicServer internal constructor(
                 val data = ask("getPlaylist", listOf("id" to place.id)) ?: return unreachable
                 read { parseServerPlaylist(data) }.map { songs -> songs.map { ServerEntry.Song(it) } }
             }
+        }
+    }
+
+    // MARK: Search
+
+    /** Waits for typing to settle, then asks the server. */
+    private fun searchSoon() {
+        searchTask?.cancel()
+        val term = trimmingSpaces(query)
+        val asked = account
+        val url = if (asked == null || characterCount(term) < 2) {
+            null
+        } else {
+            serverRequestURL(asked, "search3", listOf("query" to term, "artistCount" to "5", "albumCount" to "10", "songCount" to "40"))
+        }
+        if (url == null) {
+            results = emptyList()
+            searching = false
+            searchNote = ""
+            return
+        }
+        searching = true
+        searchTask = scope.launch {
+            delay(650)
+            val reply = tryOrNull { send(url) }
+            val answer = reply?.let { withContext(Dispatchers.Default) { parseServerSearch(it.body) } }
+                ?: ServerResult.Failure(ServerFailure.Other("Could not reach $host."))
+            when (answer) {
+                is ServerResult.Success -> {
+                    val found = answer.value
+                    results = found.artists.map { ServerEntry.Place(ServerPlace(ServerPlace.Kind.artist, id = it.id, title = it.name), hint = "Artist", cover = null) } +
+                        found.albums.map { ServerEntry.Place(ServerPlace(ServerPlace.Kind.album, id = it.id, title = it.name), hint = "Album", cover = it.cover) } +
+                        found.songs.map { ServerEntry.Song(it) }
+                    searchNote = if (results.isEmpty()) "Nothing on the server matches." else ""
+                }
+                is ServerResult.Failure -> {
+                    results = emptyList()
+                    searchNote = explain(answer.failure, reply?.status ?: 0)
+                }
+            }
+            searching = false
         }
     }
 

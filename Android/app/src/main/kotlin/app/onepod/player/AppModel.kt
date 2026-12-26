@@ -1125,7 +1125,7 @@ class AppModel(context: Context) {
             LCDRow(title = it.title, hint = if (it.set == iconSet) "✓" else "", thumb = LCDRow.Thumb.Image(AppIcons.preview(app, it.key)))
         }
         is Page.Labs -> listOf(LCDRow(title = "Lyrics", hint = if (navigation.settings.lyricsServer == null) "Off" else "On"))
-        is Page.PodcastSearch, is Page.Search, is Page.ArtistInfo, Page.About -> emptyList()
+        is Page.PodcastSearch, is Page.ServerSearch, is Page.Search, is Page.ArtistInfo, Page.About -> emptyList()
         else -> menuRows(page, tracks, navigation.collection, navigation.settings).map { LCDRow(title = it.title, hint = it.hint) }
     }
 
@@ -1511,9 +1511,17 @@ class AppModel(context: Context) {
 
     /** The text the system keyboard is typing into: whichever search is on screen. */
     var typedQuery: String
-        get() = if (navigation.page is Page.PodcastSearch) podcasts.query else songQuery
+        get() = when (navigation.page) {
+            is Page.PodcastSearch -> podcasts.query
+            is Page.ServerSearch -> server.query
+            else -> songQuery
+        }
         set(value) {
-            if (navigation.page is Page.PodcastSearch) podcasts.query = value else songQuery = value
+            when (navigation.page) {
+                is Page.PodcastSearch -> podcasts.query = value
+                is Page.ServerSearch -> server.query = value
+                else -> songQuery = value
+            }
         }
 
     // MARK: Covers
@@ -1634,6 +1642,19 @@ class AppModel(context: Context) {
                     podcasts.query, { podcasts.query = it }, podcasts.keyIndex, { podcasts.keyIndex = it }, podcasts.results.size,
                 )
                 if (picked != null && picked in podcasts.results.indices) openShow(podcasts.results[picked].ref)
+                return true
+            }
+
+            is Page.ServerSearch -> {
+                val picked = searchInput(
+                    page.index, steps, isSelect, turnedWheel,
+                    server.query, { server.query = it }, server.keyIndex, { server.keyIndex = it }, server.results.size,
+                )
+                when (val found = picked?.let { server.results.getOrNull(it) }) {
+                    is ServerEntry.Place -> perform(ServerAction.Open(found.place), ServerPlace.root)
+                    is ServerEntry.Song -> playServer(found.song, server.results.filterIsInstance<ServerEntry.Song>().map { it.song })
+                    is ServerEntry.Station, null -> {}
+                }
                 return true
             }
 
@@ -1929,6 +1950,7 @@ class AppModel(context: Context) {
         wantsKeyboard = false
         val found = when (navigation.page) {
             is Page.PodcastSearch -> podcasts.results.size
+            is Page.ServerSearch -> server.results.size
             is Page.Search -> songResults.size
             else -> return
         }
@@ -2787,6 +2809,7 @@ class AppModel(context: Context) {
 
     private sealed interface ServerAction {
         data object Connect : ServerAction
+        data object Search : ServerAction
         data class Open(val place: ServerPlace) : ServerAction
         data class Play(val song: ServerSong) : ServerAction
         data class Tune(val station: ServerStation) : ServerAction
@@ -2800,6 +2823,7 @@ class AppModel(context: Context) {
     private fun serverEntries(place: ServerPlace): List<Entry<ServerAction>> {
         if (server.account == null) return listOf(Entry(LCDRow(title = "Connect to a music server", hint = "›"), ServerAction.Connect))
         val entries = mutableListOf<Entry<ServerAction>>()
+        if (place.kind == ServerPlace.Kind.root) entries.add(Entry(LCDRow(title = "Search", hint = "›"), ServerAction.Search))
         if ((place.kind == ServerPlace.Kind.album || place.kind == ServerPlace.Kind.playlist) && server.songs(place).isNotEmpty()) {
             entries.add(Entry(LCDRow(title = "Keep on this phone", hint = keepLine.hint(place.key) ?: "↓"), ServerAction.Keep))
         }
@@ -2833,9 +2857,20 @@ class AppModel(context: Context) {
         return entries
     }
 
+    /** What a search on the server found, as rows. */
+    val serverSearchRows: List<LCDRow>
+        get() = server.results.map {
+            when (it) {
+                is ServerEntry.Place -> LCDRow(title = it.place.title, hint = it.hint)
+                is ServerEntry.Song -> LCDRow(title = it.song.title, hint = shownArtist(it.song.artist))
+                is ServerEntry.Station -> LCDRow(title = it.station.name)
+            }
+        }
+
     private fun perform(action: ServerAction, place: ServerPlace) {
         when (action) {
             ServerAction.Connect -> showServerSetup = true
+            ServerAction.Search -> open(Page.ServerSearch(index = 0))
             is ServerAction.Open -> {
                 val next = action.place
                 server.list(next)

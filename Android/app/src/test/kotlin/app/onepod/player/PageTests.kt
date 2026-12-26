@@ -15,7 +15,7 @@ class PageTests {
         val lists = listOf(Page.Songs(0), Page.Home(0), Page.Settings(0), Page.Podcasts(0), Page.Server(ServerPlace.root, 0), Page.Cloud("", 0))
         for (page in lists) assertTrue(page.screen, page.isLongList)
         val others = listOf(
-            Page.NowPlaying(seekMode = false), Page.Shelf(0), Page.Extra(ExtraApp.snake), Page.PodcastSearch(0), Page.Search(0), Page.ArtistInfo("a"), Page.About,
+            Page.NowPlaying(seekMode = false), Page.Shelf(0), Page.Extra(ExtraApp.snake), Page.PodcastSearch(0), Page.ServerSearch(0), Page.Search(0), Page.ArtistInfo("a"), Page.About,
         )
         for (page in others) assertFalse(page.screen, page.isLongList)
     }

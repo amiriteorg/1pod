@@ -124,6 +124,42 @@ class MusicServerTests {
     }
 
     @Test
+    fun aSearchAsksOnceTheTypingStops() {
+        val music = signedIn()
+        main.run { music.query = "n" }
+        assertFalse("one letter is too little to ask for", music.searching)
+        main.run { "ight".forEach { music.query += it } }
+        assertTrue(music.searching)
+        main.until(what = "the finds") { !music.searching }
+        assertEquals(listOf("Artist", "Album"), music.results.filterIsInstance<ServerEntry.Place>().map { it.hint })
+        assertEquals(ServerPlace(ServerPlace.Kind.album, id = "al-1", title = "Night Bus"), (music.results[1] as ServerEntry.Place).place)
+        assertEquals("Nightfall", (music.results[2] as ServerEntry.Song).song.title)
+        assertEquals("", music.searchNote)
+        val asked = server.requests.filter { it.contains("/rest/search3.view") }
+        assertEquals("not a request for every letter", 1, asked.size)
+        assertTrue(asked[0], asked[0].contains("query=night") && asked[0].contains("songCount=40"))
+
+        main.run { music.query = "zzz" }
+        main.until(what = "the answer") { !music.searching }
+        assertTrue(music.results.isEmpty())
+        assertEquals("Nothing on the server matches.", music.searchNote)
+        main.run { music.query = "broken" }
+        main.until(what = "the answer") { !music.searching }
+        assertEquals("The search is out of order", music.searchNote)
+
+        // Signing out forgets what was looked for, and stops asking.
+        main.run {
+            music.query = "night"
+            music.disconnect()
+        }
+        assertEquals("", music.query)
+        assertFalse(music.searching)
+        Thread.sleep(900)
+        assertEquals(3, server.requests.count { it.contains("/rest/search3.view") })
+        everyRequestWasPlain()
+    }
+
+    @Test
     fun coversComeAFewAtATimeAndAreKept() {
         val music = signedIn()
         val ids = (0 until 10).map { "cv-$it" }
@@ -279,6 +315,14 @@ class MusicServerTests {
                 ""","album":{"id":"${query["id"]}","name":"Album","song":[""" +
                     """{"id":"so-3","title":"Three","track":3,"suffix":"mp3"},{"id":"so-1","title":"One","track":1,"suffix":"mp3"},{"id":"so-2","title":"Two","track":2,"suffix":"mp3"}]}""",
             )
+            "search3" -> when (query["query"]) {
+                "night" -> ok(
+                    ""","searchResult3":{"artist":[{"id":"ar-1","name":"Night Ferry","albumCount":3}],""" +
+                        """"album":[{"id":"al-1","name":"Night Bus","artist":"Ana Reis"}],"song":[{"id":"so-1","title":"Nightfall","artist":"Ana Reis","suffix":"mp3"}]}""",
+                )
+                "broken" -> error(0, "The search is out of order")
+                else -> ok(""","searchResult3":{}""")
+            }
             "getInternetRadioStations" -> ok(""","internetRadioStations":{"internetRadioStation":[{"id":"1","name":"Relay FM","streamUrl":"https://radio.example.org/live"}]}""")
             "getPlaylist" -> error(70, "Playlist not found")
             "getCoverArt" -> {

@@ -126,12 +126,12 @@ object SearchKeys {
 }
 
 val Page.isSearch: Boolean
-    get() = this is Page.Search || this is Page.PodcastSearch
+    get() = this is Page.Search || this is Page.PodcastSearch || this is Page.ServerSearch
 
 /** Whether a fast wheel runs through this page. Everywhere else a step is always one step. */
 internal val Page.isLongList: Boolean
     get() = when (this) {
-        is Page.NowPlaying, is Page.Shelf, is Page.Extra, is Page.PodcastSearch, is Page.Search, is Page.ArtistInfo, Page.About -> false
+        is Page.NowPlaying, is Page.Shelf, is Page.Extra, is Page.PodcastSearch, is Page.ServerSearch, is Page.Search, is Page.ArtistInfo, Page.About -> false
         else -> true
     }
 

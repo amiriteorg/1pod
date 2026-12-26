@@ -163,6 +163,9 @@ sealed interface Page {
     @Serializable @SerialName("server")
     data class Server(val place: ServerPlace, override val index: Int) : Page
 
+    @Serializable @SerialName("serverSearch")
+    data class ServerSearch(override val index: Int) : Page
+
     /**
      * The phone's own music library (Android's media store), played where it lies. On the iPhone
      * this is the iTunes library. The app supplies the rows: connect, refresh, its songs, books and
@@ -227,6 +230,7 @@ sealed interface Page {
         is Extra -> Extra(app)
         is Podcasts -> Podcasts(index)
         is PodcastSearch -> PodcastSearch(index)
+        is ServerSearch -> ServerSearch(index)
         is PodcastShow -> PodcastShow(show, index)
         is Search -> Search(index)
         is Playlists -> Playlists(index)
@@ -277,7 +281,7 @@ sealed interface Page {
             is Extras -> "Extras"
             is Extra -> app.title
             is Podcasts -> "Podcasts"
-            is PodcastSearch -> "Search"
+            is PodcastSearch, is ServerSearch -> "Search"
             is PodcastShow -> show.title
             is Search -> "Search"
             is Playlists -> "Playlists"
@@ -577,7 +581,7 @@ fun menuRows(page: Page, tracks: List<Track>, collection: CollectionKind, settin
             emptyList()
         is Page.Shelf, is Page.NowPlaying, is Page.Extra, is Page.Audiobooks, is Page.Audiobook, is Page.Podcasts,
         is Page.PodcastSearch, is Page.PodcastShow, is Page.Search, is Page.Playlists, is Page.Playlist, is Page.ArtistInfo,
-        Page.About, is Page.Cloud, is Page.Server, is Page.Icons, is Page.Labs, is Page.Watch, is Page.MediaLibrary, is Page.MediaPlaylist ->
+        Page.About, is Page.Cloud, is Page.Server, is Page.ServerSearch, is Page.Icons, is Page.Labs, is Page.Watch, is Page.MediaLibrary, is Page.MediaPlaylist ->
             emptyList()
         is Page.GenreMixes, is Page.MoodMixes, is Page.Mix ->
             emptyList()

@@ -310,6 +310,7 @@ val Page.screen: String
         is Page.Extra -> "extra/${app.name}"
         is Page.Podcasts -> "podcasts"
         is Page.PodcastSearch -> "podcasts/search"
+        is Page.ServerSearch -> "server/search"
         is Page.PodcastShow -> "podcasts/${show.feed}"
         is Page.Search -> "search"
         is Page.Playlists -> "playlists"
@@ -1248,6 +1249,22 @@ private fun Screen(model: AppModel, page: Page, m: LCDMetrics, windows: HashMap<
                         onPick = { model.pickSearchResult(it) },
                     )
                 }
+                is Page.ServerSearch -> SearchScreen(
+                    metrics = m,
+                    accent = accent,
+                    placeholder = "Search the server",
+                    query = model.server.query,
+                    keyIndex = model.server.keyIndex,
+                    index = page.index,
+                    results = model.serverSearchRows,
+                    note = when {
+                        model.server.searching -> "Searching…"
+                        model.server.searchNote.isEmpty() -> "Artist, album or song.\nTurn the wheel to pick letters."
+                        else -> model.server.searchNote
+                    },
+                    onQueryTap = { model.wantsKeyboard = true },
+                    onPick = { model.pickSearchResult(it) },
+                )
                 is Page.Search -> SearchScreen(
                     metrics = m,
                     accent = accent,
