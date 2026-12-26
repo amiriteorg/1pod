@@ -49,7 +49,50 @@ final class AVPlayerEngine: PlaybackEngine {
     /// How loud, under the phone's own volume: 1 is as recorded. The system's player, which plays
     /// Apple Music, has no such level.
     var level: Float = 1 {
-        didSet { if level != oldValue { player.volume = level } }
+        didSet { if level != oldValue { player.volume = level * gain } }
+    }
+
+    /// How far the loaded song is turned down, for Sound Check.
+    private(set) var gain: Float = 1
+    /// What a song about to be loaded is turned down by.
+    var gainFor: ((URL) -> Float)?
+    private var gainRamp: Timer?
+
+    /// Changes how far the song is turned down while it plays: over half a second, not at a stroke.
+    func setGain(_ new: Float) {
+        gainRamp?.invalidate()
+        let from = gain
+        guard isPlaying, new != from else {
+            gain = new
+            player.volume = level * gain
+            return
+        }
+        var step: Float = 0
+        gainRamp = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] timer in
+            guard let self else { return timer.invalidate() }
+            step += 0.1
+            self.gain = step >= 1 ? new : from + (new - from) * step
+            self.player.volume = self.level * self.gain
+            if step >= 1 { timer.invalidate() }
+        }
+    }
+
+    /// The equalizer. An item is given one when it is loaded or when one is first chosen, so with it
+    /// off the sound is not touched.
+    var equalizer: EqualizerPreset = .off {
+        didSet {
+            guard equalizer != oldValue else { return }
+            if let tap { tap.set(equalizer) } else if let item = player.currentItem { shape(item) }
+        }
+    }
+    private var tap: EqualizerTap?
+
+    private func shape(_ item: AVPlayerItem) {
+        tap = nil
+        guard equalizer != .off else { return }
+        let tap = EqualizerTap(equalizer)
+        self.tap = tap
+        Task { @MainActor in await tap.attach(to: item) }
     }
 
     /// Desired playback rate (1.0 for music, 1.0–2.0 for audiobooks).
@@ -132,6 +175,10 @@ final class AVPlayerEngine: PlaybackEngine {
             titles = listener
         }
         onStreamTitle?(nil)
+        gainRamp?.invalidate()
+        gain = gainFor?(url) ?? 1
+        player.volume = level * gain
+        shape(item)
         player.replaceCurrentItem(with: item)
         loadedURL = url
         failed = false

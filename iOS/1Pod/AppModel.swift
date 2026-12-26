@@ -182,6 +182,7 @@ final class AppModel {
     private let engine: AVPlayerEngine
     private let haptics = Haptics()
     private let system = SystemAudio()
+    private let soundCheck: SoundCheck
     private let audioDirectory: URL
     private var session = PlaybackSession()
     private var seekIdle: Task<Void, Never>?
@@ -304,6 +305,7 @@ final class AppModel {
         self.store = store
         self.libraryOpened = opened != nil
         self.extras = Extras(root: root)
+        self.soundCheck = SoundCheck(root: root)
         self.podcasts = PodcastLibrary(root: root)
         self.lookup = Lookup(root: root)
         self.historyFile = root.appendingPathComponent("history.json")
@@ -357,6 +359,13 @@ final class AppModel {
         engine.resolveMediaItems = { [weak self] pid in
             self?.cloudQueueItems(startingAt: pid) ?? []
         }
+        engine.gainFor = { [weak self] url in
+            MainActor.assumeIsolated {
+                guard let self, self.navigation.settings.soundCheck else { return 1 }
+                return self.soundCheck.gain(for: url)
+            }
+        }
+        engine.equalizer = settings.equalizer
         engine.onExternalItemChange = { [weak self] pid in
             MainActor.assumeIsolated { self?.appleMusicTrackAdvanced(to: pid) }
         }
@@ -389,6 +398,10 @@ final class AppModel {
         }
         engine.onChange = { [weak self] in
             MainActor.assumeIsolated { self?.refreshPlayback() }
+        }
+        soundCheck.onMeasured = { [weak self] url in
+            guard let self, self.engine.loadedURL == url, let track = self.playback.track, self.isChecked(track) else { return }
+            self.engine.setGain(self.soundCheck.gain(for: url))
         }
         engine.onStreamTitle = { [weak self] title in
             MainActor.assumeIsolated {
@@ -656,6 +669,8 @@ final class AppModel {
             if navigation.settings.lookup { prefetchCovers() } else { lookup.stopFetching() }
         }
         if navigation.settings.shuffle != before.settings.shuffle { reorderQueue() }
+        engine.equalizer = navigation.settings.equalizer
+        if navigation.settings.soundCheck != before.settings.soundCheck { soundCheckChanged() }
         if navigation.settings.repeatMode != before.settings.repeatMode { systemQueueChanged() }
         haptics.strength = Float(navigation.settings.hapticStrength.scale)
         feel(step.effect.feedback, command: command, moved: step.state != before)
@@ -795,6 +810,27 @@ final class AppModel {
         if sleep.setting == .endOfTrack, went, let book = playback.track, let chapters = chaptersCache[book.id],
            playedIntoNextChapter(from: elapsed, to: position, chapters: chapters), sleep.trackEnded() {
             remotePause()
+        }
+    }
+
+    // MARK: Sound Check
+
+    /// Whether Sound Check is about this track: songs, in files. Speech is made to one loudness already.
+    private func isChecked(_ track: Track) -> Bool {
+        navigation.settings.soundCheck && !track.isAudiobook && !podcasts.holds(track.id) && !track.id.isRadio
+    }
+
+    private func soundCheckChanged() {
+        guard let track = playback.track, let url = engine.loadedURL else { return }
+        engine.setGain(isChecked(track) ? soundCheck.gain(for: url) : 1)
+        measureLoudness(around: playingList.firstIndex { $0.id == track.id }, in: playingList)
+    }
+
+    /// Has the song playing and the next one measured, if they have not been.
+    private func measureLoudness(around index: Int?, in list: [Track]) {
+        guard let index else { return }
+        for near in [index, index + 1] where list.indices.contains(near) && isChecked(list[near]) {
+            if let url = fileURL(list[near]) { soundCheck.measure(url) }
         }
     }
 
@@ -3883,6 +3919,7 @@ final class AppModel {
         guard gate.pass(info, extra: extra, now: ProcessInfo.processInfo.systemUptime) else { return }
         system.update(info, cover: cover, index: index, count: list.count, live: track.id.isRadio)
         warmCovers(around: index, in: list)
+        measureLoudness(around: index, in: list)
     }
 
     /// Asks the phone for a little time while a track gives way to the next. With the app in the

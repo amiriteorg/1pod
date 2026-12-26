@@ -12,6 +12,7 @@
 		15E74567DF0145815B7FD091 /* Podcasts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51DA0E8076FD5E3D7546D85F /* Podcasts.swift */; };
 		1632B4357F65F8B837953702 /* WatchProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3569E80E71F99087B005F53A /* WatchProtocol.swift */; };
 		19A41A7706DC00A6F1CE7252 /* ShufflePlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08F0339A7DADCEAB68F36017 /* ShufflePlayer.swift */; };
+		200933AAF81975E1C7B41519 /* SoundShaping.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD2C7DACB0470E46DAB44B2E /* SoundShaping.swift */; };
 		212B0A0E12CA062B0DC3AFDE /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8EB3C25ED852F047C06E6183 /* RootView.swift */; };
 		24B7F1013E4F75D7F65EB827 /* AVPlayerEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58CC9001DE4C51E84D653FCA /* AVPlayerEngine.swift */; };
 		25715B4A12E9C15B63BE0D51 /* ShuffleUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F71D1A10F4627D1DF5290E8E /* ShuffleUITests.swift */; };
@@ -109,6 +110,7 @@
 		B1B282CA7BD75CC71F1125DD /* DeviceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceView.swift; sourceTree = "<group>"; };
 		BC9D7018B48F08ECD54F6926 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		C2709DF8908AC335BB8B46E8 /* Extras.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Extras.swift; sourceTree = "<group>"; };
+		CD2C7DACB0470E46DAB44B2E /* SoundShaping.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoundShaping.swift; sourceTree = "<group>"; };
 		D99D4CDD93146D472F1245EF /* WheelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WheelView.swift; sourceTree = "<group>"; };
 		DA4418FAF1594454C93904DB /* WatchLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchLink.swift; sourceTree = "<group>"; };
 		DF61107CB0EEAEF028B4BCEE /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
@@ -211,6 +213,7 @@
 				7FA09CCCE1A41B04B6DFC2FC /* PrivacyInfo.xcprivacy */,
 				8EB3C25ED852F047C06E6183 /* RootView.swift */,
 				5EA3E0BCED423EFB556E0F75 /* Shaders.metal */,
+				CD2C7DACB0470E46DAB44B2E /* SoundShaping.swift */,
 				75060B3B3B5F5517D502943B /* SystemAudio.swift */,
 				8057DC8E6059507980D8D213 /* Theme.swift */,
 				DA4418FAF1594454C93904DB /* WatchLink.swift */,
@@ -389,6 +392,7 @@
 				15E74567DF0145815B7FD091 /* Podcasts.swift in Sources */,
 				212B0A0E12CA062B0DC3AFDE /* RootView.swift in Sources */,
 				EA4746171DD01823D8DED1CC /* Shaders.metal in Sources */,
+				200933AAF81975E1C7B41519 /* SoundShaping.swift in Sources */,
 				3CE0E11AC075B491C6DF59B5 /* SystemAudio.swift in Sources */,
 				31764E1D13E1092B28894E8A /* Theme.swift in Sources */,
 				BBF6688D69088087932A0669 /* WatchLink.swift in Sources */,

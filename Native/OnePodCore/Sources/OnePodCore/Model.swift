@@ -225,6 +225,10 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
     /// Labs › Lyrics. Nil, and off, until the listener turns it on and gives the address of a
     /// Lyrica server they run. Turning it off forgets the address.
     public var lyricsServer: URL?
+    /// How the sound is shaped. It is for sound 1Pod plays itself, which Apple Music is not.
+    public var equalizer: EqualizerPreset
+    /// Plays loud songs quieter, so all sound about as loud as each other.
+    public var soundCheck: Bool
 
     public init(
         shell: ShellFinish = .violet,
@@ -243,7 +247,9 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         audiobookSpeed: AudiobookSpeed = .x1_0,
         shuffle: ShuffleMode = .off,
         repeatMode: RepeatMode = .off,
-        lyricsServer: URL? = nil
+        lyricsServer: URL? = nil,
+        equalizer: EqualizerPreset = .off,
+        soundCheck: Bool = false
     ) {
         self.shell = shell
         self.wheel = wheel
@@ -262,10 +268,12 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         self.shuffle = shuffle
         self.repeatMode = repeatMode
         self.lyricsServer = lyricsServer
+        self.equalizer = equalizer
+        self.soundCheck = soundCheck
     }
 
     private enum CodingKeys: String, CodingKey {
-        case shell, wheel, lcd, haptics, clicks, material, lookup, dim, lowered, hapticStrength, server, mediaLibrary, appleMusicCloud, audiobookSpeed, shuffle, lyricsServer
+        case shell, wheel, lcd, haptics, clicks, material, lookup, dim, lowered, hapticStrength, server, mediaLibrary, appleMusicCloud, audiobookSpeed, shuffle, lyricsServer, equalizer, soundCheck
         case repeatMode = "repeat"
     }
 
@@ -293,6 +301,8 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         shuffle = read(.shuffle, .off)
         repeatMode = read(.repeatMode, .off)
         lyricsServer = read(.lyricsServer, nil)
+        equalizer = read(.equalizer, .off)
+        soundCheck = read(.soundCheck, false)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -308,6 +318,8 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         try box.encode(lowered, forKey: .lowered)
         try box.encode(hapticStrength, forKey: .hapticStrength)
         try box.encode(server, forKey: .server)
+        try box.encode(equalizer, forKey: .equalizer)
+        try box.encode(soundCheck, forKey: .soundCheck)
         try box.encode(mediaLibrary, forKey: .mediaLibrary)
         try box.encode(appleMusicCloud, forKey: .appleMusicCloud)
         try box.encode(audiobookSpeed, forKey: .audiobookSpeed)
