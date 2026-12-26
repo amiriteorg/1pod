@@ -450,6 +450,12 @@ class CameraFeed(context: Context) {
         }
     }
 
+    /** Back in the app, perhaps from Settings, where the camera can be allowed after all. */
+    fun cameBack() {
+        val allowed = context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        if (wanted && status == Status.denied && allowed) configure()
+    }
+
     /** The listener's answer to the camera permission. */
     fun permissionAnswered(granted: Boolean) {
         asking = false
@@ -724,7 +730,10 @@ private fun CameraScreen(extras: Extras, metrics: LCDMetrics, accent: LCDAccent)
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> camera.foreground = true
+                Lifecycle.Event.ON_START -> {
+                    camera.foreground = true
+                    camera.cameBack()
+                }
                 Lifecycle.Event.ON_STOP -> camera.foreground = false
                 else -> {}
             }
