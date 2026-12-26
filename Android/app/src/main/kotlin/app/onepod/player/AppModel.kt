@@ -35,6 +35,7 @@ import app.onepod.core.Audiobook
 import app.onepod.core.AudiobookBookmark
 import app.onepod.core.AudiobookBookmarks
 import app.onepod.core.BookKey
+import app.onepod.core.BookPlace
 import app.onepod.core.CloudItem
 import app.onepod.core.CollectionKind
 import app.onepod.core.DailyMix
@@ -99,6 +100,7 @@ import app.onepod.core.audioDuration
 import app.onepod.core.audiobookKey
 import app.onepod.core.audiobookRelativePath
 import app.onepod.core.audiobookRowHint
+import app.onepod.core.bookmarkNoting
 import app.onepod.core.chapterIndex
 import app.onepod.core.chapterSkipTarget
 import app.onepod.core.coverCacheKey
@@ -129,6 +131,7 @@ import app.onepod.core.readMP4Chapters
 import app.onepod.core.readTags
 import app.onepod.core.recordPlay
 import app.onepod.core.reduce
+import app.onepod.core.resumePlace
 import app.onepod.core.sensoryOutputs
 import app.onepod.core.serverLibraryPath
 import app.onepod.core.serverTags
@@ -624,6 +627,7 @@ class AppModel(context: Context) {
             savedCollection = try { store.loadCollection() } catch (_: Exception) { null },
             checkpoint = checkpoint,
             settings = settings,
+            isEpisode = { podcasts.holds(it.id) },
         )
         // Only pick up where it left off when that track is in the collection on screen.
         // Otherwise the display would name one track while another one played.
@@ -634,16 +638,13 @@ class AppModel(context: Context) {
             if (track != null && url != null) {
                 // A book's bookmark is saved while it plays and when the app goes to the background. The
                 // general place may be older, so for a book the bookmark says where to come back to.
-                val mark = if (track.isAudiobook) bookmarks[audiobookKey(track).storageKey] else null
-                if (mark != null && mark.isResumable) {
-                    val marked = track(mark.trackID, checkpoint.collection)
-                    val markedURL = marked?.let { fileURL(it) }
-                    if (marked != null && markedURL != null) {
-                        track = marked
-                        url = markedURL
-                        restored = PlaybackCheckpoint(checkpoint.collection, marked.id, mark.position, wasPlaying = false)
-                        navigation = navigation.copy(selectedTrackID = marked.id)
-                    }
+                val marked = if (track.isAudiobook) bookPlace(track, checkpoint.collection) else null
+                val markedURL = marked?.let { fileURL(it.first) }
+                if (marked != null && markedURL != null) {
+                    track = marked.first
+                    url = markedURL
+                    restored = PlaybackCheckpoint(checkpoint.collection, track.id, marked.second, wasPlaying = false)
+                    navigation = navigation.copy(selectedTrackID = track.id)
                 }
                 engine.setRate(if (track.isAudiobook) settings.audiobookSpeed.rate else 1.0f)
                 attempt { playback.restore(restored, track, url) }
@@ -2357,7 +2358,7 @@ class AppModel(context: Context) {
     }
 
     private sealed interface AudiobookDetailAction {
-        data class Resume(val mark: AudiobookBookmark) : AudiobookDetailAction
+        data class Resume(val place: BookPlace) : AudiobookDetailAction
         data class PlayPart(val track: Track, val at: Double) : AudiobookDetailAction
         data object Nothing : AudiobookDetailAction
     }
@@ -2401,11 +2402,10 @@ class AppModel(context: Context) {
         val book = audiobooks.firstOrNull { it.key == key }
         if (book == null || book.tracks.isEmpty()) return listOf(Entry(LCDRow(title = "Book not found"), AudiobookDetailAction.Nothing))
         val entries = mutableListOf<Entry<AudiobookDetailAction>>()
-        val mark = bookmarks[key.storageKey]
-        if (mark != null && mark.isResumable && book.tracks.any { it.id == mark.trackID }) {
-            val part = book.tracks.indexOfFirst { it.id == mark.trackID }
-            val hint = if (book.tracks.size > 1 && part >= 0) "Part ${part + 1} · ${formatBookClock(mark.position)}" else formatBookClock(mark.position)
-            entries.add(Entry(LCDRow(title = "Resume", hint = hint), AudiobookDetailAction.Resume(mark)))
+        val place = resumePlace(book, bookmarks[key.storageKey])
+        if (place != null) {
+            val clock = formatBookClock(place.position)
+            entries.add(Entry(LCDRow(title = "Resume", hint = if (book.tracks.size > 1) "Part ${place.part + 1} · $clock" else clock), AudiobookDetailAction.Resume(place)))
         }
         val single = book.tracks.singleOrNull()
         if (single != null) {
@@ -2420,11 +2420,8 @@ class AppModel(context: Context) {
                 entries.add(Entry(LCDRow(title = label, hint = if (length > 0) formatBookClock(length) else single.format.label), AudiobookDetailAction.PlayPart(single, 0.0)))
             }
         } else {
-            val currentSlot = mark?.let { m -> book.tracks.indexOfFirst { it.id == m.trackID } } ?: -1
             for ((slot, part) in book.tracks.withIndex()) {
-                val isCurrent = mark?.trackID == part.id && mark.isResumable
-                val isDone = currentSlot >= 0 && slot < currentSlot
-                val hint = if (isCurrent) "▶" else if (isDone) "✓" else part.format.label
+                val hint = if (place == null || slot > place.part) part.format.label else if (slot == place.part) "▶" else "✓"
                 entries.add(Entry(LCDRow(title = part.title, hint = hint), AudiobookDetailAction.PlayPart(part, 0.0)))
             }
         }
@@ -2435,12 +2432,24 @@ class AppModel(context: Context) {
         val book = audiobooks.firstOrNull { it.key == key } ?: return
         when (action) {
             is AudiobookDetailAction.Resume -> {
-                val target = book.tracks.firstOrNull { it.id == action.mark.trackID } ?: book.tracks.firstOrNull() ?: return
-                startAudiobook(target, book.tracks, action.mark.position)
+                val target = book.tracks.getOrNull(action.place.part) ?: return
+                startAudiobook(target, book.tracks, action.place.position)
             }
             is AudiobookDetailAction.PlayPart -> startAudiobook(action.track, book.tracks, action.at)
             AudiobookDetailAction.Nothing -> {}
         }
+    }
+
+    /**
+     * Where the book a track is part of goes on. A phone library that has not been read yet has no
+     * books, only the tracks asked for by name, so there the part the bookmark names stands alone.
+     */
+    private fun bookPlace(track: Track, collection: CollectionKind): Pair<Track, Double>? {
+        val key = audiobookKey(track)
+        val mark = bookmarks[key.storageKey] ?: return null
+        val book = audiobooks.firstOrNull { it.key == key }
+            ?: Audiobook(key = key, title = key.title, author = "", tracks = listOfNotNull(this.track(mark.trackID, collection)))
+        return resumePlace(book, mark)?.let { book.tracks[it.part] to it.position }
     }
 
     private fun startAudiobook(track: Track, list: List<Track>, time: Double) {
@@ -2502,7 +2511,7 @@ class AppModel(context: Context) {
         val key = audiobookKey(track).storageKey
         val position = playback.engine.position
         val length = if (playback.engine.duration > 0) playback.engine.duration else expectedDuration()
-        bookmarks = bookmarks + (key to AudiobookBookmark.of(track.id, position, length, now))
+        bookmarks = bookmarks + (key to bookmarkNoting(bookmarks[key], track.id, position, length, now))
         lastBookmarkSave = now
         saveBookmarks()
     }
