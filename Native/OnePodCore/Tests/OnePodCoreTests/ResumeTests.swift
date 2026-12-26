@@ -2,6 +2,26 @@ import XCTest
 @testable import OnePodCore
 
 final class ResumeTests: XCTestCase {
+    func testWithNothingToComeBackToASongIsShownAndNotAnEpisodeOrABook() {
+        let episode = sampleTrack(id: "e1", title: "Episode", album: "A show")
+        var book = sampleTrack(id: "b1", title: "Chapter 1", album: "A book")
+        book.format = .m4b
+        let song = sampleTrack(id: "s1", title: "Song", album: "One")
+        func launched(_ owned: [Track], _ checkpoint: PlaybackCheckpoint? = nil) -> NavigationState {
+            NavigationState.launch(
+                demo: [], owned: owned, savedCollection: .owned, checkpoint: checkpoint,
+                settings: PlayerSettings(), isEpisode: { $0.id == episode.id }
+            )
+        }
+        XCTAssertEqual(launched([episode, book, song]).selectedTrackID, song.id)
+        // What was playing comes back, whatever it is.
+        let place = PlaybackCheckpoint(collection: .owned, trackID: episode.id, position: 3, wasPlaying: false)
+        XCTAssertEqual(launched([song, episode], place).selectedTrackID, episode.id)
+        // With no song on the phone there is nothing to show, and the menu opens.
+        XCTAssertNil(launched([episode, book]).selectedTrackID)
+        XCTAssertEqual(launched([episode, book]).page, .home(index: 0))
+    }
+
     private let episode = TrackID(rawValue: "ep-1")!
 
     func testAnEpisodeGoesOnWhereItWasLeftAndSaysHowItStands() throws {

@@ -349,12 +349,14 @@ final class AppModel {
            let restoredMedia = appleLibrary.loadSingle(trackID: checkpoint.trackID, allowCloud: settings.appleMusicCloud) {
             launchOwned.append(restoredMedia)
         }
+        let shows = podcasts
         self.navigation = NavigationState.launch(
             demo: demoTracks,
             owned: launchOwned,
             savedCollection: try? store.loadCollection(),
             checkpoint: checkpoint,
-            settings: settings
+            settings: settings,
+            isEpisode: { shows.holds($0.id) }
         )
         engine.resolveMediaItems = { [weak self] pid in
             self?.cloudQueueItems(startingAt: pid) ?? []

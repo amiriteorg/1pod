@@ -244,12 +244,14 @@ public struct NavigationState: Equatable, Sendable {
         self.settings = settings
     }
 
-    public static func launch(demo: [Track], owned: [Track], savedCollection: CollectionKind?, checkpoint: PlaybackCheckpoint?, settings: PlayerSettings) -> NavigationState {
+    /// Where the app starts: what was playing, or else the first song. An episode or a part of a
+    /// book is no song, and is shown only when it is what was playing.
+    public static func launch(demo: [Track], owned: [Track], savedCollection: CollectionKind?, checkpoint: PlaybackCheckpoint?, settings: PlayerSettings, isEpisode: (Track) -> Bool = { _ in false }) -> NavigationState {
         let collection = savedCollection ?? (owned.isEmpty ? .demo : .owned)
         let tracks = collection == .owned ? owned : demo
         let selected = checkpoint.flatMap { saved in
             (collection == saved.collection ? tracks.first { $0.id == saved.trackID }?.id : nil)
-        } ?? tracks.first?.id
+        } ?? tracks.first { !$0.isAudiobook && !isEpisode($0) }?.id
         let page: Page = selected == nil ? .home(index: 0) : .nowPlaying(seekMode: false)
         return NavigationState(
             surface: .player,
