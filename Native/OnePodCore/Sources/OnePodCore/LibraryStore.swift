@@ -117,12 +117,8 @@ public final class LibraryStore {
                 if crashAt != nil { throw LibraryError.interrupted }
             } catch LibraryError.interrupted {
                 throw LibraryError.interrupted
-            } catch let reason as ImportFailureReason {
-                results.append(.failed(filename: filename, reason: reason))
-            } catch let error as POSIXError where error.code == .ENOSPC {
-                results.append(.failed(filename: filename, reason: .noSpace))
             } catch {
-                results.append(.failed(filename: filename, reason: .unreadable))
+                results.append(stagingFailure(filename: filename, error: error))
             }
         }
         if results.contains(where: { if case .added = $0 { return true }; return false }) {
@@ -277,7 +273,7 @@ public final class LibraryStore {
         var used = try artworkBytes(excluding: id.rawValue)
         while used + size > artworkBudget.totalBytes {
             guard let oldest = try oldestArtwork(excluding: id.rawValue) else { return false }
-            try deleteArtwork(id: oldest.id)
+            try letGoOfArtwork(id: oldest.id)
             used -= oldest.bytes
         }
         try writeArtFile(artwork.bytes, id: id.rawValue)
@@ -361,12 +357,13 @@ public final class LibraryStore {
     public func imported(relativePath: String, byteLength: Int64, modifiedAtMillis: Int64) throws -> TrackID? {
         let rows = try sql.query(
             """
-            SELECT id FROM tracks
+            SELECT id, stored_name FROM tracks
             WHERE relative_path = ? AND byte_length = ? AND modified_millis = ? AND pending_partial IS NULL
             """,
             [.text(relativePath), .integer(byteLength), .integer(modifiedAtMillis)]
         )
-        return rows.first.flatMap { TrackID(rawValue: $0[0].string) }
+        // One whose own file is gone is copied again.
+        return rows.first.flatMap { files.exists($0[1].string) ? TrackID(rawValue: $0[0].string) : nil }
     }
 
     /// Tracks nothing is known about yet: no cover kept and none ruled out. Newest first.
@@ -429,13 +426,13 @@ public final class LibraryStore {
 
     /// The tracks a cover is kept for.
     public func tracksWithArtwork() throws -> Set<TrackID> {
-        Set(try sql.query("SELECT track_id FROM artwork WHERE mime != 'none'").compactMap { TrackID(rawValue: $0[0].string) })
+        Set(try sql.query("SELECT track_id FROM artwork WHERE byte_length > 0").compactMap { TrackID(rawValue: $0[0].string) })
     }
 
     /// Whether a cover is kept for a track. Nil when its file has not been read for one yet.
     public func hasArtwork(_ id: TrackID) throws -> Bool? {
-        let rows = try sql.query("SELECT mime FROM artwork WHERE track_id = ?", [.text(id.rawValue)])
-        return rows.first.map { $0[0].string != "none" }
+        let rows = try sql.query("SELECT byte_length FROM artwork WHERE track_id = ?", [.text(id.rawValue)])
+        return rows.first.map { $0[0].int > 0 }
     }
 
     public func artwork(for id: TrackID) throws -> EmbeddedArtwork? {
@@ -577,7 +574,16 @@ public final class LibraryStore {
             }
             let settled = try sql.query("SELECT id, pending_partial FROM tracks WHERE id = ?", [.text(id.rawValue)])
             if let settledRow = settled.first, settledRow[1].optionalString == nil {
-                return .duplicate(id)
+                let stored = row[2].string
+                if files.exists(stored) { return .duplicate(id) }
+                // Its file is gone. The new one takes its place, so playlists still find the song.
+                let partialName = "incoming/\(id.rawValue).partial"
+                guard try takeFile(source, as: partialName) == counted else {
+                    try? files.remove(partialName)
+                    throw ImportFailureReason.unreadable
+                }
+                try files.promotePartial(name: partialName, to: stored)
+                return .added(id)
             }
         }
         // Read before the file moves: a staged copy is gone from where it was once it is taken.
@@ -592,14 +598,7 @@ public final class LibraryStore {
         let id = mintID()
         let partialName = "incoming/\(id.rawValue).partial"
         let finalName = "owned/\(id.rawValue).\(format.rawValue)"
-        let byteLength: Int64
-        do {
-            byteLength = source.staged
-                ? try files.adoptPartial(from: source.fileURL, name: partialName)
-                : try files.writePartial(from: source.fileURL, name: partialName)
-        } catch let error as POSIXError where error.code == .ENOSPC {
-            throw ImportFailureReason.noSpace
-        }
+        let byteLength = try takeFile(source, as: partialName)
         if byteLength != counted {
             try? files.remove(partialName)
             throw ImportFailureReason.unreadable
@@ -627,6 +626,12 @@ public final class LibraryStore {
         try sql.run("UPDATE tracks SET pending_partial = NULL WHERE id = ?", [.text(id.rawValue)])
         rememberArtwork(tags.artwork, id: id)
         return .added(id)
+    }
+
+    private func takeFile(_ source: ImportSource, as partialName: String) throws -> Int64 {
+        source.staged
+            ? try files.adoptPartial(from: source.fileURL, name: partialName)
+            : try files.writePartial(from: source.fileURL, name: partialName)
     }
 
     /// The track the library already holds for a file at another path: one of the same size, with
@@ -680,7 +685,7 @@ public final class LibraryStore {
 
     private func artworkBytes(excluding id: String) throws -> Int64 {
         let rows = try sql.query(
-            "SELECT COALESCE(SUM(byte_length), 0) FROM artwork WHERE track_id != ? AND mime != 'none'",
+            "SELECT COALESCE(SUM(byte_length), 0) FROM artwork WHERE track_id != ?",
             [.text(id)]
         )
         return rows.first?.first?.int ?? 0
@@ -690,7 +695,7 @@ public final class LibraryStore {
         let rows = try sql.query(
             """
             SELECT track_id, byte_length FROM artwork
-            WHERE track_id != ? AND mime != 'none'
+            WHERE track_id != ? AND byte_length > 0
             ORDER BY added_at, track_id LIMIT 1
             """,
             [.text(id)]
@@ -731,6 +736,14 @@ public final class LibraryStore {
         }
     }
 
+    /// Makes room by dropping a cover. That it was let go is remembered: a track nothing is known
+    /// about is read again at the next launch, and past the budget that would push out another
+    /// cover, at every launch, without end.
+    private func letGoOfArtwork(id: String) throws {
+        try deleteArtwork(id: id)
+        try sql.run("INSERT INTO artwork(track_id, byte_length, mime, added_at) VALUES(?, 0, 'let go', 0)", [.text(id)])
+    }
+
     private func reconcileArtworkFiles() throws {
         let directory = root.appendingPathComponent("art", isDirectory: true)
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
@@ -742,14 +755,14 @@ public final class LibraryStore {
         for name in names where !name.hasSuffix(".partial") && !live.contains(name) {
             try deleteArtwork(id: name)
         }
-        let artRows = try sql.query("SELECT track_id, mime FROM artwork")
+        let artRows = try sql.query("SELECT track_id, byte_length FROM artwork")
         for row in artRows {
             let id = row[0].string
             if !live.contains(id) {
                 try deleteArtwork(id: id)
                 continue
             }
-            if row[1].string != "none", !FileManager.default.fileExists(atPath: artURL(rowID: id).path) {
+            if row[1].int > 0, !FileManager.default.fileExists(atPath: artURL(rowID: id).path) {
                 try sql.run("DELETE FROM artwork WHERE track_id = ?", [.text(id)])
             }
         }
@@ -758,7 +771,7 @@ public final class LibraryStore {
     private func trimArtwork() throws {
         var used = try artworkBytes(excluding: "")
         while used > artworkBudget.totalBytes, let oldest = try oldestArtwork(excluding: "") {
-            try deleteArtwork(id: oldest.id)
+            try letGoOfArtwork(id: oldest.id)
             used -= oldest.bytes
         }
     }

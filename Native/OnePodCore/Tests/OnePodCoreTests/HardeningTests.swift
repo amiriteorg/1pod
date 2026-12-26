@@ -110,4 +110,63 @@ final class HardeningTests: XCTestCase {
         XCTAssertEqual(engine.position, 0)
         XCTAssertFalse(engine.isPlaying, "paused, it stays paused")
     }
+
+    // MARK: A full phone, and files that went missing
+
+    func testAFullPhoneIsCalledFullHoweverTheSystemSaysIt() {
+        let posix = NSError(domain: NSPOSIXErrorDomain, code: 28)
+        XCTAssertEqual(importFailure(for: NSError(domain: NSCocoaErrorDomain, code: 640, userInfo: [NSUnderlyingErrorKey: posix])), .noSpace)
+        XCTAssertEqual(importFailure(for: NSError(domain: NSCocoaErrorDomain, code: 512, userInfo: [NSUnderlyingErrorKey: posix])), .noSpace)
+        XCTAssertEqual(importFailure(for: NSError(domain: NSCocoaErrorDomain, code: 260)), .unreadable)
+    }
+
+    func testACopyThatFailsLeavesNothingBehind() throws {
+        let root = try Fixture.makeRoot()
+        // A folder opens and cannot be read as a file, so the copy fails after its destination was made.
+        let folder = root.appendingPathComponent("album.mp3", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let scratch = root.appendingPathComponent("scratch")
+        XCTAssertThrowsError(try stageCopy(of: folder, into: scratch))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: scratch.path), [])
+    }
+
+    func testASongWhoseFileIsGoneCanBeAddedAgainAndKeepsItsPlaceInPlaylists() throws {
+        let store = try LibraryStore(root: try Fixture.makeRoot())
+        let file = Fixture.audio.appendingPathComponent("glass.mp3")
+        let source = ImportSource(relativePath: "Album/glass.mp3", modifiedAtMillis: 5, fileURL: file)
+        let id = try XCTUnwrap(store.import([source]).added.first)
+        let size = try XCTUnwrap(store.ownedTracks().first?.byteLength)
+        XCTAssertEqual(try store.imported(relativePath: "Album/glass.mp3", byteLength: size, modifiedAtMillis: 5), id)
+        try FileManager.default.removeItem(at: store.fileURL(for: id))
+        XCTAssertEqual(try store.ownedTracks().map(\.available), [false])
+        XCTAssertNil(try store.imported(relativePath: "Album/glass.mp3", byteLength: size, modifiedAtMillis: 5), "it has to be copied again")
+        XCTAssertEqual(try store.import([source]).added, [id], "the same song, under the id playlists know it by")
+        XCTAssertEqual(try store.ownedTracks().map(\.available), [true])
+        XCTAssertEqual(try Data(contentsOf: store.fileURL(for: id)), try Data(contentsOf: file))
+        XCTAssertEqual(try store.import([source]).duplicates, [id])
+    }
+
+    func testCoversPushedOutByNewerOnesAreNotReadAgainAtEveryLaunch() throws {
+        let root = try Fixture.makeRoot()
+        var minted = 0
+        let store = try LibraryStore(
+            root: root, files: POSIXFileStaging(root: root),
+            mintID: { minted += 1; return TrackID(rawValue: "t\(minted)")! },
+            artworkBudget: ArtworkBudget(totalBytes: 3000)
+        )
+        func cover(_ byte: UInt8) throws -> EmbeddedArtwork {
+            try XCTUnwrap(EmbeddedArtwork(mime: "image/jpeg", bytes: Data([0xFF, 0xD8, 0xFF, 0xE0]) + Data(repeating: byte, count: 996)))
+        }
+        for number in 1...4 {
+            let file = root.appendingPathComponent("s\(number).mp3")
+            try Data(repeating: UInt8(number), count: 100 + number).write(to: file)
+            _ = try store.import([ImportSource(relativePath: "A/s\(number).mp3", modifiedAtMillis: 1, fileURL: file, tags: AudioTags(title: "s\(number)", artwork: try cover(UInt8(number))))])
+        }
+        XCTAssertEqual(try store.tracksWithArtwork().count, 3)
+        XCTAssertEqual(try store.artworkBacklog().map(\.id.rawValue), [])
+        XCTAssertNil(try store.artwork(for: TrackID(rawValue: "t1")!))
+        // Given again, it is kept again.
+        XCTAssertTrue(try store.storeArtwork(try cover(9), for: TrackID(rawValue: "t1")!, addedAtMillis: 1))
+        XCTAssertNotNil(try store.artwork(for: TrackID(rawValue: "t1")!))
+    }
 }
