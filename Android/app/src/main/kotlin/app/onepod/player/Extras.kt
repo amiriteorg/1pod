@@ -440,6 +440,8 @@ class CameraFeed(context: Context) {
 
     fun start() {
         wanted = true
+        // The camera is bound anew each time, at 1×.
+        zoom = 1f
         if (context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             configure()
         } else {
