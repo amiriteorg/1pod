@@ -111,6 +111,40 @@ final class HardeningTests: XCTestCase {
         XCTAssertFalse(engine.isPlaying, "paused, it stays paused")
     }
 
+    func testAFileThatCannotBeOpenedIsPassedOver() throws {
+        /// Opens every file but one, as an audio player meeting a damaged file does.
+        final class Picky: PlaybackEngine {
+            var bad: URL?
+            var isPlaying = false
+            var position: TimeInterval = 0
+            var duration: TimeInterval = 100
+            var loadedURL: URL?
+            func load(_ url: URL) throws {
+                if url == bad { throw CocoaError(.fileReadCorruptFile) }
+                loadedURL = url
+                position = 0
+            }
+            func play() { isPlaying = true }
+            func pause() { isPlaying = false }
+            func seek(to time: TimeInterval) { position = time }
+        }
+        let tracks = (1...3).map { sampleTrack(id: "p\($0)", number: $0) }
+        let engine = Picky()
+        engine.bad = Self.file(tracks[1])
+        let controller = PlaybackController(engine: engine)
+        try controller.play(tracks[0], url: Self.file(tracks[0])!, collection: .owned, at: 0)
+        try controller.skip(delta: 1, tracks: tracks, url: Self.file)
+        XCTAssertEqual(controller.track?.id, tracks[2].id)
+        try controller.skip(delta: -1, tracks: tracks, url: Self.file)
+        XCTAssertEqual(controller.track?.id, tracks[0].id)
+        try controller.advanceAfterEnd(tracks: tracks, url: Self.file)
+        XCTAssertEqual(controller.track?.id, tracks[2].id)
+        // With nothing else in the list, the reason is told.
+        engine.bad = Self.file(tracks[0])
+        engine.loadedURL = nil
+        XCTAssertThrowsError(try controller.skip(delta: 1, tracks: [tracks[0]], url: Self.file))
+    }
+
     // MARK: A full phone, and files that went missing
 
     func testAFullPhoneIsCalledFullHoweverTheSystemSaysIt() {
