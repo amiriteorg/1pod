@@ -36,6 +36,9 @@ final class WatchLink: NSObject {
         return session.isPaired
     }
 
+    /// Whether that watch has 1Pod on it. Without it, nothing can be sent.
+    var hasWatchApp: Bool { hasWatch && session?.isWatchAppInstalled == true }
+
     /// Brings the watch to these lists, each its name and its files in order, and this color.
     /// Files it has and no longer wants are dropped by the watch when it reads the lists.
     func offer(_ lists: [(title: String, songs: [(track: Track, file: URL)])], finish: ShellFinish) {

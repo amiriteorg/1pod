@@ -3363,6 +3363,8 @@ final class AppModel {
         saveWatch()
         if adding, !watch.hasWatch {
             notice = "No Apple Watch is paired with this iPhone."
+        } else if adding, !watch.hasWatchApp {
+            notice = "It goes over once 1Pod is on your Apple Watch. Install it from the Watch app."
         } else {
             notice = adding ? "Added to Apple Watch" : "Taken off Apple Watch"
         }
@@ -3454,6 +3456,9 @@ final class AppModel {
     /// What is on the watch, as lists of files on this iPhone, as much as the watch holds.
     /// Nothing chosen sends nothing, and the watch lets its songs go.
     private func offerWatch() {
+        // The demo songs are on screen, and the lists are read from what is. The watch keeps the
+        // listener's own until they are back.
+        if navigation.collection == .demo, !owned.isEmpty { return }
         var files: [TrackID: URL] = [:]
         var sizes: [TrackID: Int64] = [:]
         let wanted = watchPicks.map { WatchList(title: watchTitle($0), tracks: watchTracks($0)) }
