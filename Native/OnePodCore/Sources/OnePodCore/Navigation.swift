@@ -11,6 +11,8 @@ public enum ExtraApp: String, Codable, Equatable, Sendable, CaseIterable {
     case photos
     case clock
     case snake
+    case brick
+    case quiz
 
     public var title: String {
         switch self {
@@ -18,6 +20,8 @@ public enum ExtraApp: String, Codable, Equatable, Sendable, CaseIterable {
         case .photos: return "Photos"
         case .clock: return "Clock"
         case .snake: return "Snake"
+        case .brick: return "Brick"
+        case .quiz: return "Music Quiz"
         }
     }
 }

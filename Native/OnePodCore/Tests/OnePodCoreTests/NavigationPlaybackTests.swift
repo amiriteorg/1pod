@@ -113,7 +113,7 @@ final class NavigationPlaybackTests: XCTestCase {
         state = reduce(state, .select, tracks: [track]).state
         XCTAssertEqual(state.page, .extras(index: 0))
         let rows = menuRows(page: state.page, tracks: [track], collection: .demo, settings: PlayerSettings())
-        XCTAssertEqual(rows.map(\.title), ["Camera", "Photos", "Clock", "Snake"])
+        XCTAssertEqual(rows.map(\.title), ["Camera", "Photos", "Clock", "Snake", "Brick", "Music Quiz"])
 
         state = reduce(state, .wheel(3), tracks: [track]).state
         state = reduce(state, .select, tracks: [track]).state

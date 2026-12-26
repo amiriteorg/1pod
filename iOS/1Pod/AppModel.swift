@@ -188,6 +188,8 @@ final class AppModel {
     private(set) var sleep = SleepTimer()
     /// Steps of the wheel that have not made a whole step of the timer yet.
     @ObservationIgnored private var sleepDebt = 0
+    /// The music was playing when Music Quiz began, and goes on when it is left.
+    @ObservationIgnored private var waitsForQuiz = false
     @ObservationIgnored private var spin = WheelSpin()
     /// The letter a list running under the wheel is at.
     private(set) var letter: String?
@@ -401,6 +403,22 @@ final class AppModel {
         }
         haptics.strength = Float(settings.hapticStrength.scale)
         extras.onGameEvent = { [weak self] feedback in self?.feel(feedback) }
+        extras.quiz.songs = { [weak self] in
+            // Songs that are on the phone: a stream takes too long to begin.
+            self?.tracks.filter { $0.available && !$0.id.isFromAppleMusic }.map(QuizSong.init) ?? []
+        }
+        extras.quiz.place = { [weak self] id in self?.resolve(id).flatMap { self?.fileURL($0) } }
+        extras.quiz.onSound = { [weak self] starts in
+            guard let self else { return }
+            // What was playing waits while the quiz plays songs of its own, and then goes on.
+            if starts, self.playback.engine.isPlaying {
+                self.waitsForQuiz = true
+                self.remotePause()
+            } else if !starts, self.waitsForQuiz {
+                self.waitsForQuiz = false
+                self.remotePlay()
+            }
+        }
         podcasts.onDownloaded = { [weak self] episode, show, file in self?.adopt(episode, from: show, file: file) }
         podcasts.onLabelsChanged = { [weak self] in
             guard let self else { return }
@@ -3718,6 +3736,8 @@ final class AppModel {
     }
 
     private func remotePlay() {
+        // Started from the headphones or the lock screen, the music does not play over the quiz.
+        extras.quiz.pause()
         if playback.engine.isPlaying {
             syncSession()
             return

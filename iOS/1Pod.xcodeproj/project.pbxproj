@@ -20,6 +20,7 @@
 		37805CB993BA69D0132220FA /* DeviceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1B282CA7BD75CC71F1125DD /* DeviceView.swift */; };
 		3CE0E11AC075B491C6DF59B5 /* SystemAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75060B3B3B5F5517D502943B /* SystemAudio.swift */; };
 		47E91DCBF5F278A928C4E315 /* Haptics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78CA8020EABAA50A6E22D592 /* Haptics.swift */; };
+		50D5B5AFCC4AC1EB594F2380 /* Games.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF63C29DD057C9D9C1FBC6A2 /* Games.swift */; };
 		5CF969FC8CA6EC439A120AF7 /* AppleLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD52C67116471601B8FB6F94 /* AppleLibrary.swift */; };
 		6B41F9A1EFAF64EE0750F2DD /* SourceSans3-Semibold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 03D3B542E7F97CA2539A9C71 /* SourceSans3-Semibold.ttf */; };
 		6D0AB43017D8687225FFF5B0 /* WheelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D99D4CDD93146D472F1245EF /* WheelView.swift */; };
@@ -104,6 +105,7 @@
 		A293F5EEE43C96811D64765D /* 1Pod Watch UITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "1Pod Watch UITests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
 		AD52C67116471601B8FB6F94 /* AppleLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleLibrary.swift; sourceTree = "<group>"; };
 		AF58A0F0347CE934CAECAAD2 /* 1Pod.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = 1Pod.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		AF63C29DD057C9D9C1FBC6A2 /* Games.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Games.swift; sourceTree = "<group>"; };
 		B1B282CA7BD75CC71F1125DD /* DeviceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceView.swift; sourceTree = "<group>"; };
 		BC9D7018B48F08ECD54F6926 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		C2709DF8908AC335BB8B46E8 /* Extras.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Extras.swift; sourceTree = "<group>"; };
@@ -197,6 +199,7 @@
 				58CC9001DE4C51E84D653FCA /* AVPlayerEngine.swift */,
 				B1B282CA7BD75CC71F1125DD /* DeviceView.swift */,
 				C2709DF8908AC335BB8B46E8 /* Extras.swift */,
+				AF63C29DD057C9D9C1FBC6A2 /* Games.swift */,
 				78CA8020EABAA50A6E22D592 /* Haptics.swift */,
 				5C90013A9122D437EC442324 /* LCDScreens.swift */,
 				41AF981BA339A325EA4FC905 /* Library.swift */,
@@ -375,6 +378,7 @@
 				5CF969FC8CA6EC439A120AF7 /* AppleLibrary.swift in Sources */,
 				37805CB993BA69D0132220FA /* DeviceView.swift in Sources */,
 				9A031A2CD09547805CC0D3BE /* Extras.swift in Sources */,
+				50D5B5AFCC4AC1EB594F2380 /* Games.swift in Sources */,
 				47E91DCBF5F278A928C4E315 /* Haptics.swift in Sources */,
 				6D65312D3FCFD2857C874C21 /* LCDScreens.swift in Sources */,
 				FBB5D92913ADE361883312C6 /* Library.swift in Sources */,
