@@ -88,6 +88,7 @@ import app.onepod.core.Track
 import app.onepod.core.TrackID
 import app.onepod.core.TransportRequest
 import app.onepod.core.UserPlaylists
+import app.onepod.core.WheelSpin
 import app.onepod.core.AlbumMates
 import app.onepod.core.AudioFormat
 import app.onepod.core.audioDuration
@@ -107,6 +108,7 @@ import app.onepod.core.formatBookClock
 import app.onepod.core.groupAlbums
 import app.onepod.core.groupAudiobooks
 import app.onepod.core.importNotice
+import app.onepod.core.indexLetter
 import app.onepod.core.isStationList
 import app.onepod.core.listedTracks
 import app.onepod.core.localDay
@@ -408,6 +410,12 @@ class AppModel(context: Context) {
     private val audioDirectory: File
     private val session = PlaybackSession()
     private var seekIdle: Job? = null
+    private val spin = WheelSpin()
+
+    /** The letter a list running under the wheel is at. */
+    var letter by mutableStateOf<String?>(null)
+        private set
+    private var letterIdle: Job? = null
 
     private var shownNavigation by mutableStateOf(
         NavigationState(surface = Surface.player, page = Page.Home(0), collection = CollectionKind.demo, selectedTrackID = null),
@@ -415,7 +423,10 @@ class AppModel(context: Context) {
     var navigation: NavigationState
         get() = shownNavigation
         set(value) {
-            if (value.page.screen != shownNavigation.page.screen) PageClock.pageChanged()
+            if (value.page.screen != shownNavigation.page.screen) {
+                PageClock.pageChanged()
+                letter = null
+            }
             shownNavigation = value
         }
 
@@ -884,7 +895,34 @@ class AppModel(context: Context) {
         leaveSeekWhenIdle()
     }
 
-    fun wheelSteps(steps: Int) = send(NavCommand.Wheel(steps))
+    /** Steps turned on the wheel itself. Kept turning fast in a long list, each takes more rows. */
+    fun wheelSteps(steps: Int) {
+        val page = navigation.page
+        if (!page.isLongList) {
+            send(NavCommand.Wheel(steps))
+            return
+        }
+        send(NavCommand.Wheel(spin.rows(steps, rows(page).size, uptime())))
+        showLetter()
+    }
+
+    /**
+     * While a list runs under the wheel its rows go by too fast to read, so the letter they are at
+     * is shown over them, on the pages sorted by name. It goes when the wheel rests.
+     */
+    private fun showLetter() {
+        letterIdle?.cancel()
+        val page = navigation.page
+        if (spin.stride <= 1 || !page.isSortedByName) {
+            letter = null
+            return
+        }
+        letter = rows(page).getOrNull(page.index)?.let { indexLetter(it.title) }
+        letterIdle = task {
+            delay(600)
+            letter = null
+        }
+    }
 
     // MARK: Lists
 

@@ -55,6 +55,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -1071,6 +1072,31 @@ fun LCDScreens(model: AppModel, size: Size) {
                 }
             }
             Banner(model, m, banner, Modifier.align(Alignment.BottomStart))
+            RunningLetter(model, m, Modifier.align(Alignment.Center))
+        }
+    }
+}
+
+/** The letter a running list is at, over its rows. */
+@Composable
+private fun RunningLetter(model: AppModel, m: LCDMetrics, modifier: Modifier) {
+    val reduceMotion = LocalReduceMotion.current
+    val motion = tween<Float>(if (reduceMotion) 0 else 180, easing = EaseOut)
+    // What leaves keeps its letter while it goes. Not observed: a change of letter draws this again anyway.
+    val said = remember { arrayOf("") }
+    model.letter?.let { said[0] = it }
+    AnimatedVisibility(visible = model.letter != null, modifier = modifier, enter = fadeIn(motion), exit = fadeOut(motion)) {
+        with(m.density) {
+            Box(
+                Modifier
+                    .padding(top = m.title.toDp())
+                    .size((74 * m.unit).toDp())
+                    .background(Theme.lcdInk.copy(alpha = 0.86f), RoundedCornerShape((6 * m.unit).toDp()))
+                    .clearAndSetSemantics {},
+                contentAlignment = Alignment.Center,
+            ) {
+                BasicText(said[0], style = m.lcd(44 * m.unit).copy(color = Theme.lcdSurface))
+            }
         }
     }
 }
