@@ -81,6 +81,8 @@ For Android, from `Android/`, with the Android SDK in `local.properties` or `AND
 ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug
 ```
 
+What only a phone can show, the sound and the touches among it, has tests in `app/src/androidTest`, run on an emulator or phone with `./gradlew :app:connectedDebugAndroidTest`. They remove the debug build and its library from it when they are done.
+
 The Apple Watch player's UI tests run on a watch Simulator paired with an iPhone Simulator, from `iOS/`:
 
 ```
