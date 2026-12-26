@@ -54,7 +54,7 @@ class PlaybackService : MediaSessionService() {
         // server address, which carries the listener's token, is never written down. Seeking in a
         // stream is done with range requests.
         val web = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(false)
-        val sources = DefaultMediaSourceFactory(DefaultDataSource.Factory(this, web), extractors)
+        val sources = DefaultMediaSourceFactory(DefaultDataSource.Factory(this, web), Extractors())
         val music = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
         player = ExoPlayer.Builder(this, ShapedRenderers(this))
             .setMediaSourceFactory(sources)

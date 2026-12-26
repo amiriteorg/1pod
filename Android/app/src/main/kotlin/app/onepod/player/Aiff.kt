@@ -30,7 +30,7 @@ import kotlin.math.min
 
 /** What the player reads files with: all that Media3 knows, and AIFF. */
 @OptIn(UnstableApi::class)
-internal val extractors: ExtractorsFactory = object : ExtractorsFactory {
+internal class Extractors : ExtractorsFactory {
     private val others = DefaultExtractorsFactory()
 
     // Ours goes first: it takes nothing but AIFF, and others guess from what the sound looks like.

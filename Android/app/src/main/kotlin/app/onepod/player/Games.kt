@@ -107,7 +107,7 @@ class ExoQuizSound(context: Context) : QuizSound {
     override val heard: Boolean get() = player?.isPlaying == true
 
     override fun play(url: String, start: Double) {
-        val exo = player ?: ExoPlayer.Builder(app).setMediaSourceFactory(DefaultMediaSourceFactory(app, extractors)).build().also {
+        val exo = player ?: ExoPlayer.Builder(app).setMediaSourceFactory(DefaultMediaSourceFactory(app, Extractors())).build().also {
             it.addListener(listener)
             player = it
         }
