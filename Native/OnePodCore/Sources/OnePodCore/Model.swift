@@ -271,24 +271,28 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let box = try decoder.container(keyedBy: CodingKeys.self)
-        shell = try box.decodeIfPresent(ShellFinish.self, forKey: .shell) ?? .violet
-        wheel = try box.decodeIfPresent(WheelTint.self, forKey: .wheel) ?? .original
-        lcd = try box.decodeIfPresent(LCDAccent.self, forKey: .lcd) ?? .blue
-        haptics = try box.decodeIfPresent(Bool.self, forKey: .haptics) ?? true
-        clicks = try box.decodeIfPresent(Bool.self, forKey: .clicks) ?? false
-        material = try box.decodeIfPresent(ShellMaterial.self, forKey: .material) ?? .clear
-        lookup = try box.decodeIfPresent(Bool.self, forKey: .lookup) ?? false
-        dim = try box.decodeIfPresent(DimMode.self, forKey: .dim) ?? .off
-        lowered = try box.decodeIfPresent(Bool.self, forKey: .lowered) ?? false
-        hapticStrength = try box.decodeIfPresent(HapticStrength.self, forKey: .hapticStrength) ?? .medium
-        server = try box.decodeIfPresent(Bool.self, forKey: .server) ?? false
-        mediaLibrary = try box.decodeIfPresent(Bool.self, forKey: .mediaLibrary) ?? false
-        appleMusicCloud = try box.decodeIfPresent(Bool.self, forKey: .appleMusicCloud) ?? false
-        audiobookSpeed = try box.decodeIfPresent(AudiobookSpeed.self, forKey: .audiobookSpeed) ?? .x1_0
-        shuffle = try box.decodeIfPresent(ShuffleMode.self, forKey: .shuffle) ?? .off
-        repeatMode = try box.decodeIfPresent(RepeatMode.self, forKey: .repeatMode) ?? .off
-        // An address that cannot be read turns Lyrics off rather than losing every other setting.
-        lyricsServer = (try? box.decodeIfPresent(URL.self, forKey: .lyricsServer)) ?? nil
+        /// A setting that is missing or cannot be read, such as a choice a later version added, falls
+        /// back to its default. The others are kept.
+        func read<T: Decodable>(_ key: CodingKeys, _ fallback: T) -> T {
+            ((try? box.decodeIfPresent(T.self, forKey: key)) ?? nil) ?? fallback
+        }
+        shell = read(.shell, .violet)
+        wheel = read(.wheel, .original)
+        lcd = read(.lcd, .blue)
+        haptics = read(.haptics, true)
+        clicks = read(.clicks, false)
+        material = read(.material, .clear)
+        lookup = read(.lookup, false)
+        dim = read(.dim, .off)
+        lowered = read(.lowered, false)
+        hapticStrength = read(.hapticStrength, .medium)
+        server = read(.server, false)
+        mediaLibrary = read(.mediaLibrary, false)
+        appleMusicCloud = read(.appleMusicCloud, false)
+        audiobookSpeed = read(.audiobookSpeed, .x1_0)
+        shuffle = read(.shuffle, .off)
+        repeatMode = read(.repeatMode, .off)
+        lyricsServer = read(.lyricsServer, nil)
     }
 
     public func encode(to encoder: Encoder) throws {

@@ -250,4 +250,29 @@ final class HardeningTests: XCTestCase {
         guard case .success(let songs) = parseServerAlbum(reply) else { return XCTFail("not read") }
         XCTAssertEqual(songs.map(\.title), ["x"])
     }
+
+    // MARK: Lyrics, genres and settings
+
+    func testLyricsSentAsTextShowOnlyTheirWords() {
+        XCTAssertEqual(plainLyricLines("[ar:Queen]\n[ti: Song]\n[offset:+500]\n[00:01.00] [00:20.00] Words\n[Chorus]\n[00:30.00]More"), ["Words", "[Chorus]", "More"])
+    }
+
+    func testGenresPastTheFirstListAreNamed() {
+        XCTAssertEqual(cleanGenre("(131)"), "Indie")
+        XCTAssertEqual(cleanGenre("189"), "Dubstep")
+        XCTAssertEqual(cleanGenre("(125)"), "Dance Hall")
+        XCTAssertEqual(cleanGenre("191"), "Psybient")
+        XCTAssertNil(cleanGenre("192"))
+    }
+
+    func testAChoiceThisVersionDoesNotKnowLosesOnlyItself() throws {
+        let saved = Data(#"{"shell":"chrome","lcd":"green","haptics":"yes","shuffle":"songs","repeat":"all","lowered":true}"#.utf8)
+        let settings = try JSONDecoder().decode(PlayerSettings.self, from: saved)
+        XCTAssertEqual(settings.shell, .violet)
+        XCTAssertEqual(settings.lcd, .green)
+        XCTAssertTrue(settings.haptics)
+        XCTAssertEqual(settings.shuffle, .songs)
+        XCTAssertEqual(settings.repeatMode, .all)
+        XCTAssertTrue(settings.lowered)
+    }
 }
