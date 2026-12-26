@@ -384,6 +384,39 @@ public func distinctAlbumSongs(_ songs: [ServerSong]) -> [ServerSong] {
     return kept
 }
 
+/// What a search on the server found, the best first in each.
+public struct ServerFinds: Equatable, Sendable {
+    public var artists: [ServerArtist]
+    public var albums: [ServerAlbum]
+    public var songs: [ServerSong]
+
+    public init(artists: [ServerArtist] = [], albums: [ServerAlbum] = [], songs: [ServerSong] = []) {
+        self.artists = artists
+        self.albums = albums
+        self.songs = songs
+    }
+}
+
+public func parseServerSearch(_ data: Data) -> Result<ServerFinds, ServerFailure> {
+    struct Body: Decodable {
+        struct Found: Decodable {
+            var artist: [ArtistBody]?
+            var album: [AlbumBody]?
+            var song: [SongBody]?
+        }
+        var searchResult3: Found
+    }
+    return open(data, as: Body.self).map { body in
+        let found = body.searchResult3
+        // A song kept in two folders is found twice, and is listed once, as in its album.
+        return ServerFinds(
+            artists: (found.artist ?? []).compactMap(\.value),
+            albums: (found.album ?? []).compactMap(\.value),
+            songs: distinctAlbumSongs((found.song ?? []).compactMap(\.value))
+        )
+    }
+}
+
 public func parseServerPlaylists(_ data: Data) -> Result<[ServerPlaylist], ServerFailure> {
     struct Body: Decodable {
         struct Entry: Decodable {

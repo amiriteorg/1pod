@@ -79,6 +79,7 @@ public enum Page: Equatable, Codable, Sendable {
     case cloud(String, index: Int)
     /// A place on the listener's own music server. The app supplies the rows.
     case server(ServerPlace, index: Int)
+    case serverSearch(index: Int)
     /// The iPhone's own iTunes / Music library of owned, DRM-free music (and optional cloud playback).
     case mediaLibrary(index: Int)
     /// A playlist synced or built in the iPhone's iTunes / Music library. The app supplies the rows.
@@ -100,7 +101,7 @@ public enum Page: Equatable, Codable, Sendable {
             return index
         case .genre(_, let index), .genreSongs(_, let index):
             return index
-        case .home(let index), .music(let index), .shelf(let index), .songs(let index), .artists(let index), .folders(let index), .audiobooks(let index), .settings(let index), .importMusic(let index), .extras(let index), .podcasts(let index), .podcastSearch(let index), .search(let index), .playlists(let index), .icons(let index), .equalizer(let index), .labs(let index), .watch(let index), .mediaLibrary(let index):
+        case .home(let index), .music(let index), .shelf(let index), .songs(let index), .artists(let index), .folders(let index), .audiobooks(let index), .settings(let index), .importMusic(let index), .extras(let index), .podcasts(let index), .podcastSearch(let index), .serverSearch(let index), .search(let index), .playlists(let index), .icons(let index), .equalizer(let index), .labs(let index), .watch(let index), .mediaLibrary(let index):
             return index
         case .genreMixes(let index), .moodMixes(let index), .mix(_, let index):
             return index
@@ -140,6 +141,7 @@ public enum Page: Equatable, Codable, Sendable {
         case .extra(let app): return .extra(app)
         case .podcasts: return .podcasts(index: index)
         case .podcastSearch: return .podcastSearch(index: index)
+        case .serverSearch: return .serverSearch(index: index)
         case .podcastShow(let show, _): return .podcastShow(show, index: index)
         case .search: return .search(index: index)
         case .playlists: return .playlists(index: index)
@@ -191,7 +193,7 @@ public enum Page: Equatable, Codable, Sendable {
         case .extras: return "Extras"
         case .extra(let app): return app.title
         case .podcasts: return "Podcasts"
-        case .podcastSearch: return "Search"
+        case .podcastSearch, .serverSearch: return "Search"
         case .podcastShow(let show, _): return show.title
         case .search: return "Search"
         case .playlists: return "Playlists"
@@ -491,7 +493,7 @@ public func menuRows(page: Page, tracks: [Track], collection: CollectionKind, se
         return ExtraApp.allCases.map { MenuRow(title: $0.title, hint: "›", action: .openExtra($0)) }
     case .songMenu, .albumMenu, .onTheGo, .userPlaylist, .addToPlaylist, .confirmDelete:
         return []
-    case .shelf, .nowPlaying, .extra, .audiobooks, .audiobook, .podcasts, .podcastSearch, .podcastShow, .search, .playlists, .playlist, .artistInfo, .about, .cloud, .server, .icons, .labs, .watch, .mediaLibrary, .mediaPlaylist:
+    case .shelf, .nowPlaying, .extra, .audiobooks, .audiobook, .podcasts, .podcastSearch, .podcastShow, .search, .playlists, .playlist, .artistInfo, .about, .cloud, .server, .serverSearch, .icons, .labs, .watch, .mediaLibrary, .mediaPlaylist:
         return []
     case .genreMixes, .moodMixes, .mix:
         return []

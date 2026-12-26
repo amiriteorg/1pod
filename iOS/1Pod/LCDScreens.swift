@@ -102,6 +102,7 @@ extension Page {
         case .extra(let app): return "extra/\(app.rawValue)"
         case .podcasts: return "podcasts"
         case .podcastSearch: return "podcasts/search"
+        case .serverSearch: return "server/search"
         case .podcastShow(let show, _): return "podcasts/\(show.feed)"
         case .search: return "search"
         case .playlists: return "playlists"
@@ -253,6 +254,20 @@ struct LCDScreens: View {
                     results: model.podcasts.results.map { LCDRow(title: $0.title, hint: $0.author, thumb: .image(model.podcasts.cover(for: $0.feed))) },
                     note: model.podcasts.searching ? "Searching…"
                         : model.podcasts.searchNote.isEmpty ? "Turn the wheel to pick letters.\nPress the center to type one." : model.podcasts.searchNote,
+                    onQueryTap: { model.wantsKeyboard = true },
+                    onPick: { pick(result: $0) }
+                )
+            case .serverSearch(let index):
+                SearchScreen(
+                    metrics: m,
+                    accent: model.navigation.settings.lcd,
+                    placeholder: "Search the server",
+                    query: model.server.query,
+                    keyIndex: model.server.keyIndex,
+                    index: index,
+                    results: model.serverSearchRows,
+                    note: model.server.searching ? "Searching…"
+                        : model.server.searchNote.isEmpty ? "Artist, album or song.\nTurn the wheel to pick letters." : model.server.searchNote,
                     onQueryTap: { model.wantsKeyboard = true },
                     onPick: { pick(result: $0) }
                 )

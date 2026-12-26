@@ -21,7 +21,7 @@ enum SearchKeys {
 extension Page {
     var isSearch: Bool {
         switch self {
-        case .search, .podcastSearch: return true
+        case .search, .podcastSearch, .serverSearch: return true
         default: return false
         }
     }

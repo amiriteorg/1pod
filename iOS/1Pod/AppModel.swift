@@ -766,7 +766,7 @@ final class AppModel {
     /// Whether a fast wheel runs through this page. Everywhere else a step is always one step.
     private func isLongList(_ page: Page) -> Bool {
         switch page {
-        case .nowPlaying, .shelf, .extra, .podcastSearch, .search, .artistInfo, .about: return false
+        case .nowPlaying, .shelf, .extra, .podcastSearch, .serverSearch, .search, .artistInfo, .about: return false
         default: return true
         }
     }
@@ -925,7 +925,7 @@ final class AppModel {
                 LCDRow(title: "Lyrics", hint: navigation.settings.lyricsServer == nil ? "Off" : "On"),
                 LCDRow(title: "Apple Watch", hint: watchPicks.isEmpty ? "›" : "\(watchPicks.count) ›"),
             ]
-        case .podcastSearch, .search, .artistInfo, .about:
+        case .podcastSearch, .serverSearch, .search, .artistInfo, .about:
             return []
         default:
             return menuRows(page: page, tracks: tracks, collection: navigation.collection, settings: navigation.settings)
@@ -1317,11 +1317,18 @@ final class AppModel {
     /// The text the system keyboard is typing into: whichever search is on screen.
     var typedQuery: String {
         get {
-            if case .podcastSearch = navigation.page { return podcasts.query }
-            return songQuery
+            switch navigation.page {
+            case .podcastSearch: return podcasts.query
+            case .serverSearch: return server.query
+            default: return songQuery
+            }
         }
         set {
-            if case .podcastSearch = navigation.page { podcasts.query = newValue } else { songQuery = newValue }
+            switch navigation.page {
+            case .podcastSearch: podcasts.query = newValue
+            case .serverSearch: server.query = newValue
+            default: songQuery = newValue
+            }
         }
     }
 
@@ -1442,6 +1449,20 @@ final class AppModel {
                 query: &podcasts.query, key: &podcasts.keyIndex, resultCount: podcasts.results.count
             )
             if let picked, podcasts.results.indices.contains(picked) { openShow(podcasts.results[picked].ref) }
+            return true
+
+        case .serverSearch(let index):
+            let picked = searchInput(
+                index: index, steps: steps, isSelect: isSelect, turnedWheel: turnedWheel,
+                query: &server.query, key: &server.keyIndex, resultCount: server.results.count
+            )
+            guard let picked, server.results.indices.contains(picked) else { return true }
+            switch server.results[picked] {
+            case .place(let place, _, _): perform(.open(place), on: .root)
+            case .song(let song):
+                playServer(song, among: server.results.compactMap { if case .song(let song) = $0 { return song } else { return nil } })
+            case .station: break
+            }
             return true
 
         case .search(let index):
@@ -1732,6 +1753,7 @@ final class AppModel {
         let found: Int
         switch navigation.page {
         case .podcastSearch: found = podcasts.results.count
+        case .serverSearch: found = server.results.count
         case .search: found = songResults.count
         default: return
         }
@@ -2747,6 +2769,7 @@ final class AppModel {
 
     private enum ServerAction {
         case connect
+        case search
         case open(ServerPlace)
         case play(ServerSong)
         case tune(ServerStation)
@@ -2760,6 +2783,7 @@ final class AppModel {
     private func serverEntries(_ place: ServerPlace) -> [(row: LCDRow, action: ServerAction)] {
         guard server.account != nil else { return [(LCDRow(title: "Connect to a music server", hint: "›"), .connect)] }
         var entries: [(LCDRow, ServerAction)] = []
+        if place.kind == .root { entries.append((LCDRow(title: "Search", hint: "›"), .search)) }
         if place.kind == .album || place.kind == .playlist, !server.songs(place).isEmpty {
             entries.append((LCDRow(title: "Keep on this iPhone", hint: keepLine.hint(place.key) ?? "↓"), .keep))
         }
@@ -2788,10 +2812,23 @@ final class AppModel {
         return entries
     }
 
+    /// What a search on the server found, as rows.
+    var serverSearchRows: [LCDRow] {
+        server.results.map {
+            switch $0 {
+            case .place(let place, let hint, _): return LCDRow(title: place.title, hint: hint)
+            case .song(let song): return LCDRow(title: song.title, hint: shownArtist(song.artist))
+            case .station(let station): return LCDRow(title: station.name)
+            }
+        }
+    }
+
     private func perform(_ action: ServerAction, on place: ServerPlace) {
         switch action {
         case .connect:
             showServerSetup = true
+        case .search:
+            open(.serverSearch(index: 0))
         case .open(let next):
             server.list(next, fresh: true)
             openWhenReady(.server(next, index: 0)) { !self.server.loading.contains(next.key) }

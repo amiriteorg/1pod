@@ -58,6 +58,17 @@ final class MusicServer {
     private static let coverLanes = 4
     @ObservationIgnored private var signIn: Task<Void, Never>?
 
+    /// What the listener is looking for on the server, and what it found: the artists, then the
+    /// albums, then the songs.
+    var query = "" {
+        didSet { if query != oldValue { searchSoon() } }
+    }
+    var keyIndex = SearchKeys.start
+    private(set) var results: [ServerEntry] = []
+    private(set) var searching = false
+    private(set) var searchNote = ""
+    @ObservationIgnored private var searchTask: Task<Void, Never>?
+
     init() {
         cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("1Pod-server", isDirectory: true)
         try? FileManager.default.createDirectory(at: cache.appendingPathComponent("covers", isDirectory: true), withIntermediateDirectories: true)
@@ -133,6 +144,7 @@ final class MusicServer {
         listed = [:]
         cutShort = []
         failed = [:]
+        query = ""
         covers.removeAll()
         coverAsked = []
         coverQueue = []
@@ -285,6 +297,41 @@ final class MusicServer {
         case .playlist:
             guard let data = await ask("getPlaylist", [("id", place.id)]) else { return .failure(.other("Could not reach \(host).")) }
             return parseServerPlaylist(data).map { $0.map { .song($0) } }
+        }
+    }
+
+    // MARK: Search
+
+    /// Waits for typing to settle, then asks the server.
+    private func searchSoon() {
+        searchTask?.cancel()
+        let term = query.trimmingCharacters(in: .whitespaces)
+        guard term.count >= 2, let asked = account, let url = serverRequestURL(asked, "search3", [
+            ("query", term), ("artistCount", "5"), ("albumCount", "10"), ("songCount", "40"),
+        ]) else {
+            results = []
+            searching = false
+            searchNote = ""
+            return
+        }
+        searching = true
+        searchTask = Task {
+            try? await Task.sleep(for: .milliseconds(650))
+            guard !Task.isCancelled else { return }
+            let answer = try? await session.data(from: url)
+            // Typed on, or signed out, in the meantime.
+            guard !Task.isCancelled, account == asked else { return }
+            switch answer.map({ parseServerSearch($0.0) }) ?? .failure(.other("Could not reach \(host).")) {
+            case .success(let found):
+                results = found.artists.map { .place(ServerPlace(kind: .artist, id: $0.id, title: $0.name), hint: "Artist", cover: nil) }
+                    + found.albums.map { .place(ServerPlace(kind: .album, id: $0.id, title: $0.name), hint: "Album", cover: $0.cover) }
+                    + found.songs.map { .song($0) }
+                searchNote = results.isEmpty ? "Nothing on the server matches." : ""
+            case .failure(let failure):
+                results = []
+                searchNote = Self.explain(failure, status: (answer?.1 as? HTTPURLResponse)?.statusCode ?? 0)
+            }
+            searching = false
         }
     }
 
