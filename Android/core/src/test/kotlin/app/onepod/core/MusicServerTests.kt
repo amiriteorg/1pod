@@ -215,6 +215,25 @@ class MusicServerTests {
         assertEquals(listOf("s-1", "s-2", "s-1"), parseServerPlaylist(twice).get().map { it.id })
     }
 
+    @Test fun testASearchFindsArtistsAlbumsAndSongs() {
+        val answer = """
+        {"subsonic-response":{"status":"ok","version":"1.16.1","searchResult3":{
+          "artist":[{"id":"ar-1","name":"Night Ferry","albumCount":3}],
+          "album":[{"id":"al-1","name":"Night Bus","artist":"Ana Reis","year":2021,"songCount":9,"coverArt":"al-1"}],
+          "song":[
+            {"id":"s1","title":"Nightfall","artist":"Ana Reis","album":"Night Bus","track":2,"duration":201,"suffix":"flac","isDir":false},
+            {"id":"s2","title":"Nightfall","artist":"Ana Reis","album":"Night Bus","track":2,"duration":202,"suffix":"mp3","isDir":false},
+            {"id":"d1","title":"A folder","isDir":true}]}}}
+        """.trimIndent().toByteArray()
+        val found = parseServerSearch(answer).get()
+        assertEquals(listOf(ServerArtist(id = "ar-1", name = "Night Ferry", albumCount = 3)), found.artists)
+        assertEquals(listOf("Night Bus"), found.albums.map { it.name })
+        assertEquals(listOf("s1"), found.songs.map { it.id }, "the copy is not listed again, and a folder is no song")
+        // With nothing found, Navidrome leaves all three out.
+        assertEquals(ServerFinds(), parseServerSearch("""{"subsonic-response":{"status":"ok","searchResult3":{}}}""".toByteArray()).get())
+        assertEquals(ServerResult.Failure(ServerFailure.WrongPassword), parseServerSearch("""{"subsonic-response":{"status":"failed","error":{"code":40,"message":"no"}}}""".toByteArray()))
+    }
+
     @Test fun testASongFromTheServerBecomesATrackAndAFiledPath() {
         val song = ServerSong(id = "s/../3", title = "Shout: 12\" Version / Edit", artist = "Tears for Fears", album = "..", albumArtist = "", track = 3, disc = 2, seconds = 393, suffix = "flac", byteLength = 49, cover = null)
         val track = assertNotNull(serverTrack(song))

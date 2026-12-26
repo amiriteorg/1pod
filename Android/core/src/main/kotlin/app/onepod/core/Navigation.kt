@@ -317,18 +317,23 @@ data class NavigationState(
     val settings: PlayerSettings = PlayerSettings(),
 ) {
     companion object {
+        /**
+         * Where the app starts: what was playing, or else the first song. An episode or a part of a
+         * book is no song, and is shown only when it is what was playing.
+         */
         fun launch(
             demo: List<Track>,
             owned: List<Track>,
             savedCollection: CollectionKind?,
             checkpoint: PlaybackCheckpoint?,
             settings: PlayerSettings,
+            isEpisode: (Track) -> Boolean = { false },
         ): NavigationState {
             val collection = savedCollection ?: (if (owned.isEmpty()) CollectionKind.demo else CollectionKind.owned)
             val tracks = if (collection == CollectionKind.owned) owned else demo
             val selected = checkpoint?.let { saved ->
                 if (collection == saved.collection) tracks.firstOrNull { it.id == saved.trackID }?.id else null
-            } ?: tracks.firstOrNull()?.id
+            } ?: tracks.firstOrNull { !it.isAudiobook && !isEpisode(it) }?.id
             val page: Page = if (selected == null) Page.Home(index = 0) else Page.NowPlaying(seekMode = false)
             return NavigationState(
                 surface = Surface.player,

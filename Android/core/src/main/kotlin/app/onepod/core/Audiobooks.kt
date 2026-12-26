@@ -224,6 +224,17 @@ fun chapterSkipTarget(position: Double, delta: Int, chapters: List<AudioChapter>
     return chapters[next].start
 }
 
+/**
+ * Whether playing on from one place to another went over the start of the next chapter. A jump there
+ * is not playing on.
+ */
+fun playedIntoNextChapter(from: Double, to: Double, chapters: List<AudioChapter>): Boolean {
+    if (!(to > from) || !(to - from < 2)) return false
+    val before = chapterIndex(from, chapters) ?: return false
+    val after = chapterIndex(to, chapters) ?: return false
+    return after == before + 1
+}
+
 /** Short right-hand hint for one audiobook row on the Audiobooks menu. */
 fun audiobookRowHint(book: Audiobook, bookmark: AudiobookBookmark?): String {
     if (bookmark?.finished == true) return "Finished"

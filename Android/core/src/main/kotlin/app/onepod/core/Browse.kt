@@ -118,6 +118,17 @@ internal fun <T> sortedByName(items: List<T>, name: (T) -> String): List<T> {
     return items.indices.sortedWith { lhs, rhs -> scalarCompare(keys[lhs], keys[rhs]) }.map { items[it] }
 }
 
+/**
+ * The letter a name is found under in a list sorted by `sortName`: "B" for The Beatles, and "#" for
+ * one that starts with a digit or a sign.
+ */
+fun indexLetter(name: String): String {
+    val first = CharacterView.of(sortName(name)).prefix(1)
+    // Swift's `Character.isLetter`: the first scalar is alphabetic.
+    if (first.isEmpty() || !Character.isAlphabetic(first.codePointAt(0))) return "#"
+    return CharacterView.of(first.uppercase(Locale.ROOT)).prefix(1)
+}
+
 /** Album artists that mean "several artists". */
 private val variousArtists: Set<String> = setOf("various artists", "various", "va", "verschiedene interpreten", "artistes divers", "varios artistas")
 

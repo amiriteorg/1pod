@@ -9,8 +9,8 @@ import kotlin.math.truncate
 
 // Ported from Native/OnePodCore/Sources/OnePodCore/WheelGesture.swift. Angles are radians,
 // measured as atan2 measures them, so a quarter turn clockwise on screen is +π/2. The stateful
-// helpers here (WheelGesture, WheelSession, TiltFilter) are each kept by one owner, so they are
-// classes with their own state where Swift has structs.
+// helpers here (WheelGesture, WheelSpin, WheelSession, TiltFilter) are each kept by one owner, so
+// they are classes with their own state where Swift has structs.
 
 
 
@@ -61,6 +61,53 @@ class WheelGesture(angle: Double) {
             if (abs(ratio - nearest) < 1e-9) return nearest.toInt()
             return ratio.toInt()
         }
+    }
+}
+
+/**
+ * How far a turn of the wheel goes through a long list. Turned slowly, a step is a row. Kept
+ * turning fast, each step takes more and more rows, so the far end of a few thousand songs is some
+ * turns away and not hundreds. Slowing down, turning back or resting gives the single rows back.
+ */
+class WheelSpin {
+    /** Rows a step takes now. Above one the list is running. */
+    var stride = 1
+        private set
+
+    /** Steps turned fast, all one way. A Long, as its square is taken and Swift's Int has 64 bits. */
+    private var run = 0L
+    private var direction = 0
+    private var pace = 0.0
+    private var last: Double? = null
+
+    /** The rows some steps move through a list of [count], at a time in seconds that only goes up. */
+    fun rows(steps: Int, count: Int, at: Double): Int {
+        if (steps == 0) return 0
+        val gap = last?.let { at - it } ?: Double.POSITIVE_INFINITY
+        last = at
+        if (gap > rest || steps.sign != direction) {
+            run = 0
+            pace = 0.0
+        } else {
+            // Steps come unevenly, so the pace is taken over the last few.
+            pace += (abs(steps) / swiftMax(gap, 0.004) - pace) * 0.4
+            run = if (pace >= fast) run + abs(steps) else run / 3
+        }
+        direction = steps.sign
+        val most = minOf(maxOf(count / 100, 2), 40)
+        stride = if (count > longList) minOf(most.toLong(), 1 + run * run / 300).toInt() else 1
+        return steps * stride
+    }
+
+    companion object {
+        /** Lists of up to this many rows always move a row a step. */
+        const val longList = 40
+
+        /** Steps a second from which the wheel counts as spinning: about half a turn. */
+        internal const val fast = 13.0
+
+        /** Seconds without a step after which it is at rest. */
+        internal const val rest = 0.35
     }
 }
 

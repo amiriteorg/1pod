@@ -205,6 +205,25 @@ class PlaybackController(val engine: PlaybackEngine) {
     }
 
     /**
+     * The file that will follow when the song playing has ended, as `advanceAfterEnd` chooses it, so
+     * it can be made ready and start without a gap. Null when nothing follows, and when the same
+     * song does: that one is only started over.
+     */
+    fun following(tracks: List<Track>, url: (Track) -> String?, repeatMode: RepeatMode = RepeatMode.off): String? {
+        val track = track
+        if (repeatMode == RepeatMode.one || track == null) return null
+        val index = place(tracks) ?: return null
+        for (step in 1..tracks.size) {
+            if (repeatMode == RepeatMode.off && index + step >= tracks.size) return null
+            val next = tracks[(index + step) % tracks.size]
+            if (!next.available) continue
+            val file = url(next) ?: continue
+            return if (next.id == track.id) null else file
+        }
+        return null
+    }
+
+    /**
      * Loads the track a checkpoint names at its place, paused. Only a file or a track of the
      * phone's own music library is restored; nothing is fetched at launch.
      *

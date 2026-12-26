@@ -404,6 +404,23 @@ fun distinctAlbumSongs(songs: List<ServerSong>): List<ServerSong> {
     return kept
 }
 
+/** What a search on the server found, the best first in each. */
+data class ServerFinds(
+    val artists: List<ServerArtist> = emptyList(),
+    val albums: List<ServerAlbum> = emptyList(),
+    val songs: List<ServerSong> = emptyList(),
+)
+
+fun parseServerSearch(data: ByteArray): ServerResult<ServerFinds> = open(data) { body ->
+    val found = body.requiredObject("searchResult3")
+    // A song kept in two folders is found twice, and is listed once, as in its album.
+    ServerFinds(
+        artists = (found.optionalArray("artist")?.map(::artistBody) ?: emptyList()).mapNotNull { it.value },
+        albums = (found.optionalArray("album")?.map(::albumBody) ?: emptyList()).mapNotNull { it.value },
+        songs = distinctAlbumSongs((found.optionalArray("song")?.map(::songBody) ?: emptyList()).mapNotNull { it.value }),
+    )
+}
+
 fun parseServerPlaylists(data: ByteArray): ServerResult<List<ServerPlaylist>> = open(data) { body ->
     val entries = body.requiredObject("playlists").optionalArray("playlist")?.map { element ->
         val entry = element.asObject()
