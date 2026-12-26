@@ -57,10 +57,18 @@ final class Extras {
         case .camera:
             camera.stop()
         case .snake:
-            if snake.phase == .running { snake.phase = .paused }
+            pause()
             stopGame()
         case .photos, .clock:
             break
+        }
+    }
+
+    /// The player is not on screen any more. A game that is running waits.
+    func pause() {
+        if snake.phase == .running {
+            snake.phase = .paused
+            stopGame()
         }
     }
 
@@ -207,6 +215,7 @@ final class CameraFeed: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
 
     func start() {
         wanted = true
+        zoom = 1
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
             configure()
@@ -304,6 +313,11 @@ final class CameraFeed: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
             }
             session.commitConfiguration()
             if !session.isRunning { session.startRunning() }
+            // The camera keeps the zoom it was left at. The finder starts at 1×, so it does as well.
+            if (try? device.lockForConfiguration()) != nil {
+                device.videoZoomFactor = 1
+                device.unlockForConfiguration()
+            }
             DispatchQueue.main.async {
                 guard self.wanted else { return }
                 self.device = device
