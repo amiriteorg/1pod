@@ -61,6 +61,9 @@ public func podcastSearchURL(term: String) -> URL? {
         URLQueryItem(name: "limit", value: "25"),
         URLQueryItem(name: "term", value: trimmed),
     ]
+    // A plus sign means a space in a query, so a real one is written out.
+    let query = parts?.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+    parts?.percentEncodedQuery = query
     return parts?.url
 }
 
@@ -92,6 +95,8 @@ public func parsePodcastSearch(_ data: Data) throws -> [PodcastShow] {
 public func secureURL(_ url: URL) -> URL {
     guard url.scheme?.lowercased() == "http", var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
     parts.scheme = "https"
+    // Port 80 is plain HTTP's own. Nothing answers HTTPS there.
+    if parts.port == 80 { parts.port = nil }
     return parts.url ?? url
 }
 
@@ -115,25 +120,184 @@ public struct PodcastFeed: Equatable, Sendable {
 
 /// Reads an RSS feed. Items without an audio enclosure are skipped. Newest first, capped at `limit`.
 public func parsePodcastFeed(_ data: Data, limit: Int = 60) -> PodcastFeed {
-    let reader = FeedReader()
-    let parser = XMLParser(data: data)
-    parser.delegate = reader
-    parser.parse()
-    let sorted = reader.episodes.enumerated().sorted { lhs, rhs in
-        switch (lhs.element.published, rhs.element.published) {
-        case let (a?, b?) where a != b: return a > b
-        default: return lhs.offset < rhs.offset
-        }
-    }.map(\.element)
+    var reader = FeedReader()
+    // The parser stops at the first mistake, and many feeds have one. They are read again, mended.
+    if !reader.read(data) {
+        let second = FeedReader()
+        second.read(mendedFeed(data))
+        if second.episodes.count >= reader.episodes.count { reader = second }
+    }
+    // An episode with no date goes where it stands in the feed: with the one before it.
+    var date = reader.episodes.lazy.compactMap(\.published).first ?? .distantPast
+    let sorted = reader.episodes.enumerated().map { place, episode -> (date: Date, place: Int, episode: PodcastEpisode) in
+        date = episode.published ?? date
+        return (date, place, episode)
+    }.sorted { lhs, rhs in
+        lhs.date != rhs.date ? lhs.date > rhs.date : lhs.place < rhs.place
+    }.map(\.episode)
     return PodcastFeed(title: reader.title, author: reader.author, artwork: reader.artwork, episodes: Array(sorted.prefix(max(0, limit))))
 }
 
-/// `1:02:03`, `62:03`, or a bare count of seconds.
+/// `1:02:03`, `62:03`, or a bare count of seconds. Nil for anything longer than some months.
 public func podcastDuration(_ text: String) -> TimeInterval? {
-    let parts = text.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":").map { Double($0) }
+    let parts = text.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":").map { part in
+        // Digits and a point only: Double also reads "inf", "nan" and "0x10".
+        part.allSatisfy { ("0"..."9").contains($0) || $0 == "." } ? Double(part) : nil
+    }
     guard !parts.isEmpty, parts.count <= 3, !parts.contains(where: { $0 == nil }) else { return nil }
     let total = parts.compactMap { $0 }.reduce(0) { $0 * 60 + $1 }
-    return total > 0 ? total : nil
+    return total > 0 && total < 10_000_000 ? total : nil
+}
+
+/// A date as feeds write it: "Mon, 05 Jan 2026 08:00:00 GMT", with or without the day of the week
+/// and the seconds, with a year of two digits, with a zone by name or by hours, or "2026-01-05T08:00:00Z".
+/// No zone means UTC. Read by hand, as a date formatter takes one exact shape at a time.
+public func podcastDate(_ text: String) -> Date? {
+    let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    if clean.first?.isNumber == true, let dash = clean.firstIndex(of: "-"), clean.distance(from: clean.startIndex, to: dash) == 4 {
+        return isoDate(clean)
+    }
+    // Past the day of the week.
+    let rest = clean.firstIndex(of: ",").map { clean[clean.index(after: $0)...] } ?? clean[...]
+    let words = rest.split(whereSeparator: \.isWhitespace).map(String.init)
+    let months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+    guard words.count >= 3, let day = Int(words[0]), let month = months.firstIndex(of: String(words[1].lowercased().prefix(3))),
+          var year = Int(words[2]), year >= 0 else { return nil }
+    if words[2].count == 2 { year += year < 70 ? 2000 : 1900 }
+    let clock = words.count > 3 ? clockSeconds(words[3]) : 0
+    let zone = words.count > 4 ? zoneSeconds(words[4]) : 0
+    guard let clock, let zone else { return nil }
+    return date(year: year, month: month + 1, day: day, seconds: clock - zone)
+}
+
+/// "2026-01-05", alone or with "T08:00:00", a fraction and a zone.
+private func isoDate(_ text: String) -> Date? {
+    let halves = text.split(maxSplits: 1, whereSeparator: { $0 == "T" || $0 == "t" || $0 == " " }).map(String.init)
+    let days = halves[0].split(separator: "-").map { Int($0) }
+    guard days.count == 3, let year = days[0], let month = days[1], let day = days[2] else { return nil }
+    guard halves.count > 1 else { return date(year: year, month: month, day: day, seconds: 0) }
+    let time = halves[1].trimmingCharacters(in: .whitespaces)
+    let mark = time.firstIndex { !$0.isNumber && $0 != ":" && $0 != "." } ?? time.endIndex
+    guard let clock = clockSeconds(String(time[..<mark])),
+          let zone = mark == time.endIndex ? 0 : zoneSeconds(time[mark...].trimmingCharacters(in: .whitespaces)) else { return nil }
+    return date(year: year, month: month, day: day, seconds: clock - zone)
+}
+
+/// "08:00" or "08:00:30", the fraction of a second left off.
+private func clockSeconds(_ text: String) -> Int? {
+    let parts = text.split(separator: ":").map { Int($0.prefix { $0 != "." }) }
+    guard (2...3).contains(parts.count), let hour = parts[0], let minute = parts[1], let second = parts.count == 3 ? parts[2] : 0,
+          (0..<24).contains(hour), (0..<60).contains(minute), (0...60).contains(second) else { return nil }
+    return hour * 3600 + minute * 60 + second
+}
+
+/// How far a zone is ahead of UTC. One that is not known counts as UTC: the day matters more than the hour.
+private func zoneSeconds(_ text: String) -> Int? {
+    if let sign = text.first, sign == "+" || sign == "-" {
+        let digits = text.dropFirst().filter { $0 != ":" }
+        guard digits.count == 4 || digits.count == 2, let value = Int(digits) else { return nil }
+        let seconds = digits.count == 2 ? value * 3600 : (value / 100) * 3600 + (value % 100) * 60
+        return sign == "-" ? -seconds : seconds
+    }
+    let hours = ["EST": -5, "EDT": -4, "CST": -6, "CDT": -5, "MST": -7, "MDT": -6, "PST": -8, "PDT": -7, "BST": 1, "CET": 1, "CEST": 2, "EET": 2, "EEST": 3, "JST": 9, "AEST": 10, "AEDT": 11]
+    return (hours[text.uppercased()] ?? 0) * 3600
+}
+
+private func date(year: Int, month: Int, day: Int, seconds: Int) -> Date? {
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    let lengths = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    guard (1900...9999).contains(year), (1...12).contains(month), (1...lengths[month - 1]).contains(day) else { return nil }
+    // Days since 1970, counting years from March so the leap day comes last.
+    let shifted = month <= 2 ? year - 1 : year
+    let era = shifted / 400
+    let ofEra = shifted - era * 400
+    let ofYear = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1
+    let days = era * 146_097 + ofEra * 365 + ofEra / 4 - ofEra / 100 + ofYear - 719_468
+    return Date(timeIntervalSince1970: TimeInterval(days * 86_400 + seconds))
+}
+
+/// The names web pages use for signs, and XML does not know.
+private let entityNames: [String: UInt32] = [
+    "amp": 38, "lt": 60, "gt": 62, "quot": 34, "apos": 39, "nbsp": 160, "iexcl": 161, "cent": 162, "pound": 163, "yen": 165, "sect": 167,
+    "copy": 169, "laquo": 171, "reg": 174, "deg": 176, "plusmn": 177, "middot": 183, "raquo": 187, "frac12": 189, "iquest": 191,
+    "Agrave": 192, "Aacute": 193, "Acirc": 194, "Atilde": 195, "Auml": 196, "Aring": 197, "AElig": 198, "Ccedil": 199, "Egrave": 200,
+    "Eacute": 201, "Ecirc": 202, "Euml": 203, "Iacute": 205, "Icirc": 206, "Iuml": 207, "Ntilde": 209, "Oacute": 211, "Ocirc": 212,
+    "Otilde": 213, "Ouml": 214, "times": 215, "Oslash": 216, "Uacute": 218, "Ucirc": 219, "Uuml": 220, "szlig": 223, "agrave": 224,
+    "aacute": 225, "acirc": 226, "atilde": 227, "auml": 228, "aring": 229, "aelig": 230, "ccedil": 231, "egrave": 232, "eacute": 233,
+    "ecirc": 234, "euml": 235, "igrave": 236, "iacute": 237, "icirc": 238, "iuml": 239, "ntilde": 241, "ograve": 242, "oacute": 243,
+    "ocirc": 244, "otilde": 245, "ouml": 246, "oslash": 248, "ugrave": 249, "uacute": 250, "ucirc": 251, "uuml": 252, "yacute": 253,
+    "ndash": 8211, "mdash": 8212, "lsquo": 8216, "rsquo": 8217, "sbquo": 8218, "ldquo": 8220, "rdquo": 8221, "bdquo": 8222,
+    "bull": 8226, "hellip": 8230, "euro": 8364, "trade": 8482,
+]
+
+/// The sign an entity stands for, given what is between "&" and ";". Nil when it stands for none,
+/// or for one that text cannot hold.
+private func entityScalar(_ name: String) -> Unicode.Scalar? {
+    if name.hasPrefix("#") {
+        let digits = name.dropFirst()
+        let value = digits.first == "x" || digits.first == "X" ? UInt32(digits.dropFirst(), radix: 16) : UInt32(digits)
+        guard let value, value >= 32 || value == 9 || value == 10 || value == 13 else { return nil }
+        return Unicode.Scalar(value)
+    }
+    return entityNames[name].flatMap(Unicode.Scalar.init)
+}
+
+/// Text with its entities read. Titles often carry them a second time, or inside CDATA, where XML
+/// leaves them as they are.
+func decodedEntities(_ text: String) -> String {
+    guard text.contains("&") else { return text }
+    var result = ""
+    var rest = text[...]
+    while let start = rest.firstIndex(of: "&") {
+        result += rest[..<start]
+        let after = rest[rest.index(after: start)...]
+        if let end = after.prefix(10).firstIndex(of: ";"), let scalar = entityScalar(String(after[..<end])) {
+            result.unicodeScalars.append(scalar)
+            rest = after[after.index(after: end)...]
+        } else {
+            result += "&"
+            rest = after
+        }
+    }
+    return result + rest
+}
+
+/// A feed with the mistakes that stop an XML parser put right: anything before the first tag,
+/// control characters, an "&" on its own, and entities XML has no name for. What stands in CDATA
+/// is left as it is. The bytes are worked on, so any encoding that keeps ASCII as ASCII is fine.
+func mendedFeed(_ data: Data) -> Data {
+    let bytes = [UInt8](data)
+    guard let first = bytes.firstIndex(of: UInt8(ascii: "<")) else { return data }
+    let open = [UInt8]("<![CDATA[".utf8)
+    let close = [UInt8]("]]>".utf8)
+    var mended: [UInt8] = []
+    mended.reserveCapacity(bytes.count + 256)
+    var at = first
+    var quoted = false
+    while at < bytes.count {
+        let byte = bytes[at]
+        if byte < 32, byte != 9, byte != 10, byte != 13 {
+            at += 1
+            continue
+        }
+        if !quoted, byte == UInt8(ascii: "<"), bytes[at...].starts(with: open) { quoted = true }
+        if quoted, byte == UInt8(ascii: "]"), bytes[at...].starts(with: close) { quoted = false }
+        if !quoted, byte == UInt8(ascii: "&") {
+            let name = bytes[(at + 1)...].prefix(10).prefix { $0 != UInt8(ascii: ";") }
+            let end = at + 1 + name.count
+            if end < bytes.count, bytes[end] == UInt8(ascii: ";"), let scalar = entityScalar(String(decoding: name, as: UTF8.self)) {
+                mended += Array("&#\(scalar.value);".utf8)
+                at = end + 1
+            } else {
+                mended += Array("&amp;".utf8)
+                at += 1
+            }
+            continue
+        }
+        mended.append(byte)
+        at += 1
+    }
+    return Data(mended)
 }
 
 private final class FeedReader: NSObject, XMLParserDelegate {
@@ -155,11 +319,12 @@ private final class FeedReader: NSObject, XMLParserDelegate {
         var length: Int64?
     }
 
-    private static let dates: [DateFormatter] = ["EEE, dd MMM yyyy HH:mm:ss Z", "EEE, dd MMM yyyy HH:mm:ss zzz", "dd MMM yyyy HH:mm:ss Z"].map {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = $0
-        return formatter
+    /// False when the parser met something it could not read, and stopped there.
+    @discardableResult
+    func read(_ data: Data) -> Bool {
+        let parser = XMLParser(data: data)
+        parser.delegate = self
+        return parser.parse()
     }
 
     func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?, attributes: [String: String] = [:]) {
@@ -199,7 +364,7 @@ private final class FeedReader: NSObject, XMLParserDelegate {
         }
         if item != nil {
             switch name {
-            case "title": if item?.title.isEmpty == true { item?.title = value }
+            case "title": if item?.title.isEmpty == true { item?.title = decodedEntities(value) }
             case "guid": item?.guid = value
             case "pubDate": item?.date = value
             case "itunes:duration": item?.duration = value
@@ -214,18 +379,17 @@ private final class FeedReader: NSObject, XMLParserDelegate {
         }
         // Channel fields sit two levels down: rss, channel, field. An image block has its own title.
         guard path.count == 3 else { return }
-        if name == "title", title.isEmpty { title = value }
-        if name == "itunes:author", author.isEmpty { author = value }
+        if name == "title", title.isEmpty { title = decodedEntities(value) }
+        if name == "itunes:author", author.isEmpty { author = decodedEntities(value) }
     }
 
     private func finishItem() {
         defer { item = nil }
         guard let draft = item, let audio = draft.audio else { return }
-        let published = Self.dates.lazy.compactMap { $0.date(from: draft.date) }.first
         episodes.append(PodcastEpisode(
             id: draft.guid.isEmpty ? audio.absoluteString : draft.guid,
             title: draft.title.isEmpty ? "Untitled episode" : draft.title,
-            published: published,
+            published: podcastDate(draft.date),
             duration: podcastDuration(draft.duration),
             audio: audio,
             byteLength: draft.length

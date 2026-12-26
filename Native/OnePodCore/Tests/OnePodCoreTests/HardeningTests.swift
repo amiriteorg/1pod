@@ -169,4 +169,66 @@ final class HardeningTests: XCTestCase {
         XCTAssertTrue(try store.storeArtwork(try cover(9), for: TrackID(rawValue: "t1")!, addedAtMillis: 1))
         XCTAssertNotNil(try store.artwork(for: TrackID(rawValue: "t1")!))
     }
+
+    // MARK: Feeds as they are found
+
+    private func feed(_ channel: String, prefix: String = "<?xml version=\"1.0\"?>") -> PodcastFeed {
+        parsePodcastFeed(Data("\(prefix)<rss><channel><title>Show</title>\(channel)</channel></rss>".utf8))
+    }
+
+    private func item(_ title: String, date: String = "", extra: String = "") -> String {
+        "<item><title>\(title)</title><guid>\(title)</guid><pubDate>\(date)</pubDate>\(extra)<enclosure url=\"https://a.example/\(abs(title.hashValue)).mp3\" type=\"audio/mpeg\"/></item>"
+    }
+
+    func testOneMistakeInAFeedDoesNotCutItOff() {
+        XCTAssertEqual(feed(item("A"), prefix: "\n<?xml version=\"1.0\"?>").episodes.map(\.title), ["A"])
+        XCTAssertEqual(feed("<description>Q & A</description>" + item("A")).episodes.map(\.title), ["A"])
+        XCTAssertEqual(feed(item("A") + item("B", extra: "<description>a&nbsp;b &c; \u{0B}d</description>") + item("C")).episodes.map(\.title), ["A", "B", "C"])
+        // What stands in CDATA is not touched, and an address keeps its ampersands.
+        let odd = feed("<description>R&B</description><item><title><![CDATA[Q & A]]></title><enclosure url=\"https://a.example/a.mp3?x=1&amp;y=2\" type=\"audio/mpeg\"/></item>")
+        XCTAssertEqual(odd.episodes.map(\.title), ["Q & A"])
+        XCTAssertEqual(odd.episodes.first?.audio.absoluteString, "https://a.example/a.mp3?x=1&y=2")
+        XCTAssertEqual(parsePodcastFeed(Data("not a feed".utf8)).episodes, [])
+        XCTAssertEqual(parsePodcastFeed(Data()).episodes, [])
+    }
+
+    func testTitlesDoNotShowTheirCodes() {
+        XCTAssertEqual(feed(item("<![CDATA[Don&#8217;t]]>") + item("Tom &amp;amp; Jerry") + item("AT&amp;T &amp;#x2014; caf&amp;eacute;")).episodes.map(\.title), ["Don\u{2019}t", "Tom & Jerry", "AT&T \u{2014} café"])
+        XCTAssertEqual(decodedEntities("a &bogus; b & c &#0; &#99999999;"), "a &bogus; b & c &#0; &#99999999;")
+    }
+
+    func testDatesAsFeedsWriteThem() throws {
+        let eight = try XCTUnwrap(podcastDate("Mon, 05 Jan 2026 08:00:00 GMT"))
+        XCTAssertEqual(eight.timeIntervalSince1970, 1_767_600_000)
+        for same in [
+            "Mon, 05 Jan 2026 08:00 GMT", "Mon, 05 Jan 26 08:00:00 GMT", "5 Jan 2026 08:00:00 +0000", "Mon, 5 January 2026 09:00:00 CET",
+            "Mon, 05 Jan 2026 03:00:00 EST", "Thurs, 05 Jan 2026 08:00:00 UT", "2026-01-05T08:00:00Z", "2026-01-05T09:00:00+01:00", "2026-01-05T08:00:00.250Z",
+            "Mon, 05 Jan 2026 13:30:00 +0530", "  Mon,05  Jan 2026 08:00:00 Z ", "Mon, 05 Jan 2026 08:00:00",
+        ] {
+            XCTAssertEqual(podcastDate(same)?.timeIntervalSince1970.rounded(.down), 1_767_600_000, same)
+        }
+        XCTAssertEqual(podcastDate("2026-01-05")?.timeIntervalSince1970, 1_767_571_200)
+        XCTAssertEqual(podcastDate("Tue, 29 Feb 2028 00:00:00 GMT")?.timeIntervalSince1970, 1_835_395_200)
+        for bad in ["", "yesterday", "Mon, 32 Jan 2026 08:00:00 GMT", "Mon, 05 Foo 2026 08:00:00 GMT", "Mon, 05 Jan 2026 25:00:00 GMT", "2026-13-05T08:00:00Z"] {
+            XCTAssertNil(podcastDate(bad), bad)
+        }
+    }
+
+    func testTheNewestEpisodeComesFirstAndUndatedOnesKeepTheirPlace() {
+        XCTAssertEqual(feed(item("Old", date: "Mon, 05 Jan 2026 08:00 GMT") + item("New", date: "Mon, 12 Jan 2026 08:00 GMT")).episodes.map(\.title), ["New", "Old"])
+        XCTAssertEqual(feed(item("C", date: "Mon, 19 Jan 2026 08:00 GMT") + item("?") + item("B", date: "Mon, 12 Jan 2026 08:00 GMT") + item("A", date: "Mon, 05 Jan 2026 08:00 GMT")).episodes.map(\.title), ["C", "?", "B", "A"])
+        XCTAssertEqual(feed(item("one") + item("two") + item("three")).episodes.map(\.title), ["one", "two", "three"])
+    }
+
+    func testADurationIsANumberOfSecondsAnEpisodeCouldHave() {
+        for bad in ["inf", "nan", "1e400", "0x10", "-5", "", "1:2:3:4", "99999999999999999999", "::"] { XCTAssertNil(podcastDuration(bad), bad) }
+        XCTAssertEqual(podcastDuration("1:02:03"), 3723)
+        XCTAssertEqual(podcastDuration("90.5"), 90.5)
+    }
+
+    func testAddressesKeepTheirMeaning() {
+        XCTAssertEqual(podcastSearchURL(term: "C++")?.absoluteString.hasSuffix("term=C%2B%2B"), true)
+        XCTAssertEqual(secureURL(URL(string: "http://feeds.example.org:80/rss")!).absoluteString, "https://feeds.example.org/rss")
+        XCTAssertEqual(secureURL(URL(string: "http://feeds.example.org:8080/rss")!).absoluteString, "https://feeds.example.org:8080/rss")
+    }
 }
