@@ -70,6 +70,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -82,6 +83,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.onepod.core.ExtraApp
 import app.onepod.core.LCDAccent
 import app.onepod.core.NavCommand
+import app.onepod.core.SleepSetting
+import app.onepod.core.SleepTimer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -96,6 +99,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
@@ -206,7 +210,6 @@ class Extras(root: File, context: Context) {
                     stopwatch.reset()
                     return ExtraFeedback.press
                 }
-                is NavCommand.Wheel -> return ExtraFeedback.none
                 else -> return null
             }
 
@@ -582,15 +585,15 @@ class SnakeGame(seed: ULong = System.currentTimeMillis().toULong(), best: Int = 
 // MARK: Screens
 
 /**
- * An Extras app on the LCD. On the iPhone this reads AppModel for `extras` and the accent; here it
- * is handed them.
+ * An Extras app on the LCD. On the iPhone this reads AppModel for `extras`, the sleep timer and the
+ * accent; here it is handed them.
  */
 @Composable
-fun ExtraScreen(extras: Extras, app: ExtraApp, metrics: LCDMetrics, accent: LCDAccent) {
+fun ExtraScreen(extras: Extras, app: ExtraApp, sleep: SleepTimer, sleepSetting: SleepSetting, metrics: LCDMetrics, accent: LCDAccent) {
     when (app) {
         ExtraApp.camera -> CameraScreen(extras, metrics, accent)
         ExtraApp.photos -> PhotosScreen(extras, metrics)
-        ExtraApp.clock -> ClockScreen(extras, metrics, accent)
+        ExtraApp.clock -> ClockScreen(extras, sleep, sleepSetting, metrics, accent)
         ExtraApp.snake -> SnakeScreen(extras.snake, metrics, accent)
     }
 }
@@ -773,7 +776,7 @@ private fun decodePhoto(file: File, longest: Int): ImageBitmap? = runCatching {
 }.getOrNull()
 
 @Composable
-private fun ClockScreen(extras: Extras, metrics: LCDMetrics, accent: LCDAccent) {
+private fun ClockScreen(extras: Extras, sleep: SleepTimer, sleepSetting: SleepSetting, metrics: LCDMetrics, accent: LCDAccent) {
     val m = metrics
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val running = extras.stopwatch.running
@@ -814,22 +817,32 @@ private fun ClockScreen(extras: Extras, metrics: LCDMetrics, accent: LCDAccent) 
             }
             BasicText(day, style = m.lcd(14 * m.unit, strong = false).copy(color = Theme.lcdSecondary))
             Spacer(Modifier.weight(1f))
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .height((m.row * 0.82f).toDp())
-                    .background(Theme.lcdTitle.copy(alpha = 0.7f))
-                    .drawBehind { drawRect(Theme.lcdRule, size = Size(size.width, m.points(1f))) }
-                    .padding(horizontal = (12 * m.unit).toDp()),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                BasicText("Stopwatch", style = m.lcd(13 * m.unit).copy(color = Theme.lcdInk))
-                Spacer(Modifier.weight(1f))
-                BasicText(
-                    lap(extras.stopwatch.elapsed(now)),
-                    style = m.lcd(17 * m.unit).monospacedDigit().copy(color = if (running) Theme.selection(accent) else Theme.lcdInk),
-                )
+            Column {
+                // The time left, or the setting while there is none to count.
+                val left = sleep.left(now)?.let { clock(ceil(it)) } ?: sleepSetting.title
+                ClockLine("Sleep timer", left, on = sleepSetting != SleepSetting.off, m, accent)
+                ClockLine("Stopwatch", lap(extras.stopwatch.elapsed(now)), on = running, m, accent)
             }
+        }
+    }
+}
+
+@Composable
+private fun ClockLine(name: String, value: String, on: Boolean, m: LCDMetrics, accent: LCDAccent) {
+    with(m.density) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height((m.row * 0.82f).toDp())
+                .background(Theme.lcdTitle.copy(alpha = 0.7f))
+                .drawBehind { drawRect(Theme.lcdRule, size = Size(size.width, m.points(1f))) }
+                .padding(horizontal = (12 * m.unit).toDp())
+                .semantics(mergeDescendants = true) {},
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BasicText(name, style = m.lcd(13 * m.unit).copy(color = Theme.lcdInk))
+            Spacer(Modifier.weight(1f))
+            BasicText(value, style = m.lcd(17 * m.unit).monospacedDigit().copy(color = if (on) Theme.selection(accent) else Theme.lcdInk))
         }
     }
 }

@@ -57,6 +57,14 @@ class MediaEngine(context: Context) : PlaybackEngine {
     var failed: Boolean = false
         private set
 
+    /** How loud, under the phone's own volume: 1 is as recorded. */
+    var level: Float = 1f
+        set(value) {
+            if (value == field) return
+            field = value
+            player?.volume = value
+        }
+
     /** The service's player, while the service is there. */
     private var player: ExoPlayer? = null
     /** Play was asked for. Kept so a player that arrives later starts playing. */
@@ -264,6 +272,7 @@ class MediaEngine(context: Context) : PlaybackEngine {
         player = exo
         exo.addListener(listener)
         exo.setPlaybackSpeed(playbackRate)
+        exo.volume = level
         val url = loadedURL
         if (url != null) {
             open(exo, url, at = ((pinnedPosition ?: 0.0) * 1000).toLong())

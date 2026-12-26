@@ -81,6 +81,8 @@ import app.onepod.core.ServerStation
 import app.onepod.core.SessionAction
 import app.onepod.core.SessionCommand
 import app.onepod.core.ShuffleMode
+import app.onepod.core.SleepSetting
+import app.onepod.core.SleepTimer
 import app.onepod.core.SmartPlaylist
 import app.onepod.core.SongCopies
 import app.onepod.core.SongIndex
@@ -119,6 +121,7 @@ import app.onepod.core.menuRows
 import app.onepod.core.newScratchFolder
 import app.onepod.core.nowPlayingInfo
 import app.onepod.core.playOrder
+import app.onepod.core.playedIntoNextChapter
 import app.onepod.core.playlistsRows
 import app.onepod.core.readMP4Chapters
 import app.onepod.core.readTags
@@ -410,6 +413,14 @@ class AppModel(context: Context) {
     private val audioDirectory: File
     private val session = PlaybackSession()
     private var seekIdle: Job? = null
+    val sleep = SleepTimer()
+
+    /** What the sleep timer is set to, for the views. The timer itself is not seen to change. */
+    var sleepSetting by mutableStateOf(SleepSetting.off)
+        private set
+
+    /** Steps of the wheel that have not made a whole step of the timer yet. */
+    private var sleepDebt = 0
     private val spin = WheelSpin()
 
     /** The letter a list running under the wheel is at. */
@@ -627,6 +638,8 @@ class AppModel(context: Context) {
         engine.onStreamTitle = { title ->
             val said = (title ?: "").trim()
             if (said != radioTitle) {
+                // A station does not end, but its song has when it names the next.
+                if (said.isNotEmpty() && radioTitle.isNotEmpty() && sleepAfterTrack()) remotePause()
                 radioTitle = if (playback.track?.id?.isRadio == true || title == null) said else ""
                 publishNowPlaying()
             }
@@ -783,8 +796,12 @@ class AppModel(context: Context) {
     }
 
     fun send(command: NavCommand) {
-        // An open Extras app reads the wheel itself. MENU and play or pause still reach the player.
         val open = navigation.page
+        if (open is Page.Extra && open.app == ExtraApp.clock && command is NavCommand.Wheel) {
+            turnSleep(command.steps)
+            return
+        }
+        // An open Extras app reads the wheel itself. MENU and play or pause still reach the player.
         if (open is Page.Extra) {
             val feedback = extras.handle(open.app, command)
             if (feedback != null) {
@@ -921,6 +938,60 @@ class AppModel(context: Context) {
         letterIdle = task {
             delay(600)
             letter = null
+        }
+    }
+
+    // MARK: Sleep timer
+
+    private fun setSleep(setting: SleepSetting) {
+        sleep.set(setting, System.currentTimeMillis())
+        sleepSetting = setting
+    }
+
+    /** True when the song that ended was to be the last. The timer is off again then. */
+    private fun sleepAfterTrack(): Boolean {
+        val last = sleep.trackEnded()
+        sleepSetting = sleep.setting
+        return last
+    }
+
+    /** The wheel on Extras › Clock: two steps go on to the next setting, and the time starts again. */
+    private fun turnSleep(steps: Int) {
+        sleepDebt += steps
+        val by = sleepDebt / 2
+        if (by == 0) return
+        sleepDebt -= by * 2
+        val next = sleep.setting.stepped(by)
+        if (next == sleep.setting) {
+            sleepDebt = 0
+            feel(ExtraFeedback.bump)
+            return
+        }
+        setSleep(next)
+        feel(ExtraFeedback.tick)
+    }
+
+    /**
+     * Follows the timer as the sound moves: goes quiet over its last seconds, then stops the music.
+     * `went` is whether it was playing before now. A timer that ran out while nothing played is only
+     * put away, so it does not stop what is started the next day.
+     */
+    private fun followSleep(playing: Boolean, went: Boolean, position: Double) {
+        if (!playing) return
+        val now = System.currentTimeMillis()
+        if (sleep.isDue(now)) {
+            setSleep(SleepSetting.off)
+            // The level stays down until something plays again, so nothing is heard of the stop.
+            if (went) {
+                remotePause()
+                return
+            }
+        }
+        engine.level = sleep.level(now).toFloat()
+        // For a book in one file, the song that ends is the chapter.
+        if (sleep.setting == SleepSetting.endOfTrack && went) {
+            val chapters = playback.track?.let { chaptersCache[it.id] } ?: return
+            if (playedIntoNextChapter(elapsed, position, chapters) && sleepAfterTrack()) remotePause()
         }
     }
 
@@ -1863,6 +1934,7 @@ class AppModel(context: Context) {
         data class AskDeletePlaylist(val id: String) : SongAction
         data class MarkPlayed(val played: Boolean) : SongAction
         data class MarkFinished(val finished: Boolean) : SongAction
+        data object CycleSleep : SongAction
         data object Confirm : SongAction
         data object Cancel : SongAction
     }
@@ -1951,6 +2023,8 @@ class AppModel(context: Context) {
             val finished = bookmarks[audiobookKey(held.first()).storageKey]?.finished == true
             entries.add(Entry(LCDRow(title = if (finished) "Mark as Not Finished" else "Mark as Finished"), SongAction.MarkFinished(!finished)))
         }
+        // Opened on Now Playing, the menu is also about how long it plays.
+        if (from is Page.NowPlaying) entries.add(Entry(LCDRow(title = "Sleep Timer", hint = sleepSetting.title), SongAction.CycleSleep))
         if (held.all(::deletable)) {
             val title = if (held.size == 1) "Delete from Phone" else if (book) "Delete Book from Phone" else "Delete Album from Phone"
             entries.add(Entry(LCDRow(title = title), SongAction.AskDelete))
@@ -2037,6 +2111,7 @@ class AppModel(context: Context) {
                 saveResumePoints()
                 leaveMenu()
             }
+            SongAction.CycleSleep -> setSleep(sleep.setting.next)
             is SongAction.MarkFinished -> {
                 heldTracks.firstOrNull()?.let { first ->
                     if (action.finished) {
@@ -3232,6 +3307,7 @@ class AppModel(context: Context) {
             else -> "LOCAL"
         }
         if (from != source) source = from
+        followSleep(playback.engine.isPlaying, went = isPlaying, position = playback.engine.position)
         val playing = playback.engine.isPlaying
         val position = playback.engine.position
         val length = if (playback.engine.duration > 0) playback.engine.duration else expectedDuration()
@@ -3711,6 +3787,9 @@ class AppModel(context: Context) {
             resumePoints = resumePoints.finished(endedTrack.id, System.currentTimeMillis())
             saveResumePoints()
         }
+        // The timer waited for this song. The next is made ready, unheard, for whenever Play is pressed.
+        val wasLast = sleepAfterTrack()
+        if (wasLast) engine.level = 0f
         val ended = Pair(playback.track?.id, playback.listIndex)
         // Books and episodes are not repeated: one heard to its end is finished.
         val spoken = endedTrack?.let { it.isAudiobook || podcasts.holds(it.id) } ?: false
@@ -3729,6 +3808,7 @@ class AppModel(context: Context) {
         }
         navigation = navigation.copy(selectedTrackID = playback.track?.id ?: navigation.selectedTrackID)
         if (bookEnded && endedTrack != null) finishBook(endedTrack)
+        if (wasLast) playback.pause()
         persistPlayback()
         syncSession()
         publishNowPlaying()

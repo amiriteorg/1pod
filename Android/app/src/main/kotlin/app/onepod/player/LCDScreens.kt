@@ -34,6 +34,7 @@ import app.onepod.core.AudiobookSpeed
 import app.onepod.core.NavCommand
 import app.onepod.core.RepeatMode
 import app.onepod.core.ShuffleMode
+import app.onepod.core.SleepSetting
 import app.onepod.core.Track
 import app.onepod.core.groupAlbums
 import java.util.Locale
@@ -95,6 +96,7 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
@@ -972,6 +974,15 @@ class PlayStateGlyph(val playing: Boolean) {
     }
 }
 
+/** A crescent: a disc with a smaller one taken out of its upper right. */
+class Moon {
+    fun path(rect: Rect): Path {
+        val disc = Path().apply { addOval(rect) }
+        val bite = Path().apply { addOval(Rect(Offset(rect.left + rect.width * 0.34f, rect.top - rect.height * 0.14f), Size(rect.width * 0.8f, rect.height * 0.8f))) }
+        return Path.combine(PathOperation.Difference, disc, bite)
+    }
+}
+
 class Chevron {
     fun path(rect: Rect): Path = Path().apply {
         moveTo(rect.left, rect.top)
@@ -1173,6 +1184,11 @@ private fun TitleBar(model: AppModel, m: LCDMetrics, page: Page) {
                 Canvas(Modifier.size((13 * m.unit).toDp()).semantics { contentDescription = if (playing) "Playing" else "Paused" }) {
                     drawPath(PlayStateGlyph(playing).path(Rect(Offset.Zero, size)), Theme.selection(accent))
                 }
+                if (model.sleepSetting != SleepSetting.off) {
+                    Canvas(Modifier.size((9.5f * m.unit).toDp()).semantics { contentDescription = "Sleep timer on" }) {
+                        drawPath(Moon().path(Rect(Offset.Zero, size)), Theme.lcdSecondary)
+                    }
+                }
                 Spacer(Modifier.weight(1f))
                 if (model.navigation.settings.clicks) {
                     Canvas(Modifier.size((5 * m.unit).toDp()).semantics { contentDescription = "Click sound on" }) {
@@ -1211,7 +1227,7 @@ private fun Screen(model: AppModel, page: Page, m: LCDMetrics, windows: HashMap<
             when (page) {
                 is Page.NowPlaying -> NowPlaying(model, m, page.seekMode)
                 is Page.Shelf -> ShelfScreen(model, m, page.index)
-                is Page.Extra -> ExtraScreen(model.extras, page.app, m, accent)
+                is Page.Extra -> ExtraScreen(model.extras, page.app, model.sleep, model.sleepSetting, m, accent)
                 is Page.PodcastSearch -> {
                     val podcasts = model.podcasts
                     SearchScreen(
