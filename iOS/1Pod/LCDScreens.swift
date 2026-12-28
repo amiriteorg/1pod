@@ -172,6 +172,9 @@ struct LCDScreens: View {
         .overlay(alignment: .bottom) { bannerView(metrics) }
         .overlay { letterView(metrics) }
         .onChange(of: page) { _, new in remember(new, metrics) }
+        // A hold belongs to the page it was made on. Watched from here, as that page has left the
+        // screen by then, and the first touch after its menu was passed over.
+        .onChange(of: page.screen) { _, _ in heldRow = nil }
         .onChange(of: model.notices) { show(model.notice) }
         .onAppear { show(model.notice) }
     }
@@ -384,8 +387,6 @@ struct LCDScreens: View {
                         Spacer(minLength: 0)
                     }
                     .accessibilityElement(children: .contain)
-                    // A hold belongs to the page it was made on.
-                    .onChange(of: model.navigation.page.screen) { _, _ in heldRow = nil }
                     if rows.count > m.rows {
                         ScrollGauge(top: top, visible: m.rows, count: rows.count, accent: model.navigation.settings.lcd)
                             .frame(width: 9 * m.unit)
