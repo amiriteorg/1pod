@@ -1458,5 +1458,5 @@ fun AboutScreen(metrics: LCDMetrics) {
 
 @Composable
 private fun AboutLine(text: String, m: LCDMetrics, ink: Boolean = false) {
-    BasicText(text, style = m.lcd(10.5f * m.unit, strong = false).copy(color = if (ink) Theme.lcdInk else Theme.lcdSecondary))
+    BasicText(text, style = m.lcd(10f * m.unit, strong = false).copy(color = if (ink) Theme.lcdInk else Theme.lcdSecondary))
 }
