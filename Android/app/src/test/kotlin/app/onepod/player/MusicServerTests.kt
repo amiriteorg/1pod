@@ -1,5 +1,6 @@
 package app.onepod.player
 
+import app.onepod.core.ServerKind
 import app.onepod.core.ServerPlace
 import app.onepod.core.ServerSong
 import com.sun.net.httpserver.HttpExchange
@@ -47,7 +48,10 @@ class MusicServerTests {
         TestWeb.reset()
     }
 
-    private fun music(): MusicServer = MusicServer(cache, ServerKeychain(keychain), main.scope)
+    /** The pages opened in the browser. */
+    private val opened = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+    private fun music(): MusicServer = MusicServer(cache, ServerKeychain(keychain), main.scope) { opened += it }
 
     private fun signedIn(): MusicServer {
         val music = music()
@@ -70,11 +74,12 @@ class MusicServerTests {
 
         main.run { music.connect(server.base + "/elsewhere", "ann", "s3cret+pass") }
         main.until(what = "the answer") { !music.signingIn }
-        assertEquals("That address answered, but it is not a Navidrome or Subsonic server.", music.note)
+        assertEquals("That address answered, but it is not a Jellyfin, Navidrome or Subsonic server.", music.note)
 
         main.run { music.connect("http://localhost:${server.port}", "ann", "s3cret+pass") }
         assertEquals("The address has to start with https.", music.note)
         main.run { music.connect(server.base, "  ", "s3cret+pass") }
+        main.until(what = "the answer") { !music.signingIn }
         assertEquals("Enter your name and password.", music.note)
 
         main.run { music.connect(server.base, "ann", "s3cret+pass") }
@@ -431,5 +436,149 @@ class MusicServerTests {
             "scrobble" -> ok("")
             else -> error(0, "Unknown view $view")
         }
+    }
+
+    // MARK: Jellyfin and Plex
+
+    private class Den {
+        val requests = java.util.concurrent.CopyOnWriteArrayList<Triple<String, String, String>>()
+    }
+
+    /** A stand-in Jellyfin server, which takes one name and one password. */
+    private fun jellyfin(den: Den) = StandIn { exchange ->
+        val path = exchange.requestURI.path
+        val body = exchange.requestBody.readBytes().toString(Charsets.UTF_8)
+        val login = exchange.requestHeaders.getFirst("Authorization") ?: ""
+        den.requests += Triple(path, login, body)
+        when {
+            path == "/System/Info/Public" -> reply(exchange, 200, """{"ServerName":"Den","ProductName":"Jellyfin Server","Id":"a1"}""".toByteArray(), "application/json")
+            path == "/Users/AuthenticateByName" && body.contains("\"s3cret\"") ->
+                reply(exchange, 200, """{"User":{"Name":"Ann","Id":"u1"},"AccessToken":"key1"}""".toByteArray(), "application/json")
+            path == "/Users/AuthenticateByName" -> reply(exchange, 401)
+            !login.contains("Token=\"key1\"") -> reply(exchange, 401)
+            path == "/Artists/AlbumArtists" -> reply(exchange, 200, """{"Items":[{"Id":"ar1","Name":"Ada","Type":"MusicArtist"}]}""".toByteArray(), "application/json")
+            path == "/Sessions/Logout" -> reply(exchange, 204)
+            else -> reply(exchange, 404)
+        }
+    }
+
+    @Test
+    fun aJellyfinServerIsRecognisedAndGivesAKey() {
+        val den = Den()
+        jellyfin(den).use { jellyfin ->
+            val music = music()
+            main.run { music.connect(jellyfin.base, "ann", "wrong") }
+            main.until(what = "the answer") { !music.signingIn }
+            assertEquals("The name or the password is wrong.", music.note)
+            assertNull(music.account)
+            main.run { music.connect(jellyfin.base, "ann", "s3cret") }
+            main.until(what = "the sign-in") { music.account != null }
+            val account = music.account!!
+            assertEquals(ServerKind.jellyfin, account.kind)
+            assertEquals("key1", account.token)
+            assertEquals(account, ServerKeychain(keychain).load())
+            assertFalse(String(keychain.load("app.1pod.player.musicserver", "account")!!).contains("s3cret"))
+            assertTrue("no other kind of server is asked for", jellyfin.requests.none { it.contains("/rest/") })
+
+            val artists = ServerPlace(ServerPlace.Kind.artists, title = "Artists")
+            main.run { music.list(artists) }
+            main.until(what = "the artists") { music.entries(artists) != null }
+            assertEquals(listOf("Ada"), music.entries(artists)!!.map { (it as ServerEntry.Place).place.title })
+
+            // The key is handed back, and forgotten here whether that works or not.
+            main.run { music.disconnect() }
+            assertNull(ServerKeychain(keychain).load())
+            main.until(what = "the key going back") { den.requests.any { it.first == "/Sessions/Logout" && it.second.contains("key1") } }
+        }
+    }
+
+    /** Plex's own service, with `servers` on the account, signed in to when it is asked the second time. */
+    private fun plex(servers: String) {
+        val asked = AtomicInteger()
+        TestWeb.canned["plex.tv"] = { sent ->
+            val body = when {
+                sent.path == "/api/v2/pins" -> """{"id":7,"code":"abc123","authToken":null}"""
+                sent.path == "/api/v2/pins/7" -> """{"id":7,"code":"abc123","authToken":${if (asked.incrementAndGet() > 1) "\"plexkey\"" else "null"}}"""
+                sent.path == "/api/v2/resources" && sent.header("X-Plex-Token") == "plexkey" -> servers
+                else -> "{}"
+            }
+            TestWeb.Canned(200, body.toByteArray(), "application/json")
+        }
+    }
+
+    private fun attic(id: String) = StandIn { exchange ->
+        val token = exchange.requestHeaders.getFirst("X-Plex-Token")
+        when {
+            exchange.requestURI.path == "/identity" -> reply(exchange, 200, """{"MediaContainer":{"machineIdentifier":"$id"}}""".toByteArray(), "application/json")
+            token != "t-$id" -> reply(exchange, 401)
+            exchange.requestURI.path == "/library/all" ->
+                reply(exchange, 200, """{"MediaContainer":{"Metadata":[{"ratingKey":"1","type":"artist","title":"Ada"}]}}""".toByteArray(), "application/json")
+            else -> reply(exchange, 404)
+        }
+    }
+
+    private fun entry(id: String, name: String, vararg addresses: String) =
+        """{"name":"$name","provides":"server","clientIdentifier":"$id","accessToken":"t-$id","owned":true,"connections":[${addresses.joinToString(",") { """{"uri":"$it","local":true,"relay":false}""" }}]}"""
+
+    @Test
+    fun plexIsSignedInToInTheBrowser() {
+        attic("m1").use { attic ->
+            // An address where another server answers is passed over.
+            attic("m9").use { other ->
+                plex("[" + entry("m1", "Attic", other.base, attic.base) + "]")
+                val music = music()
+                main.run { music.connectPlex() }
+                main.until(what = "the browser") { opened.isNotEmpty() }
+                assertTrue(opened.single().startsWith("https://app.plex.tv/auth#?clientID=") && opened.single().contains("code=abc123"))
+                assertEquals("Finish signing in in your browser, then come back here.", music.note)
+                main.until(what = "the sign-in") { music.account != null }
+                val account = music.account!!
+                assertEquals(ServerKind.plex, account.kind)
+                assertEquals(attic.base, account.server)
+                assertEquals("t-m1", account.token)
+                assertEquals("", music.note)
+                val artists = ServerPlace(ServerPlace.Kind.artists, title = "Artists")
+                main.run { music.list(artists) }
+                main.until(what = "the artists") { music.entries(artists) != null }
+                assertEquals(1, music.entries(artists)!!.size)
+                // The account's own key goes to Plex alone, and no key to a server that is not the one.
+                assertTrue(TestWeb.sent.filter { it.host != "plex.tv" }.none { it.header("X-Plex-Token") == "plexkey" || it.url.contains("plexkey") })
+                assertTrue(TestWeb.sent.filter { it.url.startsWith(other.base) }.all { it.header("X-Plex-Token") == null })
+            }
+        }
+    }
+
+    @Test
+    fun oneOfSeveralPlexServersIsChosen() {
+        attic("m1").use { attic ->
+            plex("[" + entry("m2", "Cellar", "https://localhost:1") + "," + entry("m1", "Attic", attic.base) + "]")
+            val music = music()
+            main.run { music.connectPlex() }
+            main.until(what = "the servers") { music.plexChoices.size == 2 }
+            assertEquals("Choose a server.", music.note)
+            main.until(what = "the rest") { !music.signingIn }
+            main.run { music.choosePlex(music.plexChoices.first { it.name == "Cellar" }) }
+            main.until(what = "the answer") { !music.signingIn }
+            assertEquals("Could not reach Cellar. Is it on, and open to this network?", music.note)
+            assertNull(music.account)
+            main.run { music.choosePlex(music.plexChoices.first { it.name == "Attic" }) }
+            main.until(what = "the sign-in") { music.account != null }
+            assertEquals("Attic", music.account!!.user)
+            assertTrue(music.plexChoices.isEmpty())
+        }
+    }
+
+    @Test
+    fun plexSignInStopsWhenTheSheetIsClosed() {
+        plex("[]")
+        val music = music()
+        main.run { music.connectPlex() }
+        main.until(what = "the browser") { opened.isNotEmpty() }
+        main.run { music.cancelSignIn() }
+        assertFalse(music.signingIn)
+        val asked = TestWeb.sent.size
+        Thread.sleep(2500)
+        assertEquals(asked, TestWeb.sent.size)
+        assertEquals("", music.note)
     }
 }

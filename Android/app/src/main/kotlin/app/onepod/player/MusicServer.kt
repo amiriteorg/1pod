@@ -17,20 +17,28 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import app.onepod.core.Lyrics
 import app.onepod.core.LyricsAnswer
 import app.onepod.core.LyricsCacheEntry
+import app.onepod.core.PlexServer
+import app.onepod.core.PlexService
 import app.onepod.core.ServerAccount
 import app.onepod.core.ServerAlbum
+import app.onepod.core.ServerCall
 import app.onepod.core.ServerFailure
+import app.onepod.core.ServerKind
 import app.onepod.core.ServerPlace
+import app.onepod.core.ServerRequest
 import app.onepod.core.ServerResult
 import app.onepod.core.ServerSong
 import app.onepod.core.ServerStation
 import app.onepod.core.Track
+import app.onepod.core.isJellyfin
 import app.onepod.core.isLyricaHealthy
+import app.onepod.core.isPlexServer
 import app.onepod.core.isStationList
+import app.onepod.core.jellyfinCheckURL
+import app.onepod.core.jellyfinSignInRequest
 import app.onepod.core.lyricaHealthURL
 import app.onepod.core.lyricaRequestURL
 import app.onepod.core.lyricaServerURL
@@ -38,18 +46,23 @@ import app.onepod.core.lyricsCacheEntryIsFresh
 import app.onepod.core.lyricsCacheFileName
 import app.onepod.core.lyricsQuery
 import app.onepod.core.musicServerURL
+import app.onepod.core.parseJellyfinSignIn
 import app.onepod.core.parseLyricaReply
-import app.onepod.core.parseServerAlbum
-import app.onepod.core.parseServerAlbums
-import app.onepod.core.parseServerArtist
-import app.onepod.core.parseServerArtists
+import app.onepod.core.parsePlexPin
+import app.onepod.core.parsePlexServers
 import app.onepod.core.parseServerPing
-import app.onepod.core.parseServerPlaylist
-import app.onepod.core.parseServerPlaylists
-import app.onepod.core.parseServerSearch
 import app.onepod.core.parseServerStations
 import app.onepod.core.parseStationList
+import app.onepod.core.plexIdentityURL
+import app.onepod.core.readServerAlbum
+import app.onepod.core.readServerAlbums
+import app.onepod.core.readServerArtist
+import app.onepod.core.readServerArtists
+import app.onepod.core.readServerPlaylist
+import app.onepod.core.readServerPlaylists
+import app.onepod.core.readServerSearch
 import app.onepod.core.serverCoverURL
+import app.onepod.core.serverRequest
 import app.onepod.core.serverRequestURL
 import app.onepod.core.serverSongURL
 import app.onepod.core.stableName
@@ -63,6 +76,9 @@ import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -78,19 +94,22 @@ sealed interface ServerEntry {
 }
 
 /**
- * The listener's own music server: Navidrome, or anything else that speaks the Subsonic API.
- * The password is turned into the token the API asks for and then let go. The token is kept
- * in the keychain, on this device only. Every request goes to that one server over HTTPS, but
- * one: a radio station on its list is asked for directly, when the listener tunes to it, and
- * nothing about the account goes with that. Every address carries the token, so no request is
- * cached and none sets a cookie. Runs on the main thread.
+ * The listener's own music server: Navidrome or anything else that speaks the Subsonic API,
+ * Jellyfin, or Plex. The password is turned into the token the API asks for, or handed to the
+ * server for a key, and then let go. The token is kept in the keychain, on this device only.
+ * Every request goes to that one server over HTTPS, but two: a radio station on its list is asked
+ * for directly, when the listener tunes to it, and nothing about the account goes with that; and
+ * signing in to Plex goes through plex.tv, as Plex has no other way. An address can carry the
+ * token, so no request is cached and none sets a cookie. Runs on the main thread.
  */
 class MusicServer internal constructor(
     cacheRoot: File,
     private val keychain: ServerKeychain,
     private val scope: CoroutineScope,
+    /** Opens Plex's sign-in page in the phone's browser. */
+    private val openInBrowser: (String) -> Unit,
 ) {
-    constructor(context: Context) : this(context.cacheDir, ServerKeychain(Keychain.of(context)), mainScope())
+    constructor(context: Context) : this(context.cacheDir, ServerKeychain(Keychain.of(context)), mainScope(), browser(context.applicationContext))
 
     var account by mutableStateOf<ServerAccount?>(null)
         private set
@@ -108,6 +127,11 @@ class MusicServer internal constructor(
     /** What the sign-in sheet says under its button. */
     var note by mutableStateOf("")
         private set
+
+    /** The Plex servers to choose from, when the account signed in with has several. */
+    var plexChoices by mutableStateOf<List<PlexServer>>(emptyList())
+        private set
+    private var plexDevice = ""
 
     /** Goes up when a cover arrives, so whatever asked for it draws again. */
     var arrivals by mutableIntStateOf(0)
@@ -147,6 +171,9 @@ class MusicServer internal constructor(
     /** Covers the server did not give: how many times, and when last. Asked again later, each time later. */
     private val coverFailures = HashMap<String, CoverFailure>()
     private var signIn: Job? = null
+
+    /** When a Plex server's addresses were last tried one after another. */
+    private var lastSearch: Long? = null
 
     /**
      * What the listener is looking for on the server, and what it found: the artists, then the
@@ -188,52 +215,195 @@ class MusicServer internal constructor(
             }
             return
         }
-        val made = ServerAccount.of(server, user, password, salt())
-        if (made == null) {
-            note = "Enter your name and password."
-            return
-        }
         signIn?.cancel()
+        plexChoices = emptyList()
         signingIn = true
         val name = hostOf(server) ?: "the server"
         note = "Contacting $name…"
         signIn = scope.launch {
-            try {
-                val url = serverRequestURL(made, "ping")
-                val reply = url?.let { tryOrNull { send(it) } }
+            signingInWhile {
+                // A Jellyfin server says what it is to anyone who asks. Anything else is asked as Navidrome is.
+                val check = jellyfinCheckURL(server)?.let { tryOrNull { send(it) } }
+                if (check != null && isJellyfin(check.body, check.status)) {
+                    signInToJellyfin(server, user, password)
+                    return@signingInWhile
+                }
+                val made = ServerAccount.of(server, user, password, salt())
+                if (made == null) {
+                    note = "Enter your name and password."
+                    return@signingInWhile
+                }
+                val reply = serverRequestURL(made, "ping")?.let { tryOrNull { send(it) } }
                 if (reply == null) {
                     note = "Could not reach $name."
-                    return@launch
+                    return@signingInWhile
                 }
                 val failure = withContext(Dispatchers.Default) { parseServerPing(reply.body) }
-                if (failure != null) {
-                    note = explain(failure, reply.status)
-                    return@launch
-                }
-                keychain.save(made)
-                account = made
-                listings = emptyMap()
-                listed.clear()
-                cutShort.clear()
-                failed = emptyMap()
-                note = ""
-                onAccountChange?.invoke()
-            } finally {
-                // Stopped, or tried again with another address: that attempt says nothing more.
-                if (isActive) signingIn = false
+                if (failure != null) note = explain(failure, reply.status) else take(made)
             }
         }
+    }
+
+    private suspend fun signingInWhile(work: suspend () -> Unit) {
+        try {
+            work()
+        } finally {
+            // Stopped, or tried again with another address: that attempt says nothing more.
+            if (currentCoroutineContext().isActive) signingIn = false
+        }
+    }
+
+    private suspend fun signInToJellyfin(server: String, user: String, password: String) {
+        val device = UUID.randomUUID().toString()
+        val request = jellyfinSignInRequest(server, user, password, device)
+        if (request == null) {
+            note = "Enter your name and password."
+            return
+        }
+        val answer = send(request)
+        if (answer == null) {
+            note = "Could not reach ${hostOf(server) ?: "the server"}."
+            return
+        }
+        when (val made = parseJellyfinSignIn(answer.body, answer.status, server, device)) {
+            is ServerResult.Success -> take(made.value)
+            is ServerResult.Failure -> note = explain(made.failure, answer.status)
+        }
+    }
+
+    /** Signs in on Plex's own page, in the browser. The app is handed a key when that is done. */
+    fun connectPlex() {
+        signIn?.cancel()
+        plexChoices = emptyList()
+        signingIn = true
+        note = "Contacting Plex…"
+        val device = UUID.randomUUID().toString()
+        signIn = scope.launch {
+            signingInWhile {
+                val pin = PlexService.start(device)?.let { send(it) }?.let { parsePlexPin(it.body) }
+                val page = pin?.let { PlexService.page(it.code, device) }
+                val check = pin?.let { PlexService.check(it.id, device) }
+                if (page == null || check == null) {
+                    note = "Could not reach Plex."
+                    return@signingInWhile
+                }
+                note = "Finish signing in in your browser, then come back here."
+                openInBrowser(page)
+                // Plex keeps the sign-in open for half an hour.
+                repeat(800) {
+                    delay(2_000)
+                    val token = send(check)?.let { parsePlexPin(it.body)?.token } ?: return@repeat
+                    choosePlexServer(token, device)
+                    return@signingInWhile
+                }
+                note = "The sign-in timed out. Try again."
+            }
+        }
+    }
+
+    private suspend fun choosePlexServer(token: String, device: String) {
+        note = "Looking for your server…"
+        plexDevice = device
+        val request = PlexService.servers(token, device) ?: return
+        val found = send(request)
+        val servers = found?.let { parsePlexServers(it.body) } ?: emptyList()
+        when (servers.size) {
+            0 -> note = if (found == null) "Could not reach Plex." else "That account has no Plex server."
+            1 -> usePlex(servers[0])
+            else -> {
+                plexChoices = servers
+                note = "Choose a server."
+            }
+        }
+    }
+
+    /** One of several servers was picked in the sheet. */
+    fun choosePlex(server: PlexServer) {
+        signIn?.cancel()
+        signingIn = true
+        signIn = scope.launch { signingInWhile { usePlex(server) } }
+    }
+
+    private suspend fun usePlex(server: PlexServer) {
+        note = "Contacting ${server.name}…"
+        val made = server.account(plexDevice)
+        if (made == null) {
+            note = "${server.name} offers no secure address."
+            return
+        }
+        val address = answering(server.addresses, server.id)
+        if (address == null) {
+            note = "Could not reach ${server.name}. Is it on, and open to this network?"
+            return
+        }
+        take(made.copy(server = address))
+    }
+
+    /** The first of a Plex server's addresses that answers as that server. All are asked at once. */
+    private suspend fun answering(addresses: List<String>, id: String): String? = coroutineScope {
+        val asked = addresses.map { address ->
+            async {
+                val url = plexIdentityURL(address) ?: return@async false
+                val reply = tryOrNull { Requests.data(url, headers = headers + ("Accept" to "application/json"), timeout = 8.0, sameServer = true) }
+                reply != null && isPlexServer(reply.body, reply.status, id)
+            }
+        }
+        val first = addresses.zip(asked).firstOrNull { (_, job) -> job.await() }?.first
+        asked.forEach { it.cancel() }
+        first
+    }
+
+    private fun take(made: ServerAccount) {
+        keychain.save(made)
+        account = made
+        listings = emptyMap()
+        listed.clear()
+        cutShort.clear()
+        failed = emptyMap()
+        plexChoices = emptyList()
+        note = ""
+        onAccountChange?.invoke()
+    }
+
+    // MARK: Requests
+
+    /** One request with what goes with every request here. */
+    private suspend fun send(url: String): WebReply = Requests.data(url, headers = headers, timeout = timeout, sameServer = true)
+
+    private suspend fun send(request: ServerRequest): WebReply? = tryOrNull { Requests.data(request, headers[0], timeout) }
+
+    /**
+     * Asks the server for something. A Plex server that does not answer is looked for at its other
+     * addresses once: at home and away it is reached at different ones.
+     */
+    private suspend fun ask(call: ServerCall): WebReply? {
+        val asked = account ?: return null
+        send(serverRequest(asked, call) ?: return null)?.let { return it }
+        val id = asked.userID
+        val addresses = asked.addresses
+        if (asked.kind != ServerKind.plex || id == null || addresses == null) return null
+        if (lastSearch?.let { now() - it < 20_000 } == true) return null
+        lastSearch = now()
+        val address = answering(addresses, id)
+        if (address == null || account != asked) return null
+        val moved = asked.copy(server = address)
+        keychain.save(moved)
+        account = moved
+        return send(serverRequest(moved, call) ?: return null)
     }
 
     fun cancelSignIn() {
         signIn?.cancel()
         signingIn = false
+        plexChoices = emptyList()
         note = ""
     }
 
     fun disconnect() {
         signIn?.cancel()
         signingIn = false
+        // The key is handed back, where the server takes it. Whether it answers or not, it is gone from here.
+        account?.let { serverRequest(it, ServerCall.SignOut) }?.let { back -> scope.launch { send(back) } }
         keychain.delete()
         account = null
         listings = emptyMap()
@@ -258,8 +428,12 @@ class MusicServer internal constructor(
 
     // MARK: Browsing
 
-    fun entries(place: ServerPlace): List<ServerEntry>? =
-        if (place.kind == ServerPlace.Kind.root) rootEntries else listings[place.key]
+    fun entries(place: ServerPlace): List<ServerEntry>? {
+        if (place.kind != ServerPlace.Kind.root) return listings[place.key]
+        // Only a Subsonic server keeps a list of stations.
+        if (account == null || account?.kind == ServerKind.subsonic) return rootEntries
+        return rootEntries.filterNot { it is ServerEntry.Place && it.place.kind == ServerPlace.Kind.radio }
+    }
 
     /** The songs on an album or playlist page, in its order. */
     fun songs(place: ServerPlace): List<ServerSong> =
@@ -287,7 +461,7 @@ class MusicServer internal constructor(
                 val answer = fetch(place)
                 PageClock.settled()
                 // Signed out, or in to another server, in the meantime.
-                if (account != asked) return@launch
+                if (account?.token != asked?.token) return@launch
                 when (answer) {
                     is ServerResult.Success -> {
                         listings = listings + (place.key to answer.value)
@@ -310,12 +484,7 @@ class MusicServer internal constructor(
     }
 
     private suspend fun fetch(place: ServerPlace): ServerResult<List<ServerEntry>> {
-        val account = account ?: return ServerResult.Failure(ServerFailure.WrongPassword)
-
-        suspend fun ask(view: String, items: List<Pair<String, String>> = emptyList()): ByteArray? {
-            val url = serverRequestURL(account, view, items) ?: return null
-            return tryOrNull { send(url) }?.body
-        }
+        val kind = account?.kind ?: return ServerResult.Failure(ServerFailure.WrongPassword)
 
         fun albums(found: List<ServerAlbum>, hint: (ServerAlbum) -> String): List<ServerEntry> =
             found.map { ServerEntry.Place(ServerPlace(ServerPlace.Kind.album, id = it.id, title = it.name), hint = hint(it), cover = it.cover) }
@@ -325,16 +494,16 @@ class MusicServer internal constructor(
 
         val unreachable = ServerResult.Failure(ServerFailure.Other("Could not reach $host."))
         return when (place.kind) {
-            ServerPlace.Kind.root -> ServerResult.Success(rootEntries)
+            ServerPlace.Kind.root -> ServerResult.Success(entries(ServerPlace.root) ?: emptyList())
             ServerPlace.Kind.artists -> {
-                val data = ask("getArtists") ?: return unreachable
-                read { parseServerArtists(data) }.map { found ->
+                val answer = ask(ServerCall.Artists) ?: return unreachable
+                read { readServerArtists(kind, answer.body, answer.status) }.map { found ->
                     found.map { ServerEntry.Place(ServerPlace(ServerPlace.Kind.artist, id = it.id, title = it.name), hint = "›", cover = null) }
                 }
             }
             ServerPlace.Kind.artist -> {
-                val data = ask("getArtist", listOf("id" to place.id)) ?: return unreachable
-                read { parseServerArtist(data) }.map { found -> albums(found) { it.year?.toString() ?: "›" } }
+                val answer = ask(ServerCall.Artist(place.id)) ?: return unreachable
+                read { readServerArtist(kind, answer.body, answer.status) }.map { found -> albums(found) { it.year?.toString() ?: "›" } }
             }
             ServerPlace.Kind.albums -> {
                 // A–Z is read a page at a time, up to five thousand albums. The other lists are short.
@@ -346,9 +515,9 @@ class MusicServer internal constructor(
                     return ServerResult.Success(albums(found) { it.artist })
                 }
                 for (page in 0 until pages) {
-                    val data = ask("getAlbumList2", listOf("type" to place.id, "size" to size.toString(), "offset" to (page * size).toString()))
+                    val answer = ask(ServerCall.Albums(place.id, size, offset = page * size))
                         ?: return if (found.isEmpty()) unreachable else startOnly()
-                    when (val more = read { parseServerAlbums(data) }) {
+                    when (val more = read { readServerAlbums(kind, answer.body, answer.status) }) {
                         is ServerResult.Success -> {
                             found += more.value
                             if (more.value.size < size) break
@@ -360,22 +529,22 @@ class MusicServer internal constructor(
                 ServerResult.Success(albums(found) { it.artist })
             }
             ServerPlace.Kind.album -> {
-                val data = ask("getAlbum", listOf("id" to place.id)) ?: return unreachable
-                read { parseServerAlbum(data) }.map { songs -> songs.map { ServerEntry.Song(it) } }
+                val answer = ask(ServerCall.Album(place.id)) ?: return unreachable
+                read { readServerAlbum(kind, answer.body, answer.status) }.map { songs -> songs.map { ServerEntry.Song(it) } }
             }
             ServerPlace.Kind.playlists -> {
-                val data = ask("getPlaylists") ?: return unreachable
-                read { parseServerPlaylists(data) }.map { found ->
+                val answer = ask(ServerCall.Playlists) ?: return unreachable
+                read { readServerPlaylists(kind, answer.body, answer.status) }.map { found ->
                     found.map { ServerEntry.Place(ServerPlace(ServerPlace.Kind.playlist, id = it.id, title = it.name), hint = "${it.songCount}", cover = null) }
                 }
             }
             ServerPlace.Kind.radio -> {
-                val data = ask("getInternetRadioStations") ?: return unreachable
-                read { parseServerStations(data) }.map { stations -> stations.map { ServerEntry.Station(it) } }
+                val answer = ask(ServerCall.Stations) ?: return unreachable
+                read { parseServerStations(answer.body) }.map { stations -> stations.map { ServerEntry.Station(it) } }
             }
             ServerPlace.Kind.playlist -> {
-                val data = ask("getPlaylist", listOf("id" to place.id)) ?: return unreachable
-                read { parseServerPlaylist(data) }.map { songs -> songs.map { ServerEntry.Song(it) } }
+                val answer = ask(ServerCall.Playlist(place.id)) ?: return unreachable
+                read { readServerPlaylist(kind, answer.body, answer.status) }.map { songs -> songs.map { ServerEntry.Song(it) } }
             }
         }
     }
@@ -387,12 +556,7 @@ class MusicServer internal constructor(
         searchTask?.cancel()
         val term = trimmingSpaces(query)
         val asked = account
-        val url = if (asked == null || characterCount(term) < 2) {
-            null
-        } else {
-            serverRequestURL(asked, "search3", listOf("query" to term, "artistCount" to "5", "albumCount" to "10", "songCount" to "40"))
-        }
-        if (url == null) {
+        if (asked == null || characterCount(term) < 2) {
             results = emptyList()
             searching = false
             searchNote = ""
@@ -401,8 +565,10 @@ class MusicServer internal constructor(
         searching = true
         searchTask = scope.launch {
             delay(650)
-            val reply = tryOrNull { send(url) }
-            val answer = reply?.let { withContext(Dispatchers.Default) { parseServerSearch(it.body) } }
+            val reply = ask(ServerCall.Search(term))
+            // Signed out, or in to another server, in the meantime. A Plex server may have been found at another address.
+            if (account?.token != asked.token) return@launch
+            val answer = reply?.let { withContext(Dispatchers.Default) { readServerSearch(asked.kind, it.body, it.status) } }
                 ?: ServerResult.Failure(ServerFailure.Other("Could not reach $host."))
             when (answer) {
                 is ServerResult.Success -> {
@@ -466,9 +632,7 @@ class MusicServer internal constructor(
 
     /** Tells the server a song was heard, so its Recently Played and Most Played lists stay true. */
     fun scrobble(song: ServerSong) {
-        val account = account ?: return
-        val url = serverRequestURL(account, "scrobble", listOf("id" to song.id, "submission" to "true")) ?: return
-        scope.launch { tryOrNull { send(url) } }
+        scope.launch { ask(ServerCall.Played(song.id)) }
     }
 
     /**
@@ -585,9 +749,6 @@ class MusicServer internal constructor(
         return destination
     }
 
-    /** One request with what goes with every request here. */
-    private suspend fun send(url: String): WebReply = Requests.data(url, headers = headers, timeout = timeout, sameServer = true)
-
     companion object {
         /** How many covers are asked of the server at once. More would only wait in line there. */
         private const val coverLanes = 4
@@ -627,9 +788,9 @@ class MusicServer internal constructor(
             ServerFailure.NotFound -> "The server did not find that."
             ServerFailure.NotThisKindOfServer ->
                 if (status == 404 || status == 0) {
-                    "That address answered, but it is not a Navidrome or Subsonic server."
+                    "That address answered, but it is not a Jellyfin, Navidrome or Subsonic server."
                 } else {
-                    "That address answered with $status, not as a Navidrome or Subsonic server."
+                    "That address answered with $status, not as a Jellyfin, Navidrome or Subsonic server."
                 }
             is ServerFailure.Other -> failure.message.ifEmpty { "The server could not do that." }
         }
@@ -669,7 +830,8 @@ internal class ServerKeychain(private val keychain: Keychain) {
 /**
  * Typing an address and a password with a click wheel would be unkind, so this one screen is not
  * on the LCD. A dialog over the player, showing what `MusicServer` says. `onConnect` is given the
- * address, the name and the password. `onCancel` stops the sign-in and closes it; `onClose` only
+ * address, the name and the password; `onConnectPlex` signs in on Plex's page instead, and
+ * `onChoosePlex` picks one of an account's servers. `onCancel` stops the sign-in and closes it; `onClose` only
  * closes it, and is called by itself once the listener has signed in, with the password cleared.
  */
 @Composable
@@ -677,14 +839,16 @@ fun ServerSetupSheet(
     signingIn: Boolean,
     note: String,
     account: ServerAccount?,
+    plexChoices: List<PlexServer>,
     onConnect: (String, String, String) -> Unit,
+    onConnectPlex: () -> Unit,
+    onChoosePlex: (PlexServer) -> Unit,
     onCancel: () -> Unit,
     onClose: () -> Unit,
 ) {
     var address by rememberSaveable { mutableStateOf("") }
     var user by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    val addressField = remember { FocusRequester() }
     val userField = remember { FocusRequester() }
     val passwordField = remember { FocusRequester() }
     val connect = { onConnect(address, user, password) }
@@ -693,7 +857,7 @@ fun ServerSetupSheet(
         SheetSection(
             style,
             header = "Server address",
-            footer = "Navidrome, or any server that speaks the Subsonic API. The address has to start with https.",
+            footer = "Jellyfin, Navidrome, or any server that speaks the Subsonic API. The address has to start with https.",
         ) {
             SheetField(
                 style,
@@ -707,7 +871,6 @@ fun ServerSetupSheet(
                     imeAction = ImeAction.Next,
                 ),
                 actions = KeyboardActions(onNext = { runCatching { userField.requestFocus() } }),
-                modifier = Modifier.focusRequester(addressField),
             )
         }
         SheetSection(
@@ -715,53 +878,35 @@ fun ServerSetupSheet(
             header = "Your account on it",
             footer = "1Pod does not keep your password. It keeps the key the server asks for in its place, on this phone only, and talks to this server and no other.",
         ) {
-            SheetField(
-                style,
-                value = user,
-                onValueChange = { user = it },
-                placeholder = "Name",
-                keyboard = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.None,
-                    autoCorrectEnabled = false,
-                    keyboardType = KeyboardType.Text,
-                    imeAction = ImeAction.Next,
-                ),
-                actions = KeyboardActions(onNext = { runCatching { passwordField.requestFocus() } }),
-                modifier = Modifier.focusRequester(userField),
-            )
-            SheetRule(style)
-            SheetField(
-                style,
-                value = password,
-                onValueChange = { password = it },
-                placeholder = "Password",
-                keyboard = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.None,
-                    autoCorrectEnabled = false,
-                    keyboardType = KeyboardType.Password,
-                    imeAction = ImeAction.Go,
-                ),
-                actions = KeyboardActions(onGo = { connect() }),
-                modifier = Modifier.focusRequester(passwordField),
-                hidden = PasswordVisualTransformation(),
-            )
+            LoginFields(style, user, { user = it }, password, { password = it }, userField, passwordField, onGo = connect)
         }
         SheetSection(style, footer = note) {
             SheetButton(
                 style,
                 title = if (signingIn) "Signing in…" else "Sign in",
-                enabled = !signingIn && !isBlankSpaces(address) && user.isNotEmpty() && password.isNotEmpty(),
+                enabled = !signingIn && !isBlankSpaces(address) && user.isNotEmpty(),
                 onClick = connect,
             )
         }
+        if (plexChoices.isEmpty()) {
+            SheetSection(style, header = "Or", footer = "Your browser opens Plex's own page. 1Pod then plays from your Plex server.") {
+                SheetButton(style, title = "Sign in with Plex", enabled = !signingIn, onClick = onConnectPlex)
+            }
+        } else {
+            SheetSection(style, header = "Your Plex servers") {
+                for ((slot, choice) in plexChoices.withIndex()) {
+                    if (slot > 0) SheetRule(style)
+                    SheetButton(style, title = choice.name, enabled = !signingIn) { onChoosePlex(choice) }
+                }
+            }
+        }
     }
-    LaunchedEffect(Unit) { runCatching { addressField.requestFocus() } }
 }
 
 // MARK: Lyrics
 
 /**
- * Lyrics from a Lyrica server the listener runs: Settings › Labs › Lyrics. A song's artist and
+ * Lyrics from a Lyrica server the listener runs: Settings › Advanced › Lyrics. A song's artist and
  * title go to that one server over HTTPS, and nothing else does: only when the listener opens
  * the song's lyrics, and for the song after it in the list, so a change of song finds its words
  * ready. Answers are kept in the app's caches by track id; "none" is believed for a day. Runs on
