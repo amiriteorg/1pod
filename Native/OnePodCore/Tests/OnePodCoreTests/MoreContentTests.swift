@@ -40,6 +40,17 @@ final class MoreContentTests: XCTestCase {
         XCTAssertEqual(linkFileName(url: URL(string: "https://a.org")!, contentType: "audio/mpeg"), "a.org.mp3")
     }
 
+    func testAShowIsFoundFromItsPage() {
+        let page = Data("<!doctype html><html><head><LINK rel='stylesheet' href='a.css'><link title=\"Show\" type=\"application/rss+xml\" rel=\"alternate\" href=\"/feed?a=1&amp;b=2\"/></head>".utf8)
+        XCTAssertEqual(feedLink(inPage: page, at: URL(string: "https://show.org/about/")!)?.absoluteString, "https://show.org/feed?a=1&b=2")
+        XCTAssertNil(feedLink(inPage: Data("<html><link rel=icon href=a>".utf8), at: URL(string: "https://show.org")!))
+        XCTAssertNil(feedLink(inPage: Data("<link type='application/rss+xml' href='javascript:x'><link".utf8), at: URL(string: "https://show.org")!))
+        XCTAssertEqual(sharedShowURL(URL(string: "https://podcasts.apple.com/us/podcast/a-show/id1200361736?i=1000")!)?.absoluteString, "https://itunes.apple.com/lookup?id=1200361736&entity=podcast")
+        for other in ["https://podcasts.apple.com/us/browse", "https://example.org/podcast/id12", "https://podcasts.apple.com/us/podcast/idx1"] {
+            XCTAssertNil(sharedShowURL(URL(string: other)!), other)
+        }
+    }
+
     func testPodcastListsGoOutAndComeBack() {
         let shows = [PodcastShow(feed: "https://a.org/f?x=1&y=2", title: "Salt & \"Sea\"", author: ""), PodcastShow(feed: "https://b.org/f", title: "B", author: "")]
         XCTAssertEqual(parseShowList(showList(shows)).map(\.feed), shows.map(\.feed))
@@ -77,7 +88,13 @@ final class MoreContentTests: XCTestCase {
         XCTAssertEqual(books.host, "archive.org")
         let query = URLComponents(url: books, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "q" }?.value ?? ""
         XCTAssertTrue(query.hasPrefix("collection:librivoxaudio"))
-        XCTAssertTrue(query.contains("title:(moby AND dick AND whale AND or AND x)"), query)
+        XCTAssertTrue(query.contains("AND (title:(moby) OR creator:(moby) OR subject:(moby)) AND (title:(dick)"), query)
+        XCTAssertTrue(query.hasSuffix("(title:(or) OR creator:(or) OR subject:(or)) AND (title:(x) OR creator:(x) OR subject:(x))"), query)
+        func words(_ term: String) -> String { archiveListURL(.books, term: term)?.query(percentEncoded: false) ?? "" }
+        XCTAssertTrue(words("gullivers trav").contains(#"title:(gullivers OR "gulliver's")"#))
+        XCTAssertTrue(words("gullivers trav").contains("title:(trav OR trav*)"), "the word still being typed")
+        XCTAssertTrue(words("O\u{2019}Brien").contains(#"creator:(obrien OR "o'brien" OR obrien*)"#))
+        XCTAssertNil(archiveListURL(.books, term: "' '"))
         XCTAssertNil(archiveListURL(.books, term: "\"()"))
         XCTAssertTrue(archiveListURL(.music)?.absoluteString.contains("stream_only") ?? false)
 
@@ -103,6 +120,13 @@ final class MoreContentTests: XCTestCase {
         XCTAssertEqual(files[0].seconds, 1670)
         XCTAssertEqual(try XCTUnwrap(parseArchiveFiles(reply, shelf: .music)).map(\.name), ["tide_02.mp3"], "music is taken in the better format")
         XCTAssertEqual(parseArchiveFiles(Data(#"{"files":[]}"#.utf8), shelf: .music), [])
+        XCTAssertEqual(archivePictureURL("tide", reply)?.absoluteString, "https://archive.org/download/tide/cover.jpg")
+        let pictures = Data(#"{"files":[{"name":"wave.png","format":"PNG","size":"9"},{"name":"big.jpg","format":"JPEG","size":"99"},{"name":"own.jpg","format":"Item Image","size":"5"}]}"#.utf8)
+        XCTAssertEqual(archivePictureURL("tide", pictures)?.lastPathComponent, "own.jpg")
+        XCTAssertNil(archivePictureURL("tide", Data(#"{"files":[{"name":"wave.png","format":"PNG"}]}"#.utf8)))
+        XCTAssertFalse(isArchiveCover(width: 180, height: 45), "a drawing of the sound")
+        XCTAssertTrue(isArchiveCover(width: 180, height: 130) && isArchiveCover(width: 180, height: 257))
+        XCTAssertFalse(isArchiveCover(width: 0, height: 0))
         let item = ArchiveItem(id: "tide_librivox", title: "The Tide", creator: "Ada Reef")
         XCTAssertEqual(archiveFileURL(item.id, files[0])?.absoluteString, "https://archive.org/download/tide_librivox/tide_02_64kb.mp3")
         XCTAssertNil(archiveFileURL(item.id, ArchiveFile(name: "../x.mp3", title: "", number: 1, seconds: 0, byteLength: 0)))
@@ -115,6 +139,8 @@ final class MoreContentTests: XCTestCase {
 
     func testTheRadioDirectoryAndTheStationsKept() throws {
         XCTAssertTrue(radioListURL(.genre("Hip Hop"))?.absoluteString.contains("tag=hip%20hop") ?? false)
+        XCTAssertTrue(radioListURL(.country("ch"))?.absoluteString.contains("countrycode=CH") ?? false)
+        XCTAssertEqual(RadioList.country("CH").title, "Switzerland")
         XCTAssertEqual(radioSearchURLs(term: " jazz ").count, 2)
         XCTAssertTrue(radioSearchURLs(term: "  ").isEmpty)
         let stations = try XCTUnwrap(parseRadioStations(Data(#"""
@@ -194,6 +220,40 @@ final class MoreContentTests: XCTestCase {
         XCTAssertEqual([5, 60, 1200, 7200, 200_000].map { smartRewind(after: $0) }, [0, 3, 10, 20, 30])
     }
 
+    func testAPlaceThatDidNotMoveKeepsItsTime() {
+        let book = TrackID(rawValue: "book")!
+        let left = bookmarkNoting(nil, track: book, position: 40, duration: 0, atMillis: 1000)
+        let again = bookmarkNoting(left, track: book, position: 40.2, duration: 600, atMillis: 9000)
+        XCTAssertEqual(again.updatedAtMillis, 1000)
+        XCTAssertEqual(again.duration, 600)
+        XCTAssertEqual(bookmarkNoting(left, track: book, position: 41, duration: 600, atMillis: 9000).updatedAtMillis, 9000)
+        XCTAssertEqual(bookmarkNoting(left, track: TrackID(rawValue: "next")!, position: 40, duration: 600, atMillis: 9000).updatedAtMillis, 9000)
+        var points = ResumePoints()
+        points.note(book, position: 0, duration: 600, atMillis: 1000)
+        points.note(book, position: 0.1, duration: 600, atMillis: 9000)
+        XCTAssertEqual(points.points["book"]?.updatedMillis, 1000)
+        points.note(book, position: 30, duration: 600, atMillis: 9000)
+        XCTAssertEqual(points.points["book"]?.updatedMillis, 9000)
+    }
+
+    func testTheCopyThatStaysTakesOverPlaysAndStars() {
+        let spare = TrackID(rawValue: "x")!, kept = TrackID(rawValue: "y")!
+        var history: PlayHistory = ["x": PlayRecord(plays: 3, lastPlayedMillis: 50, rating: 4), "y": PlayRecord(plays: 2, lastPlayedMillis: 90, rating: 1)]
+        handOver(&history, from: spare, to: kept)
+        XCTAssertEqual(history, ["y": PlayRecord(plays: 5, lastPlayedMillis: 90, rating: 4)])
+        handOver(&history, from: spare, to: kept)
+        XCTAssertEqual(history["y"]?.plays, 5)
+    }
+
+    func testAFolderHasItsPlaylistsToo() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("In"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in ["a.M3U", "In/b.m3u8", "c.mp3", "d.txt"] { try Data("x".utf8).write(to: root.appendingPathComponent(name)) }
+        XCTAssertEqual(playlistFiles(in: root).map(\.lastPathComponent).sorted(), ["a.M3U", "b.m3u8"])
+        XCTAssertEqual(audioFiles(in: root).map(\.lastPathComponent), ["c.mp3"])
+    }
+
     func testStorageIsListedLargestFirst() {
         func file(_ id: String, _ album: String, _ bytes: Int64, folder: String = "Music") -> Track {
             var track = sampleTrack(id: id, title: id, album: album)
@@ -212,5 +272,9 @@ final class MoreContentTests: XCTestCase {
         let twice = [sampleTrack(id: "x", title: "Same"), sampleTrack(id: "y", title: "Same"), sampleTrack(id: "z", title: "Other")]
         XCTAssertEqual(spareCopies(twice).count, 1)
         XCTAssertNotNil(SongCopies(twice).listedAs[spareCopies(twice)[0].id])
+        var lists = UserPlaylists(onTheGo: ["y", "z"], lists: [UserPlaylist(id: "p", name: "P", items: ["z", "y", "y"])])
+        lists.replace(SongCopies(twice).listedAs)
+        XCTAssertEqual(lists.onTheGo, ["x", "z"])
+        XCTAssertEqual(lists.lists[0].items, ["z", "x", "x"])
     }
 }

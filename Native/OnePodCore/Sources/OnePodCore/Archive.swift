@@ -50,11 +50,24 @@ public struct ArchiveFile: Equatable, Sendable, Identifiable {
     public var id: String { name }
 }
 
-/// The words of a search with nothing in them the Archive would read as a command.
+/// A search as the Archive reads one: every word has to be in the title, the author's name or the
+/// subjects, whichever it is. Nothing typed can be read as a command. "gullivers" also finds
+/// "Gulliver's", and the word still being typed finds those it begins.
 private func archiveWords(_ term: String) -> String {
-    term.folding(options: .diacriticInsensitive, locale: nil)
-        .split { !($0.isLetter || $0.isNumber) }
-        .map { $0.lowercased() }.joined(separator: " AND ")
+    let words = term.folding(options: .diacriticInsensitive, locale: nil).lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+        .split { !($0.isLetter || $0.isNumber || $0 == "'") }
+        .map { (typed: $0, plain: $0.filter { $0 != "'" }) }.filter { !$0.plain.isEmpty }
+    return words.enumerated().map { place, word in
+        var forms = [word.plain]
+        if word.typed != word.plain {
+            forms.append("\"\(word.typed)\"")
+        } else if word.plain.hasSuffix("s"), word.plain.count > 3 {
+            forms.append("\"\(word.plain.dropLast())'s\"")
+        }
+        if place == words.count - 1, word.plain.count > 2 { forms.append(word.plain + "*") }
+        let any = "(" + forms.joined(separator: " OR ") + ")"
+        return "(title:\(any) OR creator:\(any) OR subject:\(any))"
+    }.joined(separator: " AND ")
 }
 
 /// The most downloaded on a shelf, or those a search finds by title, name or subject.
@@ -63,7 +76,7 @@ public func archiveListURL(_ shelf: ArchiveShelf, term: String = "", limit: Int 
     if !term.isEmpty {
         let words = archiveWords(term)
         guard !words.isEmpty else { return nil }
-        query += " AND (title:(\(words)) OR creator:(\(words)) OR subject:(\(words)))"
+        query += " AND " + words
     }
     return serverAddress(URL(string: "https://archive.org")!, "advancedsearch.php", [
         ("q", query), ("fl[]", "identifier"), ("fl[]", "title"), ("fl[]", "creator"),
@@ -157,6 +170,27 @@ public func parseArchiveFiles(_ data: Data, shelf: ArchiveShelf) -> [ArchiveFile
         }
     }
     return []
+}
+
+/// The small picture of an item without one of its own is a drawing of its sound, four times as
+/// wide as it is high. It says nothing in a list, so it is not taken for a cover.
+public func isArchiveCover(width: Int, height: Int) -> Bool { width > 0 && width < height * 3 }
+
+/// The picture an item was given: the one marked as its own, or its largest photograph. The PNG
+/// files beside the recordings are drawings of their sound, and are passed over.
+public func archivePictureURL(_ id: String, _ data: Data) -> URL? {
+    struct Reply: Decodable {
+        struct Entry: Decodable { var name: String?; var format: OneOrMore?; var size: OneOrMore? }
+        var files: [Entry]
+    }
+    guard let reply = try? JSONDecoder().decode(Reply.self, from: data) else { return nil }
+    func largest(_ format: String) -> String? {
+        reply.files.filter { $0.format?.first == format && $0.name?.contains("~") == false }
+            .map { (name: $0.name ?? "", size: Int64($0.size?.first ?? "") ?? 0) }.filter { $0.size < 12_000_000 }
+            .max { $0.size < $1.size }?.name
+    }
+    guard let name = largest("Item Image") ?? largest("JPEG") else { return nil }
+    return archiveFileURL(id, ArchiveFile(name: name, title: "", number: 0, seconds: 0, byteLength: 0))
 }
 
 /// A recording as a song that streams, so it can be heard before it is kept.

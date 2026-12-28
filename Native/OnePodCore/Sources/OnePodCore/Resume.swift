@@ -45,10 +45,12 @@ public struct ResumePoints: Codable, Equatable, Sendable {
     /// Where playback is now. Being there does not make an episode played; only reaching its end does.
     public mutating func note(_ id: TrackID, position: TimeInterval, duration: TimeInterval, atMillis: Int64) {
         guard position.isFinite, position >= 0 else { return }
-        var point = points[id.rawValue] ?? ResumePoint()
+        let before = points[id.rawValue]
+        var point = before ?? ResumePoint()
         point.position = position
         if duration.isFinite, duration > 0 { point.duration = duration }
-        point.updatedMillis = atMillis
+        // One that has not moved was heard when it was heard, however late it is noted again.
+        if before == nil || abs((before?.position ?? 0) - position) >= 0.5 { point.updatedMillis = atMillis }
         // Listening again to one that was heard makes it part heard once more. One that stays loaded
         // at its end has not been started again.
         let atEnd = point.duration > 0 && position >= point.duration - Self.tail

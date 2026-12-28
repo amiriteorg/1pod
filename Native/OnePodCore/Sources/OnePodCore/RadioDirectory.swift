@@ -7,11 +7,14 @@ import Foundation
 /// What the Radio pages list.
 public enum RadioList: Equatable, Hashable, Codable, Sendable {
     case popular
+    /// The stations of one country, by its two letters.
+    case country(String)
     case genre(String)
 
     public var title: String {
         switch self {
         case .popular: return "Popular"
+        case .country(let code): return Locale(identifier: "en_US").localizedString(forRegionCode: code) ?? code
         case .genre(let name): return name
         }
     }
@@ -32,6 +35,7 @@ private func radioAddress(_ items: [(String, String)], limit: Int) -> URL? {
 public func radioListURL(_ list: RadioList, limit: Int = 60) -> URL? {
     switch list {
     case .popular: return radioAddress([], limit: limit)
+    case .country(let code): return radioAddress([("countrycode", code.uppercased())], limit: limit)
     case .genre(let name): return radioAddress([("tag", name.lowercased())], limit: limit)
     }
 }

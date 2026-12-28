@@ -77,6 +77,37 @@ public func linkKind(url: URL, contentType: String?, byteLength: Int64?, isRadio
     return named ? .audio : .other
 }
 
+/// The feed a web page says it has, as podcasts' own sites do, for an address copied from the
+/// address bar. Nil when the page names none.
+public func feedLink(inPage page: Data, at url: URL) -> URL? {
+    let text = String(decoding: page, as: UTF8.self)
+    var rest = text[...]
+    while let start = rest.range(of: "<link", options: .caseInsensitive) {
+        rest = rest[start.upperBound...]
+        guard let end = rest.firstIndex(of: ">") else { return nil }
+        let tag = String(rest[..<end])
+        rest = rest[end...]
+        guard tag.range(of: "application/rss+xml", options: .caseInsensitive) != nil,
+              let name = tag.range(of: "href", options: .caseInsensitive) else { continue }
+        let after = tag[name.upperBound...].drop { $0 == "=" || $0.isWhitespace }
+        guard let quote = after.first, quote == "\"" || quote == "'" else { continue }
+        let address = decodedEntities(String(after.dropFirst().prefix { $0 != quote }))
+        guard let found = URL(string: address, relativeTo: url)?.absoluteURL, let scheme = found.scheme?.lowercased(), scheme == "https" || scheme == "http" else { continue }
+        return secureURL(found)
+    }
+    return nil
+}
+
+/// Where the directory tells the feed of a show, for a link shared from Apple Podcasts. Its answer
+/// is read like a search's. Nil for any other address.
+public func sharedShowURL(_ url: URL) -> URL? {
+    guard let host = url.host?.lowercased(), host == "podcasts.apple.com" || host == "itunes.apple.com",
+          let part = url.pathComponents.last(where: { $0.hasPrefix("id") }) else { return nil }
+    let number = part.dropFirst(2)
+    guard !number.isEmpty, number.count <= 20, number.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+    return URL(string: "https://itunes.apple.com/lookup?id=\(number)&entity=podcast")
+}
+
 /// What a file fetched from an address is called: the last part of the address, with an ending
 /// its type stands for when it has none of its own.
 public func linkFileName(url: URL, contentType: String?) -> String {

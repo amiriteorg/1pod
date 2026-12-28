@@ -126,6 +126,11 @@ public typealias AudiobookBookmarks = [String: AudiobookBookmark]
 /// end is still finished; one that is playing anywhere else has been started again.
 public func bookmarkNoting(_ old: AudiobookBookmark?, track: TrackID, position: TimeInterval, duration: TimeInterval, atMillis: Int64) -> AudiobookBookmark {
     if let old, old.finished, duration > 0, position >= duration - 5 { return old }
+    // One that has not moved was heard when it was heard, however late it is noted again.
+    if var old, !old.finished, old.trackID == track, abs(old.position - position) < 0.5 {
+        if duration > 0 { old.duration = duration }
+        return old
+    }
     return AudiobookBookmark(trackID: track, position: position, duration: duration, updatedAtMillis: atMillis)
 }
 

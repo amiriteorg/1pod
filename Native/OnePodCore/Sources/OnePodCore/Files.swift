@@ -141,6 +141,20 @@ public func stageCopy(of fileURL: URL, into directory: URL) throws -> URL {
 }
 
 public func audioFiles(in directory: URL) -> [URL] {
+    regularFiles(in: directory) { AudioFormat.from(extension: $0) != nil }
+}
+
+/// The M3U playlists in a folder and the folders inside it.
+public func playlistFiles(in directory: URL) -> [URL] {
+    regularFiles(in: directory, where: isPlaylistFile)
+}
+
+/// Whether a file's ending is a playlist's.
+public func isPlaylistFile(_ ending: String) -> Bool {
+    ["m3u", "m3u8"].contains(ending.lowercased())
+}
+
+private func regularFiles(in directory: URL, where wanted: (String) -> Bool) -> [URL] {
     let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey]
     guard let enumerator = FileManager.default.enumerator(
         at: directory,
@@ -151,9 +165,7 @@ public func audioFiles(in directory: URL) -> [URL] {
     for case let url as URL in enumerator {
         let values = try? url.resourceValues(forKeys: keys)
         if values?.isSymbolicLink == true { continue }
-        if values?.isRegularFile == true, AudioFormat.from(extension: url.pathExtension) != nil {
-            files.append(url)
-        }
+        if values?.isRegularFile == true, wanted(url.pathExtension) { files.append(url) }
     }
     return files.sorted { $0.path < $1.path }
 }
