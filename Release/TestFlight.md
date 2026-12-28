@@ -103,7 +103,7 @@ click wheel,music player,offline,flac,local music,mp3,podcast,retro,lossless,fil
 A click-wheel player for the music files you already own. This build is the first one on a real phone, so the feel of the wheel is what we most want to hear about.
 
 **What to test**
-App Store Connect takes 4,000 characters here, and the whole list is longer. For a new build, paste the items of its version: 23 to 29 for 1.5.
+App Store Connect takes 4,000 characters here, and the whole list is longer. For a new build, paste the items of its version: 23 to 29 for 1.5, 30 to 36 (under For 1.6) for 1.6.
 
 1. The wheel. Turn it slowly and fast. Does each step land under your thumb? Is anything too strong, too weak or late? Try Settings › Haptic strength (Light, Medium, Strong) and Click sound, and tell us which strength you kept.
 2. Reach. Hold the phone in one hand. If the wheel sits too high, try Settings › Position › Lower and tell us which you kept.
@@ -175,9 +175,9 @@ That answer is correct as long as the app has no server of ours, no analytics SD
 
 **Copyright:** 2026 1Pod contributors, the same holder as `LICENSE`.
 
-## For the next version
+## For 1.6
 
-A draft, written 2026-12-28 for what is on `feat/more-content`. Nothing here has been sent to App Store Connect, and the version has no number yet. Everything above is as it was submitted for 1.5. Site/ has to be deployed when this version goes out, not before: the privacy policy and the support page there already describe it.
+Written 2026-12-28. The build is on App Store Connect (see Where it stands), but none of this text is yet. Everything above is as it was submitted for 1.5. Site/ has to be deployed when this version goes out, not before: the privacy policy and the support page there already describe it.
 
 **What's new**
 • Radio: stations by popularity, country and genre, with a search. Hold the center on one to keep it
@@ -244,6 +244,8 @@ As of 2026-12-03, 09:57 CET, read from App Store Connect:
 - Version 1.4 is on the App Store since 2026-12-06 (23:58 UTC), read from the public listing on 2026-12-26.
 - Build 1.5 (20261226.1739), uploaded 2026-12-26 at 17:45 CET, adds what "What's new in 1.5" lists. It was built from `feat/deep-dive`, which was merged as pull request 9 on 2026-12-27; `main` has the same iPhone and watch code. The Internal group has it. It was added to the External group and sent to beta review on 2026-12-27 (`WAITING_FOR_BETA_REVIEW`), with items 23 to 29 above as what to test.
 - **App Review.** Version 1.5 (`fa4c0137-77a8-4935-8894-529289a2850e`) is `WAITING_FOR_REVIEW` with that build, submitted 2026-12-27 at 00:07 CET (submission `eaeee2bf-9ec4-48c5-a0f3-5322ec51e65c`), at the owner's request. It goes on sale by itself when Apple approves it (`AFTER_APPROVAL`). The description and "What's new in 1.5" match this file; the screenshots, review notes and the rest carried over from 1.4. Nobody had run 1.5 on a real iPhone or Apple Watch by then.
+- Version 1.5 is on the App Store since 2026-12-27 (15:55 UTC), read from the public listing on 2026-12-28.
+- Build 1.6 (20261228.0544), uploaded 2026-12-28 at 05:47 CET, adds what "What's new" under For 1.6 lists. It was built from `feat/more-content`, pull request 11. App Store Connect refused a first try (20261228.0540) because `Info.plist` claimed `pcast:` links. The Internal group gets it once it is processed; that it was had not been read from App Store Connect when this was written. It is not in the External group, has not been sent to beta review, and nobody had run it on a real iPhone.
 - **Website.** 1pod.app was deployed from `Site/` on 2026-12-27 (`3b4ed418-234a-41fe-ad28-115c254f5e06`). Only the privacy policy changed: it names what is typed on the music server's Search page.
 - The listing: subtitle, category Music, description, keywords, promotional text, the three URLs, the age rating answers, content rights, the copyright line, the price, availability, and five 6.9-inch screenshots. The screenshots are in `Release/screenshots/6.9-inch/`: the app's own screen on an iPhone 17 Pro Max simulator, with the bundled demo recordings and nothing drawn around them.
 - The beta review contact and the App Review contact are the account holder, with the review notes above.
