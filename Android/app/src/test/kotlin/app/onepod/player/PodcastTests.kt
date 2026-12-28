@@ -565,7 +565,7 @@ class PodcastTests {
         main.run { podcasts.forget(track) }
         assertFalse(podcasts.isPrivate(show))
         assertFalse(podcasts().isPrivate(show))
-        // Opened again from its page, it asks for them again.
+        assertTrue("its page asks for them again", show.feed in podcasts.locked)
         main.run { podcasts.refresh(show) }
         main.until(what = "the answer") { podcasts.loading.isEmpty() }
         assertTrue(show.feed in podcasts.locked)

@@ -627,11 +627,12 @@ class PodcastLibrary internal constructor(
     private fun save() {
         // Episodes and cover addresses are kept only for shows that are subscribed or have downloads.
         val keptFeeds = heldFeeds
-        // The name and password of a private one go with the last of it.
+        // The name and password of a private one go with the last of it. Its page asks for them again.
         val done = logins.keys - keptFeeds
         if (done.isNotEmpty()) {
             logins = logins - done
             refreshed.keys.removeAll(done)
+            locked = locked + done
             loginItem.save(logins)
         }
         val listed = keptFeeds.flatMap { feed -> (episodes[feed] ?: emptyList()).map { it.id } }.toSet()

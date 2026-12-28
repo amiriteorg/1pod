@@ -534,12 +534,13 @@ final class PodcastLibrary {
     private func save() {
         // Episodes and cover addresses are kept only for shows that are subscribed or have downloads.
         let kept = heldFeeds
-        // The name and password of a private one go with the last of it.
+        // The name and password of a private one go with the last of it. Its page asks for them again.
         let done = logins.keys.filter { !kept.contains($0) }
         if !done.isEmpty {
             for feed in done {
                 logins[feed] = nil
                 refreshed[feed] = nil
+                locked.insert(feed)
             }
             loginItem.save(logins)
         }
