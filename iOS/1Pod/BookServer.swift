@@ -333,7 +333,7 @@ extension AppModel {
 
     private func keep(_ book: ShelfBook) {
         guard canAddToLibrary() else { return }
-        Task {
+        Task { [self] in
             guard let first = book.files.first, await books.fileRequest(first, of: book.item.id) != nil else {
                 notice = "Could not reach \(books.host)."
                 return
