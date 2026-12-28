@@ -746,8 +746,25 @@ private func menuBack(_ state: inout NavigationState, tracks: [Track]) -> NavSte
     return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
 }
 
+/// Whether a page has nothing to show when there are no songs.
+private func saysEmpty(_ state: NavigationState) -> Bool {
+    switch state.page {
+    case .songs, .artists, .albums, .folders, .genres: return true
+    case .nowPlaying: return state.selectedTrackID == nil
+    case .music(let index):
+        let rows = menuRows(page: state.page, tracks: [], collection: state.collection, settings: state.settings)
+        return rows.indices.contains(index) && rows[index].action == .shuffleSongs
+    default: return false
+    }
+}
+
 private func select(_ state: inout NavigationState, tracks: [Track]) -> NavStep {
     let feedback = cue(.centerPress, state.settings)
+    // A page that says the collection is empty leads on to filling it.
+    if tracks.isEmpty, saysEmpty(state) {
+        push(&state, .importMusic(index: 0))
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
+    }
     switch state.page {
     case .nowPlaying(let seek):
         state.page = .nowPlaying(seekMode: !seek)
@@ -998,6 +1015,7 @@ private func wheel(_ state: inout NavigationState, steps: Int, tracks: [Track]) 
     guard steps != 0 else { return NavStep(state: state, effect: .none) }
     switch state.page {
     case .nowPlaying:
+        if tracks.isEmpty, saysEmpty(state) { return NavStep(state: state, effect: .none) }
         state.page = .nowPlaying(seekMode: true)
         return NavStep(
             state: state,

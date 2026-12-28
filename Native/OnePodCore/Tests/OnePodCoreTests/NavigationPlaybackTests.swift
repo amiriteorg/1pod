@@ -77,6 +77,23 @@ final class NavigationPlaybackTests: XCTestCase {
         XCTAssertEqual(seek.effect.transport, .seek(by: 4))
     }
 
+    /// Every page that says the collection is empty leads on to Import with the center, as its
+    /// words do when touched.
+    func testTheCenterOnAnEmptyCollectionOpensImport() {
+        func press(_ page: Page, _ command: NavCommand = .select, playing: TrackID? = nil) -> NavigationState {
+            reduce(NavigationState(surface: .player, page: page, collection: .owned, selectedTrackID: playing), command, tracks: []).state
+        }
+        for page: Page in [.songs(index: 0), .artists(index: 0), .albums(index: 0), .folders(index: 0), .genres(index: 0), .shelf(index: 0), .nowPlaying(seekMode: false)] {
+            XCTAssertEqual(press(page).page, .importMusic(index: 0), "\(page)")
+            XCTAssertEqual(press(page).backStack, [page])
+            XCTAssertEqual(press(page, .wheel(3)).page, page, "nothing to turn through")
+        }
+        let music = menuRows(page: .music(index: 0), tracks: [], collection: .owned, settings: PlayerSettings())
+        XCTAssertEqual(press(.music(index: music.firstIndex { $0.action == .shuffleSongs }!)).page, .importMusic(index: 0))
+        // A station playing with no songs on the phone still has a Now Playing of its own.
+        XCTAssertEqual(press(.nowPlaying(seekMode: false), playing: TrackID(rawValue: "radio-1")).page, .nowPlaying(seekMode: true))
+    }
+
     func testLibraryToggleKeepsTheLibrarySurface() {
         let demo = [sampleTrack(id: "demo", title: "Low Orbit")]
         let state = NavigationState(surface: .library, page: .home(index: 0), collection: .demo, selectedTrackID: demo[0].id)
