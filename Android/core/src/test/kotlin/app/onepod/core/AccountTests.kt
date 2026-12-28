@@ -258,6 +258,9 @@ class AccountTests {
         val done = assertIs<ShelfMove.Take>(shelfMove(link, here = mine, there = there(300.0, finished = true, at = 3000)), "finished elsewhere").bookmark
         assertTrue(done.finished)
 
+        val huge = assertNotNull(parseShelfBook("""{"id":"i1","mediaType":"book","media":{"numAudioFiles":1,"audioFiles":[{"ino":"7","duration":1e300,"metadata":{"filename":"1.mp3"}}]}}""".toByteArray()))
+        assertEquals(36_000_000.0, huge.files[0].seconds)
+
         val account = ShelfAccount(server = "https://books.example.org", user = "sam", token = "a1")
         val keep = assertNotNull(shelfRequest(account, ShelfCall.Keep("i1", there(150.0, at = 1), duration = 300.0)))
         assertEquals("PATCH", keep.method)

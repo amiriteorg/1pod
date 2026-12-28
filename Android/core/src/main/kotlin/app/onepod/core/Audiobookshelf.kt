@@ -245,7 +245,7 @@ fun parseShelfBook(data: ByteArray): ShelfBook? {
             name = name,
             title = shelfText(chapter ?: file.tagTitle, or = shelfText(NSPath.deletingPathExtension(name), or = "Part ${place + 1}")),
             number = place + 1,
-            seconds = swiftMax(0.0, file.duration ?: 0.0),
+            seconds = swiftMax(0.0, swiftMin(file.duration ?: 0.0, 36_000_000.0)),
             byteLength = maxOf(0, file.size ?: 0),
         )
     }

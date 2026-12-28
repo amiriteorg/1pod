@@ -223,6 +223,9 @@ final class AccountTests: XCTestCase {
         guard case .take(let done) = shelfMove(link, here: mine, there: ShelfProgress(position: 300, finished: true, updatedMillis: 3000)) else { return XCTFail("finished elsewhere") }
         XCTAssertTrue(done.finished)
 
+        let huge = try XCTUnwrap(parseShelfBook(Data(#"{"id":"i1","mediaType":"book","media":{"numAudioFiles":1,"audioFiles":[{"ino":"7","duration":1e300,"metadata":{"filename":"1.mp3"}}]}}"#.utf8)))
+        XCTAssertEqual(huge.files[0].seconds, 36_000_000)
+
         let account = ShelfAccount(server: URL(string: "https://books.example.org")!, user: "sam", token: "a1")
         let keep = try XCTUnwrap(shelfRequest(account, .keep("i1", ShelfProgress(position: 150, finished: false, updatedMillis: 1), duration: 300)))
         XCTAssertEqual(keep.method, "PATCH")

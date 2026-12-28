@@ -255,7 +255,7 @@ public func parseShelfBook(_ data: Data) -> ShelfBook? {
         return ShelfFile(
             id: file.ino ?? "", name: name,
             title: shelfText(chapter ?? file.metaTags?.tagTitle, or: shelfText((name as NSString).deletingPathExtension, or: "Part \(place + 1)")),
-            number: place + 1, seconds: max(0, file.duration ?? 0), byteLength: max(0, file.metadata?.size ?? 0)
+            number: place + 1, seconds: max(0, min(file.duration ?? 0, 36_000_000)), byteLength: max(0, file.metadata?.size ?? 0)
         )
     }
     return ShelfBook(item: item, files: files)
