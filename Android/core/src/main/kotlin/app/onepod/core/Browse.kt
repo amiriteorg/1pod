@@ -49,7 +49,7 @@ private fun isMark(point: Int): Boolean {
  * it has to be ("ạ" is "a"). Any other keeps them, as written, but for the first when that one is
  * below U+0510, which is what Foundation does.
  */
-private fun withoutAccents(text: String): String {
+internal fun withoutAccents(text: String): String {
     val out = StringBuilder(text.length)
     var index = 0
     while (index < text.length) {

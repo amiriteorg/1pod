@@ -87,6 +87,12 @@ data class UserPlaylists(
         return copy(onTheGo = onTheGo.filter { it !in gone }, lists = lists.map { list -> list.copy(items = list.items.filter { it !in gone }) })
     }
 
+    /** Puts one copy of a song in the place of another, for when the other is deleted. */
+    fun replace(copies: Map<TrackID, TrackID>): UserPlaylists {
+        val names = copies.entries.associate { (gone, kept) -> gone.rawValue to kept.rawValue }
+        return copy(onTheGo = onTheGo.map { names[it] ?: it }, lists = lists.map { list -> list.copy(items = list.items.map { names[it] ?: it }) })
+    }
+
     private fun changing(at: Int, change: (UserPlaylist) -> UserPlaylist): UserPlaylists =
         copy(lists = lists.mapIndexed { index, list -> if (index == at) change(list) else list })
 

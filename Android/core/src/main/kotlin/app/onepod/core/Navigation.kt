@@ -22,6 +22,10 @@ enum class ExtraApp(val title: String) {
     quiz("Music Quiz"),
 }
 
+/** The parts of Settings that have a page of their own, so the first page stays short. */
+@Serializable
+enum class SettingsGroup(val title: String) { sound("Sound"), look("Look"), spoken("Podcasts & Books") }
+
 @Serializable
 sealed interface Page {
     /** The highlighted row. A page with no rows of its own answers 0. */
@@ -106,6 +110,19 @@ sealed interface Page {
     @Serializable @SerialName("podcastShow")
     data class PodcastShow(val show: PodcastRef, override val index: Int) : Page
 
+    /**
+     * The newest episodes of every show in one list. What can be done with a show, and with an
+     * episode that is not on the phone: held center on it.
+     */
+    @Serializable @SerialName("latestEpisodes")
+    data class LatestEpisodes(override val index: Int) : Page
+
+    @Serializable @SerialName("podcastMenu")
+    data class PodcastMenu(val show: PodcastRef, override val index: Int) : Page
+
+    @Serializable @SerialName("episodeMenu")
+    data class EpisodeMenu(val show: PodcastRef, val episode: String, override val index: Int) : Page
+
     /** Library pages filled by the app: a search over the song index, and the smart playlists. */
     @Serializable @SerialName("search")
     data class Search(override val index: Int) : Page
@@ -143,17 +160,62 @@ sealed interface Page {
     @Serializable @SerialName("icons")
     data class Icons(override val index: Int) : Page
 
-    /** Settings › EQ: the sound settings to choose from. */
+    /** Settings › Sound, Look, and Podcasts & Books. */
+    @Serializable @SerialName("settingsGroup")
+    data class SettingsGroup(val group: app.onepod.core.SettingsGroup, override val index: Int) : Page
+
+    /** Settings › Sound › EQ: the sound settings to choose from. */
     @Serializable @SerialName("equalizer")
     data class Equalizer(override val index: Int) : Page
 
-    /** Settings › Labs: features that are not finished, each off until turned on. The app supplies the rows. */
-    @Serializable @SerialName("labs")
-    data class Labs(override val index: Int) : Page
+    /** Settings › Accounts: every place the listener can sign in to. The app supplies the rows. */
+    @Serializable @SerialName("accounts")
+    data class Accounts(override val index: Int) : Page
 
-    /** Settings › Labs › Apple Watch: what is on the watch, each to take off. The app supplies the rows. */
+    /** Settings › Storage: what takes up the phone, and one part of it. The app supplies the rows. */
+    @Serializable @SerialName("storage")
+    data class Storage(override val index: Int) : Page
+
+    @Serializable @SerialName("storagePart")
+    data class StoragePart(val part: app.onepod.core.StoragePart, override val index: Int) : Page
+
+    /** Settings › Advanced: what few listeners need, each off until turned on. The app supplies the rows. */
+    @Serializable @SerialName("advanced")
+    data class Advanced(override val index: Int) : Page
+
+    /** Settings › Advanced › Apple Watch: what is on the watch, each to take off. The app supplies the rows. */
     @Serializable @SerialName("watch")
     data class Watch(override val index: Int) : Page
+
+    /** Internet radio: the stations kept, a list of them, the genres, and a search. The app supplies the rows. */
+    @Serializable @SerialName("radio")
+    data class Radio(override val index: Int) : Page
+
+    @Serializable @SerialName("radioGenres")
+    data class RadioGenres(override val index: Int) : Page
+
+    @Serializable @SerialName("radioList")
+    data class RadioList(val list: app.onepod.core.RadioList, override val index: Int) : Page
+
+    @Serializable @SerialName("radioSearch")
+    data class RadioSearch(override val index: Int) : Page
+
+    /**
+     * LibriVox and the Internet Archive's free music: a shelf, a search of it, and one book or
+     * recording on it. The app supplies the rows.
+     */
+    @Serializable @SerialName("archive")
+    data class Archive(val shelf: ArchiveShelf, override val index: Int) : Page
+
+    @Serializable @SerialName("archiveSearch")
+    data class ArchiveSearch(val shelf: ArchiveShelf, override val index: Int) : Page
+
+    @Serializable @SerialName("archiveItem")
+    data class ArchiveItem(val shelf: ArchiveShelf, val item: app.onepod.core.ArchiveItem, override val index: Int) : Page
+
+    /** A place on the listener's own Audiobookshelf. The app supplies the rows. */
+    @Serializable @SerialName("bookServer")
+    data class BookServer(val place: ShelfPlace, override val index: Int) : Page
 
     /** A folder on the listener's Nextcloud. The empty path is the top of their files. */
     @Serializable @SerialName("cloud")
@@ -242,8 +304,23 @@ sealed interface Page {
         About -> About
         is Icons -> Icons(index)
         is Equalizer -> Equalizer(index)
-        is Labs -> Labs(index)
+        is SettingsGroup -> SettingsGroup(group, index)
+        is Accounts -> Accounts(index)
+        is Storage -> Storage(index)
+        is StoragePart -> StoragePart(part, index)
+        is Advanced -> Advanced(index)
         is Watch -> Watch(index)
+        is LatestEpisodes -> LatestEpisodes(index)
+        is PodcastMenu -> PodcastMenu(show, index)
+        is EpisodeMenu -> EpisodeMenu(show, episode, index)
+        is Radio -> Radio(index)
+        is RadioGenres -> RadioGenres(index)
+        is RadioList -> RadioList(list, index)
+        is RadioSearch -> RadioSearch(index)
+        is Archive -> Archive(shelf, index)
+        is ArchiveSearch -> ArchiveSearch(shelf, index)
+        is ArchiveItem -> ArchiveItem(shelf, item, index)
+        is BookServer -> BookServer(place, index)
         is Cloud -> Cloud(path, index)
         is Server -> Server(place, index)
         is MediaLibrary -> MediaLibrary(index)
@@ -281,7 +358,16 @@ sealed interface Page {
             is Extras -> "Extras"
             is Extra -> app.title
             is Podcasts -> "Podcasts"
-            is PodcastSearch, is ServerSearch -> "Search"
+            is PodcastSearch, is ServerSearch, is RadioSearch, is ArchiveSearch -> "Search"
+            is LatestEpisodes -> "Latest Episodes"
+            is PodcastMenu -> show.title
+            is EpisodeMenu -> "Episode"
+            is Radio -> "Radio"
+            is RadioGenres -> "Genres"
+            is RadioList -> list.title
+            is Archive -> shelf.title
+            is ArchiveItem -> item.title
+            is BookServer -> place.title
             is PodcastShow -> show.title
             is Search -> "Search"
             is Playlists -> "Playlists"
@@ -293,7 +379,11 @@ sealed interface Page {
             About -> "About"
             is Icons -> "App icon"
             is Equalizer -> "EQ"
-            is Labs -> "Labs"
+            is SettingsGroup -> group.title
+            is Accounts -> "Accounts"
+            is Storage -> "Storage"
+            is StoragePart -> part.title
+            is Advanced -> "Advanced"
             is Watch -> "Apple Watch"
             is Cloud -> if (path.isEmpty()) "Nextcloud" else lastPathComponent(path)
             is Server -> place.title
@@ -376,7 +466,8 @@ sealed interface TransportRequest {
     data object ShuffleAll : TransportRequest
 }
 
-enum class ImportPresentation { files, folder, audiobookFiles, audiobookFolder }
+/** What Import puts up. `link` is the sheet for typing a web address. */
+enum class ImportPresentation { files, folder, link }
 
 data class NavEffect(
     val feedback: FeedbackEvent,
@@ -432,18 +523,27 @@ sealed interface MenuAction {
     data object OpenPlaylists : MenuAction
     data class OpenArtistInfo(val name: String) : MenuAction
     data object CycleMaterial : MenuAction
-    data object ToggleLookup : MenuAction
     data object CycleDim : MenuAction
     data object TogglePosition : MenuAction
     data object OpenAbout : MenuAction
-    data object OpenCloud : MenuAction
     data object OpenServer : MenuAction
     data object OpenMediaLibrary : MenuAction
     data object OpenIcons : MenuAction
     data object OpenEqualizer : MenuAction
     data class SetEqualizer(val preset: EqualizerPreset) : MenuAction
     data object ToggleSoundCheck : MenuAction
-    data object OpenLabs : MenuAction
+    data class OpenSettingsGroup(val group: SettingsGroup) : MenuAction
+    data object OpenAccounts : MenuAction
+    data object OpenStorage : MenuAction
+    data object OpenAdvanced : MenuAction
+    data object OpenRadio : MenuAction
+    data class OpenArchive(val shelf: ArchiveShelf) : MenuAction
+    data object AddLink : MenuAction
+    data object CyclePodcastSpeed : MenuAction
+    data object CycleAudiobookSpeed : MenuAction
+    data object CycleAutoDownload : MenuAction
+    data object ToggleRemoveHeard : MenuAction
+    data object ToggleSmartRewind : MenuAction
     data object CycleHapticStrength : MenuAction
     data object OpenExtras : MenuAction
     data class OpenExtra(val app: ExtraApp) : MenuAction
@@ -454,8 +554,6 @@ sealed interface MenuAction {
     data class OpenFolder(val name: String) : MenuAction
     data object AddFiles : MenuAction
     data object AddFolder : MenuAction
-    data object AddAudiobookFiles : MenuAction
-    data object AddAudiobookFolder : MenuAction
     data object ToggleCollection : MenuAction
     data object CycleShell : MenuAction
     data object CycleWheel : MenuAction
@@ -478,6 +576,7 @@ fun menuRows(page: Page, tracks: List<Track>, collection: CollectionKind, settin
             MenuRow("Music", "›", MenuAction.OpenMusic),
             MenuRow("Audiobooks", "›", MenuAction.OpenAudiobooks),
             MenuRow("Podcasts", "›", MenuAction.OpenPodcasts),
+            MenuRow("Radio", "›", MenuAction.OpenRadio),
         ) + (if (settings.server) listOf(MenuRow("Music server", "›", MenuAction.OpenServer)) else emptyList()) + listOf(
             MenuRow("Import", "›", MenuAction.OpenImport),
             MenuRow("Extras", "›", MenuAction.OpenExtras),
@@ -543,22 +642,39 @@ fun menuRows(page: Page, tracks: List<Track>, collection: CollectionKind, settin
         is Page.Settings -> listOf(
             MenuRow("Shuffle", settings.shuffle.title, MenuAction.CycleShuffle),
             MenuRow("Repeat", settings.repeatMode.title, MenuAction.CycleRepeat),
-            MenuRow("Shell", settings.shell.title(settings.material), MenuAction.CycleShell),
-            MenuRow("Shell material", settings.material.title, MenuAction.CycleMaterial),
-            MenuRow("LCD accent", settings.lcd.title, MenuAction.CycleLCD),
-            MenuRow("Wheel tint", settings.wheel.title, MenuAction.CycleWheel),
-            MenuRow("Night dim", settings.dim.title, MenuAction.CycleDim),
-            MenuRow("Position", if (settings.lowered) "Lower" else "Centered", MenuAction.TogglePosition),
-            MenuRow("EQ", settings.equalizer.title, MenuAction.OpenEqualizer),
-            MenuRow("Sound Check", if (settings.soundCheck) "On" else "Off", MenuAction.ToggleSoundCheck),
-            MenuRow("Click sound", if (settings.clicks) "On" else "Off", MenuAction.ToggleClicks),
-            MenuRow("Haptics", if (settings.haptics) "On" else "Off", MenuAction.ToggleHaptics),
-            MenuRow("Haptic strength", settings.hapticStrength.title, MenuAction.CycleHapticStrength),
-            MenuRow("Online lookup", if (settings.lookup) "On" else "Off", MenuAction.ToggleLookup),
-            MenuRow("App icon", "›", MenuAction.OpenIcons),
+            MenuRow("Sound", "›", MenuAction.OpenSettingsGroup(SettingsGroup.sound)),
+            MenuRow("Look", "›", MenuAction.OpenSettingsGroup(SettingsGroup.look)),
+            MenuRow("Podcasts & Books", "›", MenuAction.OpenSettingsGroup(SettingsGroup.spoken)),
+            MenuRow("Accounts", "›", MenuAction.OpenAccounts),
+            MenuRow("Storage", "›", MenuAction.OpenStorage),
+            MenuRow("Advanced", "›", MenuAction.OpenAdvanced),
             MenuRow("About", "›", MenuAction.OpenAbout),
-            MenuRow("Labs", "›", MenuAction.OpenLabs),
         )
+        is Page.SettingsGroup -> when (page.group) {
+            SettingsGroup.sound -> listOf(
+                MenuRow("EQ", settings.equalizer.title, MenuAction.OpenEqualizer),
+                MenuRow("Sound Check", if (settings.soundCheck) "On" else "Off", MenuAction.ToggleSoundCheck),
+                MenuRow("Click sound", if (settings.clicks) "On" else "Off", MenuAction.ToggleClicks),
+                MenuRow("Haptics", if (settings.haptics) "On" else "Off", MenuAction.ToggleHaptics),
+                MenuRow("Haptic strength", settings.hapticStrength.title, MenuAction.CycleHapticStrength),
+            )
+            SettingsGroup.look -> listOf(
+                MenuRow("Shell", settings.shell.title(settings.material), MenuAction.CycleShell),
+                MenuRow("Shell material", settings.material.title, MenuAction.CycleMaterial),
+                MenuRow("LCD accent", settings.lcd.title, MenuAction.CycleLCD),
+                MenuRow("Wheel tint", settings.wheel.title, MenuAction.CycleWheel),
+                MenuRow("Night dim", settings.dim.title, MenuAction.CycleDim),
+                MenuRow("Position", if (settings.lowered) "Lower" else "Centered", MenuAction.TogglePosition),
+                MenuRow("App icon", "›", MenuAction.OpenIcons),
+            )
+            SettingsGroup.spoken -> listOf(
+                MenuRow("Podcast speed", settings.podcastSpeed.title, MenuAction.CyclePodcastSpeed),
+                MenuRow("Audiobook speed", settings.audiobookSpeed.title, MenuAction.CycleAudiobookSpeed),
+                MenuRow("Smart rewind", if (settings.smartRewind) "On" else "Off", MenuAction.ToggleSmartRewind),
+                MenuRow("Auto-download", settings.autoDownload.title, MenuAction.CycleAutoDownload),
+                MenuRow("Remove when heard", if (settings.removeHeard) "On" else "Off", MenuAction.ToggleRemoveHeard),
+            )
+        }
         is Page.Equalizer -> EqualizerPreset.entries.map { MenuRow(it.title, if (it == settings.equalizer) "✓" else "", MenuAction.SetEqualizer(it)) }
         is Page.ImportMusic -> {
             val toggle = if (collection == CollectionKind.owned) "Open demo collection" else "Open my collection"
@@ -567,11 +683,11 @@ fun menuRows(page: Page, tracks: List<Track>, collection: CollectionKind, settin
             listOf(
                 MenuRow("Add audio files", "›", MenuAction.AddFiles),
                 MenuRow("Add folder", "›", MenuAction.AddFolder),
-                MenuRow("Add audiobook", "›", MenuAction.AddAudiobookFiles),
-                MenuRow("Add audiobook folder", "›", MenuAction.AddAudiobookFolder),
+                MenuRow("Add from a link", "›", MenuAction.AddLink),
+                MenuRow("Free audiobooks", "›", MenuAction.OpenArchive(ArchiveShelf.books)),
+                MenuRow("Live & free music", "›", MenuAction.OpenArchive(ArchiveShelf.music)),
                 MenuRow("Phone music", mediaHint, MenuAction.OpenMediaLibrary),
-                MenuRow("Nextcloud", "›", MenuAction.OpenCloud),
-                MenuRow("Music server", "›", MenuAction.OpenServer),
+                MenuRow("Accounts", "›", MenuAction.OpenAccounts),
                 MenuRow(toggle, "›", MenuAction.ToggleCollection),
             )
         }
@@ -581,9 +697,12 @@ fun menuRows(page: Page, tracks: List<Track>, collection: CollectionKind, settin
             emptyList()
         is Page.Shelf, is Page.NowPlaying, is Page.Extra, is Page.Audiobooks, is Page.Audiobook, is Page.Podcasts,
         is Page.PodcastSearch, is Page.PodcastShow, is Page.Search, is Page.Playlists, is Page.Playlist, is Page.ArtistInfo,
-        Page.About, is Page.Cloud, is Page.Server, is Page.ServerSearch, is Page.Icons, is Page.Labs, is Page.Watch, is Page.MediaLibrary, is Page.MediaPlaylist ->
+        Page.About, is Page.Cloud, is Page.Server, is Page.ServerSearch, is Page.Icons, is Page.Advanced, is Page.Watch, is Page.MediaLibrary, is Page.MediaPlaylist ->
             emptyList()
-        is Page.GenreMixes, is Page.MoodMixes, is Page.Mix ->
+        is Page.GenreMixes, is Page.MoodMixes, is Page.Mix, is Page.LatestEpisodes, is Page.PodcastMenu, is Page.EpisodeMenu ->
+            emptyList()
+        is Page.Accounts, is Page.Storage, is Page.StoragePart, is Page.Radio, is Page.RadioGenres, is Page.RadioList,
+        is Page.RadioSearch, is Page.Archive, is Page.ArchiveSearch, is Page.ArchiveItem, is Page.BookServer ->
             emptyList()
     }
 
@@ -745,8 +864,21 @@ private fun menuBack(state: NavigationState, @Suppress("UNUSED_PARAMETER") track
     return NavStep(state.copy(page = Page.Home(index = 0)), NavEffect(feedback, null, null))
 }
 
+/** Whether a page has nothing to show when there are no songs. */
+private fun saysEmpty(state: NavigationState): Boolean = when (val page = state.page) {
+    is Page.Songs, is Page.Artists, is Page.Albums, is Page.Folders, is Page.Genres -> true
+    is Page.NowPlaying -> state.selectedTrackID == null
+    is Page.Music ->
+        menuRows(page, emptyList(), state.collection, state.settings).getOrNull(page.index)?.action == MenuAction.ShuffleSongs
+    else -> false
+}
+
 private fun select(state: NavigationState, tracks: List<Track>): NavStep {
     val feedback = cue(HapticCue.centerPress, state.settings)
+    // A page that says the collection is empty leads on to filling it.
+    if (tracks.isEmpty() && saysEmpty(state)) {
+        return NavStep(push(state, Page.ImportMusic(index = 0)), NavEffect(feedback, null, null))
+    }
     return when (val page = state.page) {
         is Page.NowPlaying ->
             NavStep(state.copy(page = Page.NowPlaying(seekMode = !page.seekMode)), NavEffect(feedback, null, null))
@@ -802,10 +934,6 @@ private fun perform(state: NavigationState, action: MenuAction, tracks: List<Tra
             state = state.copy(settings = state.settings.copy(material = cycled(ShellMaterial.entries, state.settings.material)))
             NavStep(state, plain)
         }
-        MenuAction.ToggleLookup -> {
-            state = state.copy(settings = state.settings.copy(lookup = !state.settings.lookup))
-            NavStep(state, plain)
-        }
         MenuAction.CycleDim -> {
             state = state.copy(settings = state.settings.copy(dim = cycled(DimMode.entries, state.settings.dim)))
             NavStep(state, plain)
@@ -815,7 +943,6 @@ private fun perform(state: NavigationState, action: MenuAction, tracks: List<Tra
             NavStep(state, plain)
         }
         MenuAction.OpenAbout -> NavStep(push(state, Page.About), plain)
-        MenuAction.OpenCloud -> NavStep(push(state, Page.Cloud("", index = 0)), plain)
         MenuAction.OpenServer -> NavStep(push(state, Page.Server(ServerPlace.root, index = 0)), plain)
         MenuAction.OpenMediaLibrary -> NavStep(push(state, Page.MediaLibrary(index = 0)), plain)
         MenuAction.OpenIcons -> NavStep(push(state, Page.Icons(index = 0)), plain)
@@ -828,7 +955,32 @@ private fun perform(state: NavigationState, action: MenuAction, tracks: List<Tra
             state = state.copy(settings = state.settings.copy(soundCheck = !state.settings.soundCheck))
             NavStep(state, plain)
         }
-        MenuAction.OpenLabs -> NavStep(push(state, Page.Labs(index = 0)), plain)
+        is MenuAction.OpenSettingsGroup -> NavStep(push(state, Page.SettingsGroup(action.group, index = 0)), plain)
+        MenuAction.OpenAccounts -> NavStep(push(state, Page.Accounts(index = 0)), plain)
+        MenuAction.OpenStorage -> NavStep(push(state, Page.Storage(index = 0)), plain)
+        MenuAction.OpenAdvanced -> NavStep(push(state, Page.Advanced(index = 0)), plain)
+        MenuAction.OpenRadio -> NavStep(push(state, Page.Radio(index = 0)), plain)
+        is MenuAction.OpenArchive -> NavStep(push(state, Page.Archive(action.shelf, index = 0)), plain)
+        MenuAction.CyclePodcastSpeed -> {
+            state = state.copy(settings = state.settings.copy(podcastSpeed = state.settings.podcastSpeed.next))
+            NavStep(state, plain)
+        }
+        MenuAction.CycleAudiobookSpeed -> {
+            state = state.copy(settings = state.settings.copy(audiobookSpeed = state.settings.audiobookSpeed.next))
+            NavStep(state, plain)
+        }
+        MenuAction.CycleAutoDownload -> {
+            state = state.copy(settings = state.settings.copy(autoDownload = cycled(AutoDownload.entries, state.settings.autoDownload)))
+            NavStep(state, plain)
+        }
+        MenuAction.ToggleRemoveHeard -> {
+            state = state.copy(settings = state.settings.copy(removeHeard = !state.settings.removeHeard))
+            NavStep(state, plain)
+        }
+        MenuAction.ToggleSmartRewind -> {
+            state = state.copy(settings = state.settings.copy(smartRewind = !state.settings.smartRewind))
+            NavStep(state, plain)
+        }
         MenuAction.CycleHapticStrength -> {
             state = state.copy(
                 settings = state.settings.copy(hapticStrength = cycled(HapticStrength.entries, state.settings.hapticStrength)),
@@ -849,8 +1001,7 @@ private fun perform(state: NavigationState, action: MenuAction, tracks: List<Tra
         is MenuAction.OpenFolder -> NavStep(push(state, Page.Folder(action.name, index = 0)), plain)
         MenuAction.AddFiles -> NavStep(state, NavEffect(feedback, null, ImportPresentation.files))
         MenuAction.AddFolder -> NavStep(state, NavEffect(feedback, null, ImportPresentation.folder))
-        MenuAction.AddAudiobookFiles -> NavStep(state, NavEffect(feedback, null, ImportPresentation.audiobookFiles))
-        MenuAction.AddAudiobookFolder -> NavStep(state, NavEffect(feedback, null, ImportPresentation.audiobookFolder))
+        MenuAction.AddLink -> NavStep(state, NavEffect(feedback, null, ImportPresentation.link))
         MenuAction.ToggleCollection -> {
             state = state.copy(
                 collection = if (state.collection == CollectionKind.owned) CollectionKind.demo else CollectionKind.owned,
@@ -924,10 +1075,14 @@ fun listedTracks(page: Page, tracks: List<Track>): List<Track> = when (page) {
 private fun wheel(state: NavigationState, steps: Int, tracks: List<Track>): NavStep {
     if (steps == 0) return NavStep(state, NavEffect.none)
     return when (val page = state.page) {
-        is Page.NowPlaying -> NavStep(
-            state.copy(page = Page.NowPlaying(seekMode = true)),
-            NavEffect(cue(HapticCue.selection, state.settings), TransportRequest.Seek(by = steps.toDouble() * 2), null),
-        )
+        is Page.NowPlaying -> if (tracks.isEmpty() && saysEmpty(state)) {
+            NavStep(state, NavEffect.none)
+        } else {
+            NavStep(
+                state.copy(page = Page.NowPlaying(seekMode = true)),
+                NavEffect(cue(HapticCue.selection, state.settings), TransportRequest.Seek(by = steps.toDouble() * 2), null),
+            )
+        }
         is Page.Shelf -> {
             val count = groupAlbums(tracks).size
             if (count <= 0) {
