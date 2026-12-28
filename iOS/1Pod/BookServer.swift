@@ -21,8 +21,9 @@ final class BookServer {
     /// What the sign-in sheet says under its button.
     private(set) var note = ""
     private(set) var arrivals = 0
-    /// The books on the phone that came from the server, by the key their bookmark is kept under.
-    private(set) var links: [String: ShelfLink] = [:]
+    /// The books on the phone that came from the server, while an account is signed in.
+    private var kept: ShelfLinks?
+    var links: [String: ShelfLink] { kept?.books ?? [:] }
 
     @ObservationIgnored private let keychain = KeychainItem<ShelfAccount>(service: "app.1pod.player.audiobookshelf")
     @ObservationIgnored private let file: URL
@@ -32,6 +33,8 @@ final class BookServer {
     @ObservationIgnored private var signIn: Task<Void, Never>?
     /// The next key being asked for, so two requests that find the old one spent ask once.
     @ObservationIgnored private var renewing: Task<Bool, Never>?
+    /// Counts up when an account signs out, so an answer meant for it is not shown to the next.
+    @ObservationIgnored private var visit = 0
 
     init(root: URL) {
         let configuration = URLSessionConfiguration.ephemeral
@@ -43,7 +46,11 @@ final class BookServer {
         session = URLSession(configuration: configuration, delegate: SameServerRedirects(), delegateQueue: nil)
         file = root.appendingPathComponent("shelf.json")
         account = keychain.load()
-        if account != nil, let data = try? Data(contentsOf: file), let kept = try? JSONDecoder().decode([String: ShelfLink].self, from: data) { links = kept }
+        if let account { kept = savedLinks(of: account) }
+    }
+
+    private func savedLinks(of account: ShelfAccount) -> ShelfLinks {
+        ShelfLinks(of: account, kept: (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(ShelfLinks.self, from: $0) })
     }
 
     var host: String { account?.server.host ?? "" }
@@ -74,6 +81,7 @@ final class BookServer {
             switch parseShelfSignIn(answer.data, status: answer.status, server: server) {
             case .success(let made):
                 keychain.save(made)
+                kept = savedLinks(of: made)
                 account = made
                 note = ""
                 load(.root)
@@ -90,20 +98,22 @@ final class BookServer {
         note = ""
     }
 
-    /// Signs out. Books that were downloaded stay; their places are no longer kept in step.
+    /// Signs out. Books that were downloaded stay; their places are not kept in step until the same
+    /// account signs in again.
     func disconnect() {
         signIn?.cancel()
         if let account, let request = shelfRequest(account, .signOut) { Task { _ = await send(request) } }
         keychain.delete()
         account = nil
+        visit += 1
+        kept = nil
+        loading = []
         libraries = nil
         items = [:]
         details = [:]
         failed = []
-        links = [:]
         covers.removeAll()
         coverAsked = []
-        try? FileManager.default.removeItem(at: file)
     }
 
     // MARK: Requests
@@ -122,12 +132,16 @@ final class BookServer {
     }
 
     /// Asks the server for something. Its key works for an hour, so one that is spent is renewed and
-    /// the question asked again.
+    /// the question asked again. Nil when it could not be asked, or its account signed out meanwhile.
     private func ask(_ call: ShelfCall) async -> (data: Data, status: Int)? {
         guard let account, let request = shelfRequest(account, call) else { return nil }
-        guard let answer = await send(request) else { return nil }
-        guard answer.status == 401, await renew(after: account), let account = self.account, let again = shelfRequest(account, call) else { return answer }
-        return await send(again)
+        let asked = visit
+        guard var answer = await send(request), visit == asked else { return nil }
+        if answer.status == 401, await renew(after: account) {
+            guard visit == asked, let account = self.account, let again = shelfRequest(account, call), let second = await send(again) else { return nil }
+            answer = second
+        }
+        return visit == asked ? answer : nil
     }
 
     private func renew(after spent: ShelfAccount) async -> Bool {
@@ -169,27 +183,28 @@ final class BookServer {
         }
         loading.insert(key)
         failed.remove(key)
+        let asked = visit
         Task {
-            defer { loading.remove(key) }
+            defer { if visit == asked { loading.remove(key) } }
             let worked: Bool
             switch place.kind {
             case .root:
                 let found = await ask(.libraries).flatMap { parseShelfLibraries($0.data) }
                 await PageClock.settled()
-                if let found { libraries = found }
+                if let found, visit == asked { libraries = found }
                 worked = found != nil
             case .books, .shows:
                 let found = await everything(in: place.id)
                 await PageClock.settled()
-                if let found { items[key] = found }
+                if let found, visit == asked { items[key] = found }
                 worked = found != nil
             case .book:
                 let found = await ask(.book(place.id)).flatMap { parseShelfBook($0.data) }
                 await PageClock.settled()
-                if let found { details[place.id] = found }
+                if let found, visit == asked { details[place.id] = found }
                 worked = found != nil
             }
-            if !worked, account != nil { failed.insert(key) }
+            if !worked, visit == asked { failed.insert(key) }
         }
     }
 
@@ -236,10 +251,10 @@ final class BookServer {
 
     // MARK: Places in books
 
-    func link(_ key: String, _ link: ShelfLink?) {
-        guard links[key] != link else { return }
-        links[key] = link
-        if let data = try? JSONEncoder().encode(links) { try? data.write(to: file, options: .atomic) }
+    func link(_ key: String, _ link: ShelfLink) {
+        guard kept != nil, links[key] != link else { return }
+        kept?.books[key] = link
+        if let data = try? JSONEncoder().encode(kept) { try? data.write(to: file, options: .atomic) }
     }
 
     /// Where the server has the listener in a book: nil when it could not be asked, and nil inside
@@ -271,9 +286,11 @@ extension AppModel {
                 found.isEmpty ? [PageRow("No libraries for this account")] : found.map { next in PageRow(next.title, "›") { [weak self] in self?.openBookPlace(next) } }
             } ?? [waiting]
             rows.append(PageRow("Sign Out", books.host) { [weak self] in
-                self?.books.disconnect()
-                self?.notice = "Signed out. Your books stay on this iPhone."
-                self?.navigation.page = .bookServer(.root, index: 0)
+                guard let self else { return }
+                for entry in fetchLine.waiting + fetchLine.running where entry.key.hasPrefix("shelf/") { stopFetch(entry.key) }
+                books.disconnect()
+                notice = "Signed out. Your books stay on this iPhone."
+                navigation.page = .bookServer(.root, index: 0)
             })
             return rows
         case .books:
@@ -342,13 +359,14 @@ extension AppModel {
     /// Makes the place in a book the same here and on the server: whichever is the later one wins.
     /// The book being heard is only ever sent, never moved.
     func keepInStep(_ key: String) {
-        guard books.account != nil, let link = books.links[key] else { return }
+        guard let book = books.links[key]?.book else { return }
         // Asked for as the app goes away as well, which is when the place was left.
         let hold = UIApplication.shared.beginBackgroundTask(withName: "place in a book")
         Task {
             defer { UIApplication.shared.endBackgroundTask(hold) }
-            guard let there = await books.progress(link.book), books.links[key]?.book == link.book else { return }
-            var synced = link
+            guard let there = await books.progress(book), var link = books.links[key], link.book == book else { return }
+            var here = bookmarks[key]?.updatedAtMillis ?? 0
+            var said = there?.updatedMillis
             switch shelfMove(link, here: bookmarks[key], there: there) {
             case .nothing: break
             case .send(let place):
@@ -356,27 +374,42 @@ extension AppModel {
                 // Audiobookshelf lets go of the place that comes with taking a book off the finished
                 // ones, and keeps the next.
                 if there?.finished == true, !place.finished { _ = await books.keep(place, in: link) }
+                // The time it was given there. Another place by now is another player's, and is new.
+                if let now = await books.progress(book) ?? nil, now.finished == place.finished, abs(now.position - place.position) < 5 { said = now.updatedMillis }
             case .take(let mark):
                 if playback.engine.isPlaying, let track = playback.track, track.isAudiobook, audiobookKey(for: track).storageKey == key { return }
                 bookmarks[key] = mark
                 saveBookmarks()
                 moveLoadedBook(key, to: mark)
+                here = mark.updatedAtMillis
             }
-            synced.syncedMillis = Int64(Date.now.timeIntervalSince1970 * 1000)
-            books.link(key, synced)
+            link.syncedMillis = here
+            link.serverMillis = said
+            books.link(key, link)
         }
     }
 
-    /// A book that is loaded and paused goes to its new place, so Play goes on from there.
+    /// A book that is loaded and paused goes to its new place, so Play goes on from there and the old
+    /// place is not noted again: to another part of it when it is in that, and out of the player when
+    /// it was finished elsewhere.
     private func moveLoadedBook(_ key: String, to mark: AudiobookBookmark) {
-        guard !mark.finished, let track = playback.track, track.isAudiobook, audiobookKey(for: track).storageKey == key, track.id == mark.trackID else { return }
-        playback.seek(to: mark.position)
+        guard let track = playback.track, track.isAudiobook, audiobookKey(for: track).storageKey == key else { return }
+        if mark.finished {
+            letGo { $0.id == track.id }
+        } else if track.id == mark.trackID {
+            playback.seek(to: mark.position)
+        } else if let part = owned.first(where: { $0.id == mark.trackID }), let url = fileURL(part) {
+            try? playback.restore(PlaybackCheckpoint(collection: part.collection, trackID: part.id, position: mark.position, wasPlaying: false), track: part, url: url)
+            navigation.selectedTrackID = part.id
+            loadChapters(for: part)
+            persistPlayback()
+            publishNowPlaying()
+        }
         refreshPlayback()
     }
 
     /// The books from the server read lately, when the app comes to the front.
     func keepBooksInStep() {
-        guard books.account != nil else { return }
         let recent = books.links.keys.sorted { bookmarks[$0]?.updatedAtMillis ?? 0 > bookmarks[$1]?.updatedAtMillis ?? 0 }.prefix(8)
         for key in recent { keepInStep(key) }
     }
@@ -452,6 +485,7 @@ struct BookSetupSheet: View {
                 password = ""
                 model.showBookSetup = false
                 model.openBookPlace(.root)
+                model.keepBooksInStep()
             }
         }
     }

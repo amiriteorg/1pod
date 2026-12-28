@@ -149,6 +149,7 @@ fun RootView(model: AppModel) {
             onSignedIn = {
                 model.showBookSetup = false
                 model.openBookPlace(ShelfPlace.root)
+                model.keepBooksInStep()
             },
         )
     }

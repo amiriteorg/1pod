@@ -8,6 +8,8 @@ import app.onepod.core.TrackID
 import com.sun.net.httpserver.HttpExchange
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -34,6 +36,10 @@ class BookServerTests {
 
     @Volatile
     private var refuses = false
+
+    /** Holds back the books of a library until it is opened. */
+    @Volatile
+    private var gate: CountDownLatch? = null
     private val server = StandIn { exchange -> answer(this, exchange) }
 
     private fun answer(stand: StandIn, exchange: HttpExchange) {
@@ -41,7 +47,7 @@ class BookServerTests {
         val body = exchange.requestBody.readBytes().toString(Charsets.UTF_8)
         fun json(text: String) = stand.reply(exchange, 200, text.toByteArray(), "application/json")
         when {
-            path == "/login" -> return if (body.contains("\"s3cret\"")) json("""{"user":{"username":"ann","accessToken":"key${key.get()}","refreshToken":"next${key.get()}"}}""") else stand.reply(exchange, 401)
+            path == "/login" -> return if (body.contains("\"s3cret\"")) json("""{"user":{"username":"${if (body.contains("\"ben\"")) "ben" else "ann"}","accessToken":"key${key.get()}","refreshToken":"next${key.get()}"}}""") else stand.reply(exchange, 401)
             path == "/auth/refresh" -> {
                 renewals.incrementAndGet()
                 Thread.sleep(150)
@@ -50,6 +56,7 @@ class BookServerTests {
             }
             exchange.requestHeaders.getFirst("Authorization") != "Bearer key${key.get()}" -> return stand.reply(exchange, 401)
         }
+        if (path == "/api/libraries/b1/items") gate?.await(10, TimeUnit.SECONDS)
         when (path) {
             "/api/libraries" -> json("""{"libraries":[{"id":"p1","name":"Shows","mediaType":"podcast"},{"id":"b1","name":"Books","mediaType":"book"}]}""")
             "/api/libraries/b1/items" -> json("""{"results":[{"id":"i1","mediaType":"book","media":{"metadata":{"title":"The Tide","authorName":"Ada Reef"},"coverPath":"/c.jpg","numAudioFiles":1}}],"total":1}""")
@@ -185,7 +192,7 @@ class BookServerTests {
     }
 
     @Test
-    fun signingOutForgetsTheAccountAndItsBooks() {
+    fun signingOutForgetsTheAccountAndPutsItsBooksAside() {
         val books = signedIn()
         val link = ShelfLink(book = "i1", tracks = listOf(TrackID.of("a")!!), seconds = listOf(100.0))
         main.run { books.link("tide", link) }
@@ -194,10 +201,39 @@ class BookServerTests {
         assertNull(books.account)
         assertNull(books.libraries)
         assertTrue(books.links.isEmpty())
-        assertFalse(File(root, "shelf.json").exists())
         assertNull(books().account)
+        assertTrue(books().links.isEmpty())
+        val file = File(root, "shelf.json").readText()
+        assertFalse("nothing on the phone says whose they are: $file", file.contains("ann") || file.contains("localhost") || file.contains(server.base))
         main.until(what = "the server being told") { server.requests.contains("POST /logout") }
         val told = TestWeb.sent.first { it.path == "/logout" }
         assertEquals("next1", told.header("x-refresh-token"))
+
+        // Another account has none of them; the same one, signing in again, has them back.
+        main.run { books.connect(server.base, "ben", "s3cret") }
+        main.until(what = "Ben's sign-in") { books.account != null }
+        assertTrue(books.links.isEmpty())
+        main.run { books.disconnect() }
+        assertEquals(mapOf("tide" to link), signedIn().links)
+    }
+
+    @Test
+    fun anAnswerForAnAccountThatSignedOutIsNotShownToTheNext() {
+        val books = signedIn()
+        val library = books.libraries!![0]
+        val held = CountDownLatch(1)
+        gate = held
+        main.run { books.load(library) }
+        main.until(what = "the question") { server.requests.any { it.startsWith("GET /api/libraries/b1/items") } }
+        main.run { books.disconnect() }
+        gate = null
+        main.run { books.connect(server.base, "ben", "s3cret") }
+        main.until(what = "Ben's libraries") { books.libraries != null && books.loading.isEmpty() }
+        held.countDown()
+        Thread.sleep(500)
+        assertEquals("ben", main.run { books.account!!.user })
+        assertTrue("Ann's books are not Ben's", main.run { books.items.isEmpty() })
+        main.run { books.load(library) }
+        main.until(what = "his own") { books.items[library.key] != null }
     }
 }

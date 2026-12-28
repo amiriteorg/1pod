@@ -288,14 +288,17 @@ public struct ShelfLink: Equatable, Codable, Sendable {
     /// The library's id for each file, in order.
     public var tracks: [TrackID]
     public var seconds: [TimeInterval]
-    /// When the place was last the same on both sides.
+    /// When the place was last the same on both sides: the time of the one here.
     public var syncedMillis: Int64
+    /// The time of the server's then, by its own clock.
+    public var serverMillis: Int64?
 
-    public init(book: String, tracks: [TrackID], seconds: [TimeInterval], syncedMillis: Int64 = 0) {
+    public init(book: String, tracks: [TrackID], seconds: [TimeInterval], syncedMillis: Int64 = 0, serverMillis: Int64? = nil) {
         self.book = book
         self.tracks = tracks
         self.seconds = seconds
         self.syncedMillis = syncedMillis
+        self.serverMillis = serverMillis
     }
 
     public var duration: TimeInterval { seconds.reduce(0, +) }
@@ -322,6 +325,21 @@ public struct ShelfLink: Equatable, Codable, Sendable {
     }
 }
 
+/// The books on the phone that came from a server, by the key their bookmark is kept under. They
+/// are kept through signing out, since the books are: when the same account signs in again, their
+/// places are kept in step again. Another account has none of them.
+public struct ShelfLinks: Equatable, Codable, Sendable {
+    /// Whose they are: a mark made from the account, which does not name it.
+    public var owner: String
+    public var books: [String: ShelfLink]
+
+    public init(of account: ShelfAccount, kept: ShelfLinks? = nil) {
+        let named = account.server.absoluteString + "\n" + account.user
+        owner = md5Hex(named) ?? named
+        books = kept?.owner == owner ? kept?.books ?? [:] : [:]
+    }
+}
+
 /// Which side's place in a book is the newer one.
 public enum ShelfMove: Equatable, Sendable {
     case nothing
@@ -330,12 +348,18 @@ public enum ShelfMove: Equatable, Sendable {
 }
 
 /// Listening goes on from wherever it was left last, here or on another player. Places within a
-/// few seconds of each other are the same place.
+/// few seconds of each other are the same place. The two clocks may not agree, so each side
+/// is first held against its own time when the places were last the same: one that has it still has
+/// not moved. Only when both have moved, or it is not known, are their times compared.
 public func shelfMove(_ link: ShelfLink, here: AudiobookBookmark?, there: ShelfProgress?) -> ShelfMove {
     let mine = here.flatMap(link.progress)
     guard let there else { return mine.map { .send($0) } ?? .nothing }
     guard let mine else { return link.bookmark(there).map { .take($0) } ?? .nothing }
     if mine.finished == there.finished, mine.finished || abs(mine.position - there.position) < 5 { return .nothing }
+    if let known = link.serverMillis {
+        if there.updatedMillis == known { return .send(mine) }
+        if mine.updatedMillis == link.syncedMillis { return link.bookmark(there).map { .take($0) } ?? .nothing }
+    }
     if mine.updatedMillis >= there.updatedMillis { return .send(mine) }
     return link.bookmark(there).map { .take($0) } ?? .nothing
 }

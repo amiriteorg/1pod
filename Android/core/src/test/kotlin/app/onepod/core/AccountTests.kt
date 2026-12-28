@@ -274,4 +274,32 @@ class AccountTests {
         // Added: a link is a file of the app's own, and is read back as it was written.
         assertEquals(link, storedJson.decodeFromString(ShelfLink.serializer(), storedJson.encodeToString(ShelfLink.serializer(), link)))
     }
+
+    /**
+     * The server's clock is not the phone's, so what it says of its own place is held against
+     * what it said before, not against the phone's.
+     */
+    @Test fun testAServerWhoseClockIsWrongStillGetsTheLaterPlace() {
+        val a = id("a")
+        fun mine(position: Double, at: Long) = AudiobookBookmark.of(trackID = a, position = position, duration = 100.0, updatedAtMillis = at)
+        fun there(position: Double, at: Long) = ShelfProgress(position = position, finished = false, updatedMillis = at)
+        val ahead = ShelfLink(book = "i1", tracks = listOf(a), seconds = listOf(100.0), syncedMillis = 1000, serverMillis = 90_000)
+        assertEquals(ShelfMove.Send(there(50.0, at = 2000)), shelfMove(ahead, here = mine(50.0, at = 2000), there = there(20.0, at = 90_000)), "nobody moved it there since")
+        val behind = ShelfLink(book = "i1", tracks = listOf(a), seconds = listOf(100.0), syncedMillis = 80_000, serverMillis = 1000)
+        val taken = assertIs<ShelfMove.Take>(shelfMove(behind, here = mine(20.0, at = 80_000), there = there(50.0, at = 2000)), "only the server's moved").bookmark
+        assertEquals(50.0, taken.position)
+        assertEquals(ShelfMove.Send(there(20.0, at = 95_000)), shelfMove(behind, here = mine(20.0, at = 95_000), there = there(50.0, at = 2000)), "both moved: the later one")
+    }
+
+    @Test fun testBooksAreKeptInStepAgainWhenTheSameAccountSignsInAgain() {
+        val sam = ShelfAccount(server = "https://books.example.org", user = "sam", token = "a1")
+        assertTrue(ShelfLinks.of(sam).books.isEmpty())
+        val kept = ShelfLinks.of(sam).copy(books = mapOf("k" to ShelfLink(book = "i1", tracks = listOf(id("a")), seconds = listOf(100.0))))
+        val saved = storedJson.encodeToString(ShelfLinks.serializer(), kept)
+        assertFalse(saved.contains("example.org"), "signed out, it does not say where or who")
+        val read = storedJson.decodeFromString(ShelfLinks.serializer(), saved)
+        assertEquals(kept, ShelfLinks.of(sam.copy(token = "b2"), read))
+        assertTrue(ShelfLinks.of(sam.copy(user = "ben", token = "c"), read).books.isEmpty())
+        assertTrue(ShelfLinks.of(sam.copy(server = "https://other.example.org", token = "c"), read).books.isEmpty())
+    }
 }

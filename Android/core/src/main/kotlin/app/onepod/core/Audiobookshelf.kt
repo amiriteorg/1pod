@@ -282,8 +282,10 @@ data class ShelfLink(
     /** The library's id for each file, in order. */
     val tracks: List<TrackID>,
     val seconds: List<Double>,
-    /** When the place was last the same on both sides. */
+    /** When the place was last the same on both sides: the time of the one here. */
     val syncedMillis: Long = 0,
+    /** The time of the server's then, by its own clock. */
+    val serverMillis: Long? = null,
 ) {
     val duration: Double get() = seconds.sum()
 
@@ -308,6 +310,26 @@ data class ShelfLink(
     }
 }
 
+/**
+ * The books on the phone that came from a server, by the key their bookmark is kept under. They
+ * are kept through signing out, since the books are: when the same account signs in again, their
+ * places are kept in step again. Another account has none of them.
+ */
+@Serializable
+data class ShelfLinks(
+    /** Whose they are: a mark made from the account, which does not name it. */
+    val owner: String,
+    val books: Map<String, ShelfLink> = emptyMap(),
+) {
+    companion object {
+        fun of(account: ShelfAccount, kept: ShelfLinks? = null): ShelfLinks {
+            val named = account.server + "\n" + account.user
+            val owner = md5Hex(named) ?: named
+            return ShelfLinks(owner, if (kept?.owner == owner) kept.books else emptyMap())
+        }
+    }
+}
+
 /** Which side's place in a book is the newer one. */
 sealed interface ShelfMove {
     data object Nothing : ShelfMove
@@ -317,14 +339,17 @@ sealed interface ShelfMove {
 
 /**
  * Listening goes on from wherever it was left last, here or on another player. Places within a
- * few seconds of each other are the same place.
+ * few seconds of each other are the same place. The two clocks may not agree, so each side
+ * is first held against its own time when the places were last the same: one that has it still has
+ * not moved. Only when both have moved, or it is not known, are their times compared.
  */
 fun shelfMove(link: ShelfLink, here: AudiobookBookmark?, there: ShelfProgress?): ShelfMove {
     val mine = here?.let(link::progress)
     if (there == null) return mine?.let { ShelfMove.Send(it) } ?: ShelfMove.Nothing
     if (mine != null) {
         if (mine.finished == there.finished && (mine.finished || abs(mine.position - there.position) < 5)) return ShelfMove.Nothing
-        if (mine.updatedMillis >= there.updatedMillis) return ShelfMove.Send(mine)
+        val onlyThere = link.serverMillis != null && mine.updatedMillis == link.syncedMillis
+        if (there.updatedMillis == link.serverMillis || (!onlyThere && mine.updatedMillis >= there.updatedMillis)) return ShelfMove.Send(mine)
     }
     return link.bookmark(there)?.let { ShelfMove.Take(it) } ?: ShelfMove.Nothing
 }

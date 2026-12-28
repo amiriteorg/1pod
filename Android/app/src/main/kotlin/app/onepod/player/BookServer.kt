@@ -21,6 +21,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import app.onepod.core.AudiobookBookmark
 import app.onepod.core.EmbeddedArtwork
 import app.onepod.core.Page
+import app.onepod.core.PlaybackCheckpoint
 import app.onepod.core.PodcastRef
 import app.onepod.core.ServerFailure
 import app.onepod.core.ServerRequest
@@ -28,9 +29,10 @@ import app.onepod.core.ServerResult
 import app.onepod.core.ShelfAccount
 import app.onepod.core.ShelfBook
 import app.onepod.core.ShelfCall
-import app.onepod.core.ShelfItem
 import app.onepod.core.ShelfFile
+import app.onepod.core.ShelfItem
 import app.onepod.core.ShelfLink
+import app.onepod.core.ShelfLinks
 import app.onepod.core.ShelfMove
 import app.onepod.core.ShelfPlace
 import app.onepod.core.ShelfProgress
@@ -54,6 +56,7 @@ import app.onepod.core.shrunkCover
 import app.onepod.core.sizeText
 import app.onepod.core.storedJson
 import java.io.File
+import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -63,8 +66,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.builtins.MapSerializer
-import kotlinx.serialization.builtins.serializer
 
 // Ported from iOS/1Pod/BookServer.swift.
 
@@ -100,9 +101,9 @@ class BookServer internal constructor(root: File, keychain: Keychain, private va
     var arrivals by mutableIntStateOf(0)
         private set
 
-    /** The books on the phone that came from the server, by the key their bookmark is kept under. */
-    var links by mutableStateOf<Map<String, ShelfLink>>(emptyMap())
-        private set
+    /** The books on the phone that came from the server, while an account is signed in. */
+    private var kept by mutableStateOf<ShelfLinks?>(null)
+    val links: Map<String, ShelfLink> get() = kept?.books ?: emptyMap()
 
     private val keychain = KeychainItem(keychain, "app.1pod.player.audiobookshelf", ShelfAccount.serializer())
     private val file = File(root, "shelf.json")
@@ -113,16 +114,17 @@ class BookServer internal constructor(root: File, keychain: Keychain, private va
     /** The next key being asked for, so two requests that find the old one spent ask once. */
     private var renewing: Deferred<Boolean>? = null
 
+    /** Counts up when an account signs out, so an answer meant for it is not shown to the next. */
+    private var visit = 0
+
     init {
         account = this.keychain.load()
-        if (account != null) {
-            try {
-                links = storedJson.decodeFromString(linksSerializer, file.readText())
-            } catch (_: Exception) {
-                // No book has come from the server yet.
-            }
-        }
+        kept = account?.let(::savedLinks)
     }
+
+    /** None when no book has come from the server yet. */
+    private fun savedLinks(of: ShelfAccount): ShelfLinks =
+        ShelfLinks.of(of, kept = attempt { storedJson.decodeFromString(ShelfLinks.serializer(), file.readText()) })
 
     val host: String get() = account?.let { hostOf(it.server) } ?: ""
 
@@ -157,6 +159,7 @@ class BookServer internal constructor(root: File, keychain: Keychain, private va
                 when (val made = parseShelfSignIn(answer.body, answer.status, server)) {
                     is ServerResult.Success -> {
                         keychain.save(made.value)
+                        kept = savedLinks(of = made.value)
                         account = made.value
                         note = ""
                         load(ShelfPlace.root)
@@ -180,20 +183,24 @@ class BookServer internal constructor(root: File, keychain: Keychain, private va
         note = ""
     }
 
-    /** Signs out. Books that were downloaded stay; their places are no longer kept in step. */
+    /**
+     * Signs out. Books that were downloaded stay; their places are not kept in step until the same
+     * account signs in again.
+     */
     fun disconnect() {
         signIn?.cancel()
         account?.let { shelfRequest(it, ShelfCall.SignOut) }?.let { request -> scope.launch { send(request) } }
         keychain.delete()
         account = null
+        visit += 1
+        kept = null
+        loading = emptySet()
         libraries = null
         items = emptyMap()
         details = emptyMap()
         failed = emptySet()
-        links = emptyMap()
         covers.removeAll()
         coverAsked.clear()
-        file.delete()
     }
 
     // MARK: Requests
@@ -202,14 +209,18 @@ class BookServer internal constructor(root: File, keychain: Keychain, private va
 
     /**
      * Asks the server for something. Its key works for an hour, so one that is spent is renewed and
-     * the question asked again.
+     * the question asked again. Null when it could not be asked, or its account signed out meanwhile.
      */
     private suspend fun ask(call: ShelfCall): WebReply? {
-        val asked = account ?: return null
-        val answer = send(shelfRequest(asked, call) ?: return null) ?: return null
-        if (answer.status != 401 || !renew(after = asked)) return answer
-        val again = account?.let { shelfRequest(it, call) } ?: return answer
-        return send(again)
+        val by = account ?: return null
+        val asked = visit
+        var answer = send(shelfRequest(by, call) ?: return null) ?: return null
+        if (visit != asked) return null
+        if (answer.status == 401 && renew(after = by)) {
+            if (visit != asked) return null
+            answer = send(account?.let { shelfRequest(it, call) } ?: return null) ?: return null
+        }
+        return if (visit == asked) answer else null
     }
 
     private suspend fun renew(after: ShelfAccount): Boolean {
@@ -259,6 +270,7 @@ class BookServer internal constructor(root: File, keychain: Keychain, private va
         if (here && !force) return
         loading = loading + key
         failed = failed - key
+        val asked = visit
         scope.launch {
             try {
                 val worked = when (place.kind) {
@@ -266,25 +278,25 @@ class BookServer internal constructor(root: File, keychain: Keychain, private va
                         val found = ask(ShelfCall.Libraries)?.let { parseShelfLibraries(it.body) }
                         PageClock.settled()
                         // Signed out in the meantime: nothing of the account is shown after it.
-                        if (found != null && account != null) libraries = found
+                        if (found != null && visit == asked) libraries = found
                         found != null
                     }
                     ShelfPlace.Kind.books, ShelfPlace.Kind.shows -> {
                         val found = everything(place.id)
                         PageClock.settled()
-                        if (found != null && account != null) items = items + (key to found)
+                        if (found != null && visit == asked) items = items + (key to found)
                         found != null
                     }
                     ShelfPlace.Kind.book -> {
                         val found = ask(ShelfCall.Book(place.id))?.let { parseShelfBook(it.body) }
                         PageClock.settled()
-                        if (found != null && account != null) details = details + (place.id to found)
+                        if (found != null && visit == asked) details = details + (place.id to found)
                         found != null
                     }
                 }
-                if (!worked && account != null) failed = failed + key
+                if (!worked && visit == asked) failed = failed + key
             } finally {
-                loading = loading - key
+                if (visit == asked) loading = loading - key
             }
         }
     }
@@ -337,9 +349,10 @@ class BookServer internal constructor(root: File, keychain: Keychain, private va
     // MARK: Places in books
 
     fun link(key: String, link: ShelfLink) {
-        if (links[key] == link) return
-        links = links + (key to link)
-        writeAtomically(file, storedJson.encodeToString(linksSerializer, links).toByteArray(Charsets.UTF_8))
+        val next = kept?.let { it.copy(books = it.books + (key to link)) } ?: return
+        if (next == kept) return
+        kept = next
+        writeAtomically(file, storedJson.encodeToString(ShelfLinks.serializer(), next).toByteArray(Charsets.UTF_8))
     }
 
     /** Where the server has the listener in a book: null inside when the book has not been begun. */
@@ -370,7 +383,6 @@ class BookServer internal constructor(root: File, keychain: Keychain, private va
         const val timeout = 30.0
 
         private val agent = "User-Agent" to "1Pod"
-        private val linksSerializer = MapSerializer(String.serializer(), ShelfLink.serializer())
     }
 }
 
@@ -391,6 +403,7 @@ internal fun AppModel.bookServerRows(place: ShelfPlace): List<PageRow> {
                 else -> found.map { next -> PageRow(next.title, "›") { openBookPlace(next) } }
             }
             rows + PageRow("Sign Out", books.host) {
+                (fetchLine.waiting + fetchLine.running).filter { it.key.startsWith("shelf/") }.forEach { stopFetch(it.key) }
                 books.disconnect()
                 notice = "Signed out. Your books stay on this phone."
                 setPage(Page.BookServer(ShelfPlace.root, index = 0))
@@ -465,42 +478,67 @@ private fun AppModel.keep(book: ShelfBook) {
  * The book being heard is only ever sent, never moved.
  */
 internal fun AppModel.keepInStep(key: String) {
-    val link = books.links[key] ?: return
-    if (books.account == null) return
+    val book = books.links[key]?.book ?: return
     // Asked for as the app goes away as well, which is when the place was left.
     val hold = wakeLock("place in a book", 30_000)
     task {
         try {
-            val there = books.progress(link.book) ?: return@task
-            if (books.links[key]?.book != link.book) return@task
+            val there = books.progress(book) ?: return@task
+            val link = books.links[key]?.takeIf { it.book == book } ?: return@task
+            var here = bookmarks[key]?.updatedAtMillis ?: 0
+            var said = there.progress?.updatedMillis
             when (val move = shelfMove(link, here = bookmarks[key], there = there.progress)) {
                 ShelfMove.Nothing -> {}
-                is ShelfMove.Send -> if (!books.keep(move.progress, link, there.progress)) return@task
+                is ShelfMove.Send -> {
+                    val place = move.progress
+                    if (!books.keep(place, link, there.progress)) return@task
+                    // The time it was given there. Another place by now is another player's, and is new.
+                    val now = books.progress(book)?.progress
+                    if (now != null && now.finished == place.finished && abs(now.position - place.position) < 5) said = now.updatedMillis
+                }
                 is ShelfMove.Take -> {
                     if (playback.engine.isPlaying && playback.track?.let { it.isAudiobook && audiobookKey(it).storageKey == key } == true) return@task
                     bookmarks = bookmarks + (key to move.bookmark)
                     saveBookmarks()
                     moveLoadedBook(key, move.bookmark)
+                    here = move.bookmark.updatedAtMillis
                 }
             }
-            books.link(key, link.copy(syncedMillis = System.currentTimeMillis()))
+            books.link(key, link.copy(syncedMillis = here, serverMillis = said))
         } finally {
             if (hold?.isHeld == true) hold.release()
         }
     }
 }
 
-/** A book that is loaded and paused goes to its new place, so Play goes on from there. */
+/**
+ * A book that is loaded and paused goes to its new place, so Play goes on from there and the old
+ * place is not noted again: to another part of it when it is in that, and out of the player when it
+ * was finished elsewhere.
+ */
 private fun AppModel.moveLoadedBook(key: String, to: AudiobookBookmark) {
     val track = playback.track ?: return
-    if (to.finished || !track.isAudiobook || audiobookKey(track).storageKey != key || track.id != to.trackID) return
-    playback.seekTo(to.position)
+    if (!track.isAudiobook || audiobookKey(track).storageKey != key) return
+    if (to.finished) {
+        letGo { it.id == track.id }
+    } else if (track.id == to.trackID) {
+        playback.seekTo(to.position)
+    } else {
+        val part = owned.firstOrNull { it.id == to.trackID }
+        val url = part?.let(::fileURL)
+        if (part != null && url != null) {
+            attempt { playback.restore(PlaybackCheckpoint(collection = part.collection, trackID = part.id, position = to.position, wasPlaying = false), track = part, url = url) }
+            navigation = navigation.copy(selectedTrackID = part.id)
+            loadChapters(part)
+            persistPlayback()
+            publishNowPlaying()
+        }
+    }
     refreshPlayback()
 }
 
 /** The books from the server read lately, when the app comes to the front. */
 internal fun AppModel.keepBooksInStep() {
-    if (books.account == null) return
     val recent = books.links.keys.sortedByDescending { bookmarks[it]?.updatedAtMillis ?: 0 }.take(8)
     for (key in recent) keepInStep(key)
 }

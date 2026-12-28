@@ -4404,7 +4404,7 @@ class AppModel(context: Context) {
 
     private fun syncSession() = session.notePlayback(playback.engine.isPlaying)
 
-    private fun persistPlayback() {
+    internal fun persistPlayback() {
         attempt { store.saveCheckpoint(playback.checkpoint) }
         saveQueue()
         refreshPlayback()
@@ -4418,7 +4418,7 @@ class AppModel(context: Context) {
         return nowPlayingInfo(shown, playback.engine.position, if (known > 0) known else expectedDuration(), playback.engine.isPlaying, engine.playbackRate.toDouble())
     }
 
-    private fun publishNowPlaying() {
+    internal fun publishNowPlaying() {
         val track = playback.track ?: currentTrack
         if (track == null) {
             gate.reset()

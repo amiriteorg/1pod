@@ -4437,7 +4437,7 @@ final class AppModel {
         session.notePlayback(isPlaying: playback.engine.isPlaying)
     }
 
-    private func persistPlayback() {
+    func persistPlayback() {
         try? store.saveCheckpoint(playback.checkpoint)
         saveQueue()
         refreshPlayback()
@@ -4461,7 +4461,7 @@ final class AppModel {
         )
     }
 
-    private func publishNowPlaying() {
+    func publishNowPlaying() {
         // While MPMusicPlayerController owns playback for a cloud/Apple Music track, it manages
         // the lock screen and Control Center itself.
         guard !engine.usesSystemMusicPlayer else {

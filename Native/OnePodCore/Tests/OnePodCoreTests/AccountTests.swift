@@ -237,4 +237,38 @@ final class AccountTests: XCTestCase {
         XCTAssertEqual(parseShelfProgress(Data(#"{"currentTime":12.5,"isFinished":false,"lastUpdate":1700000000000}"#.utf8)), ShelfProgress(position: 12.5, finished: false, updatedMillis: 1_700_000_000_000))
         XCTAssertNil(parseShelfProgress(Data("Not Found".utf8)))
     }
+
+    /// The server's clock is not the phone's, so what it says of its own place is held against
+    /// what it said before, not against the phone's.
+    func testAServerWhoseClockIsWrongStillGetsTheLaterPlace() {
+        let a = TrackID(rawValue: "a")!
+        func mine(_ position: TimeInterval, at millis: Int64) -> AudiobookBookmark { AudiobookBookmark(trackID: a, position: position, duration: 100, updatedAtMillis: millis) }
+        func there(_ position: TimeInterval, at millis: Int64) -> ShelfProgress { ShelfProgress(position: position, finished: false, updatedMillis: millis) }
+        let ahead = ShelfLink(book: "i1", tracks: [a], seconds: [100], syncedMillis: 1000, serverMillis: 90_000)
+        XCTAssertEqual(shelfMove(ahead, here: mine(50, at: 2000), there: there(20, at: 90_000)), .send(ShelfProgress(position: 50, finished: false, updatedMillis: 2000)), "nobody moved it there since")
+        let behind = ShelfLink(book: "i1", tracks: [a], seconds: [100], syncedMillis: 80_000, serverMillis: 1000)
+        guard case .take(let taken) = shelfMove(behind, here: mine(20, at: 80_000), there: there(50, at: 2000)) else { return XCTFail("only the server's moved") }
+        XCTAssertEqual(taken.position, 50)
+        XCTAssertEqual(shelfMove(behind, here: mine(20, at: 95_000), there: there(50, at: 2000)), .send(ShelfProgress(position: 20, finished: false, updatedMillis: 95_000)), "both moved: the later one")
+    }
+
+    func testALinkSavedBeforeStillOpens() throws {
+        let saved = Data(#"{"book":"i1","tracks":[{"rawValue":"a"}],"seconds":[100],"syncedMillis":5}"#.utf8)
+        XCTAssertEqual(try JSONDecoder().decode(ShelfLink.self, from: saved), ShelfLink(book: "i1", tracks: [TrackID(rawValue: "a")!], seconds: [100], syncedMillis: 5))
+    }
+
+    func testBooksAreKeptInStepAgainWhenTheSameAccountSignsInAgain() throws {
+        let sam = ShelfAccount(server: URL(string: "https://books.example.org")!, user: "sam", token: "a1")
+        var kept = ShelfLinks(of: sam)
+        XCTAssertTrue(kept.books.isEmpty)
+        kept.books["k"] = ShelfLink(book: "i1", tracks: [TrackID(rawValue: "a")!], seconds: [100])
+        let saved = try JSONEncoder().encode(kept)
+        XCTAssertFalse(String(decoding: saved, as: UTF8.self).contains("example.org"), "signed out, it does not say where or who")
+        let read = try JSONDecoder().decode(ShelfLinks.self, from: saved)
+        var again = sam
+        again.token = "b2"
+        XCTAssertEqual(ShelfLinks(of: again, kept: read), kept)
+        XCTAssertTrue(ShelfLinks(of: ShelfAccount(server: sam.server, user: "ben", token: "c"), kept: read).books.isEmpty)
+        XCTAssertTrue(ShelfLinks(of: ShelfAccount(server: URL(string: "https://other.example.org")!, user: "sam", token: "c"), kept: read).books.isEmpty)
+    }
 }
