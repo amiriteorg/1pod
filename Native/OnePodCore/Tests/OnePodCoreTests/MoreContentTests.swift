@@ -280,8 +280,8 @@ final class MoreContentTests: XCTestCase {
         XCTAssertEqual([0, 400, 999_000, 12_400_000, 1_240_000_000, 128_000_000_000].map { sizeText($0) }, ["0 KB", "1 KB", "999 KB", "12 MB", "1.2 GB", "128 GB"])
         // Two files of one song: the spare is the one the menus do not list.
         let twice = [sampleTrack(id: "x", title: "Same"), sampleTrack(id: "y", title: "Same"), sampleTrack(id: "z", title: "Other")]
-        XCTAssertEqual(spareCopies(twice).count, 1)
-        XCTAssertNotNil(SongCopies(twice).listedAs[spareCopies(twice)[0].id])
+        XCTAssertEqual(spareCopies(twice, seconds: { _ in 0 }).count, 1)
+        XCTAssertNotNil(SongCopies(twice).listedAs[spareCopies(twice, seconds: { _ in 0 })[0].id])
         var lists = UserPlaylists(onTheGo: ["y", "z"], lists: [UserPlaylist(id: "p", name: "P", items: ["z", "y", "y"])])
         lists.replace(SongCopies(twice).listedAs)
         XCTAssertEqual(lists.onTheGo, ["x", "z"])
@@ -295,15 +295,20 @@ final class MoreContentTests: XCTestCase {
         XCTAssertEqual(shares.map { $0.tracks.map(\.id.rawValue) }, [["a1", "a2"], ["b1"]])
     }
 
-    /// Files without tags share their names, "Track 01" of an unknown album. Only one of the same
-    /// size is a copy that can go.
+    /// A live take can have the names of the song, and files without tags all share theirs, "Track 01"
+    /// of an unknown album. Only a copy that plays as long as the one listed can go.
     func testRecordingsThatOnlyShareTheirNamesAreNotSpare() {
-        func file(_ id: String, _ bytes: Int64) -> Track {
-            var track = sampleTrack(id: id, title: "Track 01", album: "Unknown album")
+        func file(_ id: String, _ bytes: Int64, by artist: String = "Ada", _ format: AudioFormat = .mp3) -> Track {
+            var track = sampleTrack(id: id, title: "Track 01", album: "One", artist: artist)
             track.byteLength = bytes
+            track.format = format
             return track
         }
-        XCTAssertEqual(spareCopies([file("a", 4000), file("b", 6000)]).map(\.id.rawValue), [])
-        XCTAssertEqual(spareCopies([file("a", 4000), file("b", 4000), file("c", 6000)]).count, 1)
+        let lengths = ["flac": 200.1, "mp3": 201, "live": 251]
+        func spares(_ tracks: [Track]) -> [String] { spareCopies(tracks) { lengths[$0.id.rawValue] ?? 0 }.map(\.id.rawValue) }
+        XCTAssertEqual(spares([file("mp3", 4000), file("live", 5000), file("flac", 30_000, .flac)]), ["mp3"])
+        XCTAssertEqual(spares([file("mp3", 4000), file("other", 5000)]), [], "its length is not known")
+        XCTAssertEqual(spares([file("a", 4000), file("b", 4000)]), ["b"])
+        XCTAssertEqual(spares([file("mp3", 4000, by: "Unknown artist"), file("flac", 30_000, by: "Unknown artist", .flac)]), [])
     }
 }

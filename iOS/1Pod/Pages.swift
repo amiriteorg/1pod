@@ -117,7 +117,7 @@ extension AppModel {
         }
         let heard = owned.filter { podcasts.holds($0.id) && resumePoints.state($0.id) == .played }
         let finished = shares(.books).flatMap { share in share.tracks.first.map { bookmarks[audiobookKey(for: $0).storageKey]?.finished == true } == true ? share.tracks : [] }
-        let spares = spareCopies(owned.filter { !podcasts.holds($0.id) })
+        let spares = spareCopies(owned.filter { !podcasts.holds($0.id) }, seconds: expectedDuration(for:))
         for (title, tracks) in [("Heard episodes", heard), ("Finished books", finished), ("Duplicate songs", spares)] where !tracks.isEmpty {
             rows.append(PageRow(title, sizeText(storedBytes(tracks))) { [weak self] in self?.askToDelete(.named(tracks, title.lowercased())) })
         }

@@ -2,6 +2,7 @@ package app.onepod.core
 
 import java.math.BigDecimal
 import java.math.RoundingMode
+import kotlin.math.abs
 import kotlin.math.roundToLong
 import kotlinx.serialization.Serializable
 
@@ -43,14 +44,22 @@ fun storageShares(part: StoragePart, tracks: List<Track>, show: (Track) -> Podca
 }
 
 /**
- * The spare copies of songs held more than once. The one the menus list is kept. Files without
- * tags can share a name and be different recordings, so only one of the same size is a copy here.
+ * The spare copies of songs held more than once. The one the menus list is kept. Two recordings can
+ * share their names, so a spare is one of the same size, or one that plays as long: the same song in
+ * another format. Without an artist the names say too little for that. `seconds` is how long a song
+ * plays, 0 when it is not known.
  */
-fun spareCopies(tracks: List<Track>): List<Track> {
+fun spareCopies(tracks: List<Track>, seconds: (Track) -> Double): List<Track> {
     val own = tracks.filter { it.collection == CollectionKind.owned && !it.id.isFromPhoneLibrary && it.available && !it.isAudiobook }
     val copies = SongCopies(own)
-    val sizes = own.associate { it.id to it.byteLength }
-    return own.filter { track -> copies.listedAs[track.id]?.let { sizes[it] == track.byteLength } == true }
+    return own.filter { track ->
+        val listed = if (track.id in copies.listedAs) copies.copies(track).first() else return@filter false
+        if (listed.byteLength == track.byteLength) return@filter true
+        if (track.groupingArtist == "Unknown artist") return@filter false
+        val length = seconds(track)
+        val other = seconds(listed)
+        length > 0 && other > 0 && abs(length - other) <= 2
+    }
 }
 
 /** "1.2 GB", "340 MB", "12 KB": short, for the end of a row. */

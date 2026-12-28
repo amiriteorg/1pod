@@ -310,8 +310,8 @@ class MoreContentTests {
         assertEquals("10.0 GB", sizeText(9_950_000_000L)) // Added: rounded as Foundation rounds it.
         // Two files of one song: the spare is the one the menus do not list.
         val twice = listOf(sampleTrack(id = "x", title = "Same"), sampleTrack(id = "y", title = "Same"), sampleTrack(id = "z", title = "Other"))
-        assertEquals(1, spareCopies(twice).size)
-        assertNotNull(SongCopies(twice).listedAs[spareCopies(twice)[0].id])
+        assertEquals(1, spareCopies(twice) { 0.0 }.size)
+        assertNotNull(SongCopies(twice).listedAs[spareCopies(twice) { 0.0 }[0].id])
         val lists = UserPlaylists(onTheGo = listOf("y", "z"), lists = listOf(UserPlaylist(id = "p", name = "P", items = listOf("z", "y", "y")))).replace(SongCopies(twice).listedAs)
         assertEquals(listOf("x", "z"), lists.onTheGo)
         assertEquals(listOf("z", "x", "x"), lists.lists[0].items)
@@ -325,12 +325,17 @@ class MoreContentTests {
     }
 
     /**
-     * Files without tags share their names, "Track 01" of an unknown album. Only one of the same
-     * size is a copy that can go.
+     * A live take can have the names of the song, and files without tags all share theirs, "Track 01"
+     * of an unknown album. Only a copy that plays as long as the one listed can go.
      */
     @Test fun testRecordingsThatOnlyShareTheirNamesAreNotSpare() {
-        fun file(id: String, bytes: Long): Track = sampleTrack(id = id, title = "Track 01", album = "Unknown album").copy(byteLength = bytes)
-        assertEquals(emptyList(), spareCopies(listOf(file("a", 4000), file("b", 6000))).map { it.id.rawValue })
-        assertEquals(1, spareCopies(listOf(file("a", 4000), file("b", 4000), file("c", 6000))).size)
+        fun file(id: String, bytes: Long, by: String = "Ada", format: AudioFormat = AudioFormat.mp3): Track =
+            sampleTrack(id = id, title = "Track 01", album = "One", artist = by).copy(byteLength = bytes, format = format)
+        val lengths = mapOf("flac" to 200.1, "mp3" to 201.0, "live" to 251.0)
+        fun spares(vararg tracks: Track) = spareCopies(tracks.toList()) { lengths[it.id.rawValue] ?: 0.0 }.map { it.id.rawValue }
+        assertEquals(listOf("mp3"), spares(file("mp3", 4000), file("live", 5000), file("flac", 30_000, format = AudioFormat.flac)))
+        assertEquals(emptyList(), spares(file("mp3", 4000), file("other", 5000)), "its length is not known")
+        assertEquals(listOf("b"), spares(file("a", 4000), file("b", 4000)))
+        assertEquals(emptyList(), spares(file("mp3", 4000, by = "Unknown artist"), file("flac", 30_000, by = "Unknown artist", format = AudioFormat.flac)))
     }
 }

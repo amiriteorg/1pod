@@ -3732,7 +3732,7 @@ final class AppModel {
     }
 
     /// Cached track length for audiobook detail rows and Now Playing pre-population.
-    private func expectedDuration(for track: Track) -> TimeInterval {
+    func expectedDuration(for track: Track) -> TimeInterval {
         if track.id.isRadio { return 0 }
         if let cached = durationCache[track.id] { return cached }
         var seconds: TimeInterval = 0

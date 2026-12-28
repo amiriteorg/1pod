@@ -60,13 +60,20 @@ public func storageShares(_ part: StoragePart, tracks: [Track], show: (Track) ->
     return shares.enumerated().sorted { $0.element.bytes != $1.element.bytes ? $0.element.bytes > $1.element.bytes : $0.offset < $1.offset }.map(\.element)
 }
 
-/// The spare copies of songs held more than once. The one the menus list is kept. Files without
-/// tags can share a name and be different recordings, so only one of the same size is a copy here.
-public func spareCopies(_ tracks: [Track]) -> [Track] {
+/// The spare copies of songs held more than once. The one the menus list is kept. Two recordings can
+/// share their names, so a spare is one of the same size, or one that plays as long: the same song in
+/// another format. Without an artist the names say too little for that. `seconds` is how long a song
+/// plays, 0 when it is not known.
+public func spareCopies(_ tracks: [Track], seconds: (Track) -> TimeInterval) -> [Track] {
     let own = tracks.filter { $0.collection == .owned && !$0.id.isFromMediaLibrary && $0.available && !$0.isAudiobook }
     let copies = SongCopies(own)
-    let sizes = Dictionary(own.map { ($0.id, $0.byteLength) }, uniquingKeysWith: { first, _ in first })
-    return own.filter { track in copies.listedAs[track.id].map { sizes[$0] == track.byteLength } ?? false }
+    return own.filter { track in
+        guard copies.listedAs[track.id] != nil, let listed = copies.copies(of: track).first else { return false }
+        if listed.byteLength == track.byteLength { return true }
+        guard track.groupingArtist != "Unknown artist" else { return false }
+        let (length, other) = (seconds(track), seconds(listed))
+        return length > 0 && other > 0 && abs(length - other) <= 2
+    }
 }
 
 /// "1.2 GB", "340 MB", "12 KB": short, for the end of a row.

@@ -128,7 +128,7 @@ private fun AppModel.storageRows(): List<PageRow> {
     val finished = shares(StoragePart.books).flatMap { share ->
         if (share.tracks.firstOrNull()?.let { bookmarks[audiobookKey(it).storageKey]?.finished } == true) share.tracks else emptyList()
     }
-    val spares = spareCopies(owned.filter { !podcasts.holds(it.id) })
+    val spares = spareCopies(owned.filter { !podcasts.holds(it.id) }, seconds = { expectedDuration(it) })
     for ((title, tracks) in listOf("Heard episodes" to heard, "Finished books" to finished, "Duplicate songs" to spares)) {
         if (tracks.isEmpty()) continue
         rows.add(PageRow(title, sizeText(storedBytes(tracks))) { askToDelete(AppModel.Deletion.Named(tracks, title.lowercase())) })

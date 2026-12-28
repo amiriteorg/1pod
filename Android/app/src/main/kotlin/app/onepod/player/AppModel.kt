@@ -3850,7 +3850,7 @@ class AppModel(context: Context) {
     }
 
     /** Cached track length for audiobook detail rows and Now Playing pre-population. */
-    private fun expectedDuration(track: Track): Double {
+    internal fun expectedDuration(track: Track): Double {
         if (track.id.isRadio) return 0.0
         durationCache[track.id]?.let { return it }
         var seconds = 0.0
