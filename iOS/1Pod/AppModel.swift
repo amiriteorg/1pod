@@ -2160,20 +2160,42 @@ final class AppModel {
             pendingDeletion = nil
             if case .confirmDelete = navigation.page { leaveMenu() }
         case .markPlayed(let played):
+            if played { letGo { track in heldTracks.contains { $0.id == track.id } } }
             for track in heldTracks { resumePoints.mark(track.id, played: played, atMillis: Int64(Date.now.timeIntervalSince1970 * 1000)) }
             saveResumePoints()
             leaveMenu()
         case .markFinished(let finished):
             if let first = heldTracks.first {
+                let key = audiobookKey(for: first)
                 if finished {
+                    letGo { $0.isAudiobook && audiobookKey(for: $0) == key }
                     finishBook(first)
                 } else {
-                    bookmarks[audiobookKey(for: first).storageKey] = nil
+                    // At its start, rather than with no place: a server the book is from has it as finished.
+                    bookmarks[key.storageKey] = AudiobookBookmark(trackID: first.id, position: 0, duration: 0, updatedAtMillis: Int64(Date.now.timeIntervalSince1970 * 1000))
                     saveBookmarks()
+                    keepInStep(key.storageKey)
                 }
             }
             leaveMenu()
         }
+    }
+
+    /// What is marked as heard leaves the player, as its place in there would undo the mark.
+    func letGo(_ matches: (Track) -> Bool) {
+        guard let track = playback.track, matches(track) else { return }
+        emptyPlayer()
+        queue = nil
+        queueSource = nil
+        persistPlayback()
+        publishNowPlaying()
+    }
+
+    /// Nothing is loaded: no place and no length of the last track are left to show.
+    private func emptyPlayer() {
+        playback.clear()
+        engine.unload()
+        navigation.selectedTrackID = nil
     }
 
     /// What the LCD's title bar says. Pages about one song or playlist name it.
@@ -2373,10 +2395,7 @@ final class AppModel {
             for (gone, kept) in stays { handOver(&history, from: gone, to: kept) }
         }
         let heard = Set(shown.filter { resumePoints.state($0.id) == .played }.map(\.id))
-        if let current = playback.track, ids.contains(current.id) {
-            playback.clear()
-            navigation.selectedTrackID = nil
-        }
+        if let current = playback.track, ids.contains(current.id) { emptyPlayer() }
         let gone = (try? store.delete(doomed.map(\.id))) ?? []
         playlists.forget(ids)
         savePlaylists()
@@ -3016,6 +3035,7 @@ final class AppModel {
         case play(ServerSong)
         case tune(ServerStation)
         case keep
+        case openKept(String)
         case reload
         case disconnect
         case nothing
@@ -3027,7 +3047,12 @@ final class AppModel {
         var entries: [(LCDRow, ServerAction)] = []
         if place.kind == .root { entries.append((LCDRow(title: "Search", hint: "›"), .search)) }
         if place.kind == .album || place.kind == .playlist, !server.songs(place).isEmpty {
-            entries.append((LCDRow(title: keepLine.contains(place.key) ? "Stop Download" : "Keep on this iPhone", hint: keepLine.hint(place.key) ?? "↓"), .keep))
+            let paths = server.songs(place).map(serverLibraryPath)
+            if !keepLine.contains(place.key), let first = paths.first, countOnPhone(paths) >= Set(paths).count {
+                entries.append((LCDRow(title: "On this iPhone", hint: "›"), .openKept(first)))
+            } else {
+                entries.append((LCDRow(title: keepLine.contains(place.key) ? "Stop Download" : "Keep on this iPhone", hint: keepLine.hint(place.key) ?? "↓"), .keep))
+            }
         }
         if let found = server.entries(place) {
             let playing = playback.track?.id
@@ -3082,6 +3107,8 @@ final class AppModel {
             tune(station, among: stations)
         case .keep:
             keepOnPhone(place)
+        case .openKept(let path):
+            openKept(path)
         case .reload:
             server.list(place, force: true)
         case .disconnect:
@@ -4048,7 +4075,8 @@ final class AppModel {
     /// What a song or album menu would put on the watch: the book, the album, or the one song.
     private func heldWatchPick() -> WatchPick? {
         let held = heldTracks
-        guard let first = held.first else { return nil }
+        // The watch is sent files. A song played from a server has none on the phone.
+        guard let first = held.first, held.allSatisfy(listable) else { return nil }
         switch navigation.page {
         case .albumMenu(let key, _):
             return held.allSatisfy(\.isAudiobook) ? .audiobook(audiobookKey(for: first)) : .album(key)

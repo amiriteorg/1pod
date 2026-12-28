@@ -156,7 +156,9 @@ extension AppModel {
     private func markAllPlayed(_ show: PodcastRef) {
         let now = Int64(Date.now.timeIntervalSince1970 * 1000)
         let list = podcasts.episodes[show.feed] ?? []
-        for track in episodeTracks(of: show.feed) { resumePoints.mark(track.id, played: true, atMillis: now) }
+        let kept = episodeTracks(of: show.feed)
+        letGo { track in kept.contains { $0.id == track.id } }
+        for track in kept { resumePoints.mark(track.id, played: true, atMillis: now) }
         podcasts.mark(list.filter { ownedTrack(for: $0) == nil }, heard: true)
         saveResumePoints()
         notice = "Marked all as played"

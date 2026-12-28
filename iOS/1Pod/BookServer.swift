@@ -355,6 +355,9 @@ extension AppModel {
             case .nothing: break
             case .send(let place):
                 guard await books.keep(place, in: link) else { return }
+                // Audiobookshelf lets go of the place that comes with taking a book off the finished
+                // ones, and keeps the next.
+                if there?.finished == true, !place.finished { _ = await books.keep(place, in: link) }
             case .take(let mark):
                 if playback.engine.isPlaying, let track = playback.track, track.isAudiobook, audiobookKey(for: track).storageKey == key { return }
                 bookmarks[key] = mark
