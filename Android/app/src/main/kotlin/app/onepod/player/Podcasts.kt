@@ -1,13 +1,16 @@
 package app.onepod.player
 
 import android.content.Context
+import android.net.ConnectivityManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import app.onepod.core.DownloadLine
+import app.onepod.core.FeedLogin
 import app.onepod.core.PodcastEpisode
+import app.onepod.core.PodcastFeed
 import app.onepod.core.PodcastRef
 import app.onepod.core.PodcastShow
 import app.onepod.core.TrackID
@@ -26,27 +29,34 @@ import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.min
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 
 // Ported from iOS/1Pod/Podcasts.swift.
 
 /**
  * Podcasts are the one part of the player that uses the network, and only when asked:
  * a directory search, a feed refresh, or an episode download. A downloaded episode is
- * handed to the library and from then on is an owned file like any other. Runs on the main thread.
+ * handed to the library and from then on is an owned file like any other. A feed that asks for a
+ * name and password is sent them, and they go to no other host. Runs on the main thread.
  */
 class PodcastLibrary internal constructor(
     root: File,
     /** Where downloads are put while they are under way: the phone's temporary files. */
     temporary: File,
+    keychain: Keychain,
+    /** Whether the phone is on a network that costs nothing by the megabyte, such as Wi-Fi. */
+    private val unmetered: () -> Boolean,
     private val scope: CoroutineScope,
 ) {
-    constructor(context: Context, root: File) : this(root, File(context.cacheDir, "tmp"), mainScope())
+    constructor(context: Context, root: File) : this(root, File(context.cacheDir, "tmp"), Keychain.of(context), unmetered(context), mainScope())
 
     var subscriptions by mutableStateOf<List<PodcastShow>>(emptyList())
         private set
@@ -56,6 +66,23 @@ class PodcastLibrary internal constructor(
         private set
     var failed by mutableStateOf<Set<String>>(emptySet())
         private set
+
+    /** Shows whose feed asked for a name and password, or did not take the ones it was given. */
+    var locked by mutableStateOf<Set<String>>(emptySet())
+        private set
+
+    /**
+     * Episodes that are not on the phone but were heard, or marked so; and those taken off the
+     * phone before they were heard. Neither is fetched again by itself.
+     */
+    var heard by mutableStateOf<Set<String>>(emptySet())
+        private set
+    var letGo by mutableStateOf<Set<String>>(emptySet())
+        private set
+
+    /** Names and passwords of private feeds, by feed. Kept in the keychain. */
+    private var logins by mutableStateOf<Map<String, FeedLogin>>(emptyMap())
+    private val loginItem = KeychainItem(keychain, "app.1pod.player.feeds", MapSerializer(String.serializer(), FeedLogin.serializer()))
     var progress by mutableStateOf<Map<String, Double>>(emptyMap())
         private set
     var owned by mutableStateOf<Map<String, String>>(emptyMap())
@@ -96,9 +123,18 @@ class PodcastLibrary internal constructor(
     /** Called when a show's cover has arrived. */
     var onCover: (() -> Unit)? = null
 
-    /** Called on the main thread with the episode, its show, and the downloaded file. The file is deleted when it returns. */
-    var onDownloaded: ((PodcastEpisode, PodcastRef, File) -> Unit)? = null
+    /**
+     * Called on the main thread with the episode, its show, and the downloaded file. The file is
+     * deleted when it returns. The last says whether somebody asked for it.
+     */
+    var onDownloaded: ((PodcastEpisode, PodcastRef, File, Boolean) -> Unit)? = null
     var onFailed: ((PodcastEpisode) -> Unit)? = null
+
+    /** Called when a show's episodes have been read from its feed. */
+    var onRefreshed: ((PodcastRef) -> Unit)? = null
+
+    /** Downloads nobody pressed for. One that fails says nothing and is tried another time. */
+    private val unasked = HashSet<String>()
 
     private val file = File(root, "podcasts.json")
     private val scratch = File(temporary, "1Pod-podcasts")
@@ -139,12 +175,16 @@ class PodcastLibrary internal constructor(
         val showOfTrack: Map<String, String>? = null,
         val known: Map<String, PodcastShow>? = null,
         val titleOfTrack: Map<String, String>? = null,
+        val heard: List<String>? = null,
+        val letGo: List<String>? = null,
     )
 
     /** The feed's title for a downloaded episode and the show it came from: Swift's `(title:, show:)`. */
     data class Label(val title: String?, val show: PodcastShow?)
 
     init {
+        // What a download left as it was stopped, or as the app was, is let go.
+        scratch.deleteRecursively()
         scratch.mkdirs()
         coverFolder.mkdirs()
         val saved = try {
@@ -160,6 +200,8 @@ class PodcastLibrary internal constructor(
             val showOf = (saved.showOfTrack ?: emptyMap()).toMutableMap()
             val knownShows = (saved.known ?: emptyMap()).toMutableMap()
             titleOfTrack = saved.titleOfTrack ?: emptyMap()
+            heard = saved.heard?.toSet() ?: emptySet()
+            letGo = saved.letGo?.toSet() ?: emptySet()
             for (show in subscriptions) if (knownShows[show.feed] == null) knownShows[show.feed] = show
             // Downloads made before shows were recorded: find each one's show from the cached feeds.
             for ((episode, track) in owned) {
@@ -178,6 +220,7 @@ class PodcastLibrary internal constructor(
                 episodes = episodes + (feed to listed + PodcastEpisode(id = episode, title = title, published = null, duration = null, audio = feed, byteLength = null))
             }
         }
+        logins = loginItem.load() ?: emptyMap()
         sweepCovers()
     }
 
@@ -307,16 +350,73 @@ class PodcastLibrary internal constructor(
     fun isSubscribed(show: PodcastRef): Boolean = subscriptions.any { it.feed == show.feed }
 
     fun toggleSubscription(show: PodcastRef) {
-        val index = subscriptions.indexOfFirst { it.feed == show.feed }
-        if (index >= 0) {
-            subscriptions = subscriptions.filterIndexed { at, _ -> at != index }
+        if (isSubscribed(show)) {
+            subscriptions = subscriptions.filter { it.feed != show.feed }
+            save()
         } else {
-            val author = results.firstOrNull { it.feed == show.feed }?.author ?: ""
-            subscriptions = (subscriptions + PodcastShow(feed = show.feed, title = show.title, author = author))
-                .sortedWith { a, b -> standardCompare(a.title, b.title) }
+            val author = results.firstOrNull { it.feed == show.feed }?.author ?: known[show.feed]?.author ?: ""
+            subscribe(listOf(PodcastShow(feed = show.feed, title = show.title, author = author)))
+        }
+    }
+
+    /** Subscribes to shows, and says how many were not subscribed to already. */
+    fun subscribe(shows: List<PodcastShow>): Int {
+        val new = shows.filter { show -> subscriptions.none { it.feed == show.feed } }
+        if (new.isEmpty()) return 0
+        subscriptions = (subscriptions + new).sortedWith { a, b -> standardCompare(a.title, b.title) }
+        for (show in new) {
+            learn(show)
             keepCover(show.feed)
         }
         save()
+        return new.size
+    }
+
+    /** Subscribes to a show by its address, with what its feed has just answered. */
+    fun add(address: String, feed: PodcastFeed, login: FeedLogin?): PodcastRef {
+        val show = PodcastShow(feed = address, title = feed.title.ifEmpty { hostOf(address) ?: address }, author = feed.author)
+        if (login != null) {
+            logins = logins + (address to login)
+            loginItem.save(logins)
+        }
+        locked = locked - address
+        failed = failed - address
+        episodes = episodes + (address to episodesKeepingDownloads(feed.episodes, before = episodes[address] ?: emptyList(), downloaded = owned.keys))
+        refreshed[address] = System.currentTimeMillis()
+        learnCover(feed.artwork, address)
+        subscribe(listOf(show))
+        save()
+        return show.ref
+    }
+
+    fun isPrivate(show: PodcastRef): Boolean = logins[show.feed] != null
+
+    /**
+     * Everything about a show goes: its subscription, its episodes' names, its cover, and the name
+     * and password of a private one. The downloaded files are the library's, and are deleted there first.
+     */
+    fun remove(show: PodcastRef) {
+        for (entry in line.running + line.waiting) if (entry.job.second.feed == show.feed) cancel(entry.job.first)
+        subscriptions = subscriptions.filter { it.feed != show.feed }
+        val gone = (episodes[show.feed] ?: emptyList()).map { it.id }.toSet()
+        heard = heard - gone
+        letGo = letGo - gone
+        episodes = episodes - show.feed
+        refreshed.remove(show.feed)
+        failed = failed - show.feed
+        locked = locked - show.feed
+        if (show.feed in logins) {
+            logins = logins - show.feed
+            loginItem.save(logins)
+        }
+        kept.remove(show.feed)
+        coverFile(show.feed).delete()
+        save()
+    }
+
+    /** Reads the feeds of all subscribed shows again that were not read lately. */
+    fun refreshAll() {
+        for (show in subscriptions) refresh(show.ref)
     }
 
     /** Fetches the feed unless it was read in the last ten minutes. */
@@ -334,9 +434,15 @@ class PodcastLibrary internal constructor(
         failed = failed - show.feed
         scope.launch {
             try {
-                val reply = Requests.data(secureURL(show.feed), headers = headers, timeout = timeout)
+                val address = secureURL(show.feed)
+                val reply = Requests.data(address, headers = headers(address, show.feed), timeout = timeout)
                 val feed = withContext(Dispatchers.Default) { parsePodcastFeed(reply.body) }
                 PageClock.settled()
+                if (reply.status == 401) {
+                    locked = locked + show.feed
+                    return@launch
+                }
+                locked = locked - show.feed
                 if (feed.episodes.isEmpty()) {
                     if (episodes[show.feed] == null) failed = failed + show.feed
                     return@launch
@@ -346,6 +452,7 @@ class PodcastLibrary internal constructor(
                 learn(PodcastShow(feed = show.feed, title = show.title.ifEmpty { feed.title }, author = feed.author))
                 learnCover(feed.artwork, show.feed)
                 save()
+                onRefreshed?.invoke(show)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -362,6 +469,8 @@ class PodcastLibrary internal constructor(
 
     fun remember(episode: PodcastEpisode, track: TrackID, from: PodcastRef) {
         owned = owned + (episode.id to track.rawValue)
+        heard = heard - episode.id
+        letGo = letGo - episode.id
         showOfTrack = showOfTrack + (track.rawValue to from.feed)
         titleOfTrack = titleOfTrack + (track.rawValue to episode.title)
         if (known[from.feed] == null) known = known + (from.feed to PodcastShow(feed = from.feed, title = from.title, author = ""))
@@ -374,13 +483,22 @@ class PodcastLibrary internal constructor(
         save()
     }
 
+    /** Marks episodes that are not on the phone as heard, or as not. */
+    fun mark(episodes: List<PodcastEpisode>, heard: Boolean) {
+        val ids = episodes.map { it.id }.toSet()
+        this.heard = if (heard) this.heard + ids else this.heard - ids
+        letGo = letGo - ids
+        save()
+    }
+
     /** The episode kept as this track was deleted from the phone. It can be downloaded again. */
-    fun forget(track: TrackID) {
+    fun forget(track: TrackID, heard: Boolean = false) {
         if (showOfTrack[track.rawValue] == null && track.rawValue !in owned.values) return
         // One whose own address is gone cannot be downloaded again, so it leaves the list as well.
         showOfTrack[track.rawValue]?.let { feed ->
             val gone = owned.filterValues { it == track.rawValue }.keys
             episodes[feed]?.let { listed -> episodes = episodes + (feed to listed.filterNot { it.id in gone && it.audio == feed }) }
+            if (heard) this.heard = this.heard + gone else letGo = letGo + gone
         }
         owned = owned.filterValues { it != track.rawValue }
         showOfTrack = showOfTrack - track.rawValue
@@ -392,10 +510,31 @@ class PodcastLibrary internal constructor(
      * Downloads an episode, or puts it in line when three are downloading. One already on its way
      * or in line is not asked for again.
      */
-    fun download(episode: PodcastEpisode, from: PodcastRef) {
+    fun download(episode: PodcastEpisode, from: PodcastRef, asked: Boolean = true) {
+        // Nobody pressed for it, so it waits for a time when the phone is on Wi-Fi.
+        if (!asked && !unmetered()) return
+        if (asked) unasked.remove(episode.id) else if (!line.contains(episode.id)) unasked.add(episode.id)
         val (next, joined) = line.add(episode.id, episode to from)
         line = next
         if (joined is DownloadLine.Joined.Started) start(joined.entry)
+    }
+
+    /** Whether an episode is downloading or in line to. */
+    fun isComing(episode: PodcastEpisode): Boolean = line.contains(episode.id)
+
+    /** Stops an episode's download, or takes it out of the line. */
+    fun cancel(episode: PodcastEpisode) {
+        val (next, left) = line.leave(episode.id)
+        line = next
+        if (left.stopped != null) downloader.cancel(episode.id)
+        progress = progress - episode.id
+        unasked.remove(episode.id)
+        left.started.forEach { start(it) }
+    }
+
+    /** Auto-download was switched off: what it was fetching is let go. */
+    fun cancelUnasked() {
+        for (entry in line.running + line.waiting) if (entry.key in unasked) cancel(entry.job.first)
     }
 
     /** Whether an episode is waiting for its turn to download. */
@@ -405,7 +544,8 @@ class PodcastLibrary internal constructor(
         val episode = entry.job.first
         progress = progress + (episode.id to 0.0)
         val name = UUID.randomUUID().toString().uppercase() + "-" + episodeFileName(episode.title, episode.audio)
-        downloader.start(episode.id, secureURL(episode.audio), headers, File(scratch, name))
+        val address = secureURL(episode.audio)
+        downloader.start(episode.id, address, headers(address, entry.job.second.feed), File(scratch, name)) { episode.id !in unasked || unmetered() }
     }
 
     /** Takes a download that ended out of the line, and starts the next in its place. */
@@ -425,13 +565,15 @@ class PodcastLibrary internal constructor(
             }
             is Downloader.Event.Finished -> {
                 progress = progress - event.id
+                val asked = !unasked.remove(event.id)
                 val item = ended(event.id) ?: return
-                onDownloaded?.invoke(item.first, item.second, event.file)
+                onDownloaded?.invoke(item.first, item.second, event.file, asked)
                 event.file.delete()
             }
             is Downloader.Event.Failed -> {
                 progress = progress - event.id
-                ended(event.id)?.let { onFailed?.invoke(it.first) }
+                val quiet = unasked.remove(event.id)
+                ended(event.id)?.let { if (!quiet) onFailed?.invoke(it.first) }
             }
         }
     }
@@ -477,9 +619,17 @@ class PodcastLibrary internal constructor(
         }
     }
 
+    /** A request to a feed's own host carries the feed's name and password, when it has them. */
+    private fun headers(address: String, feed: String): List<Pair<String, String>> {
+        val login = logins[feed] ?: return headers
+        val home = hostOf(feed) ?: return headers
+        return if (hostOf(address).equals(home, ignoreCase = true)) headers + ("Authorization" to login.authorization) else headers
+    }
+
     private fun save() {
         // Episodes and cover addresses are kept only for shows that are subscribed or have downloads.
         val keptFeeds = heldFeeds
+        val listed = keptFeeds.flatMap { feed -> (episodes[feed] ?: emptyList()).map { it.id } }.toSet()
         val saved = Saved(
             subscriptions = subscriptions,
             episodes = episodes.filterKeys { it in keptFeeds },
@@ -488,6 +638,8 @@ class PodcastLibrary internal constructor(
             showOfTrack = showOfTrack,
             known = known.filterKeys { it in keptFeeds },
             titleOfTrack = titleOfTrack,
+            heard = heard.filter { it in listed }.sorted(),
+            letGo = letGo.filter { it in listed }.sorted(),
         )
         writeAtomically(file, storedJson.encodeToString(Saved.serializer(), saved).toByteArray(Charsets.UTF_8))
     }
@@ -499,6 +651,12 @@ class PodcastLibrary internal constructor(
         val headers = listOf("User-Agent" to "1Pod/0.1")
 
         fun retryDelay(failures: Int): Double = listOf(0.0, 15.0, 60.0, 240.0)[failures.coerceIn(0, 3)]
+
+        /** Asks the phone about the network it is on. With none, nothing can be fetched either. */
+        fun unmetered(context: Context): () -> Boolean {
+            val network = context.getSystemService(ConnectivityManager::class.java)
+            return { !network.isActiveNetworkMetered }
+        }
     }
 }
 
@@ -510,30 +668,51 @@ private class Downloader(private val scope: CoroutineScope, private val report: 
         data class Failed(val id: String) : Event
     }
 
-    fun start(id: String, address: String, headers: List<Pair<String, String>>, destination: File) {
-        scope.launch {
+    /** The downloads under way, by episode. */
+    private val jobs = HashMap<String, Job>()
+
+    /** Stops a download. Nothing more is reported about it. */
+    fun cancel(id: String) {
+        jobs.remove(id)?.cancel()
+    }
+
+    /** `allowed` is asked as the download starts, as it may have waited in line for a while. */
+    fun start(id: String, address: String, headers: List<Pair<String, String>>, destination: File, allowed: () -> Boolean) {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val own = coroutineContext[Job]
+            fun end(event: Event) {
+                if (jobs[id] !== own) return
+                jobs.remove(id)
+                report(event)
+            }
             var shown = 0.0
             try {
+                if (!allowed()) {
+                    end(Event.Failed(id))
+                    return@launch
+                }
                 val status = Requests.download(address, destination, headers, timeout = 30.0) { written, expected ->
                     if (expected <= 0) return@download
                     val fraction = min(0.99, written.toDouble() / expected)
                     // Told on the main thread only when it has moved enough to show.
                     if (fraction - shown >= 0.01) {
                         shown = fraction
-                        scope.launch { report(Event.Progress(id, fraction)) }
+                        scope.launch { if (jobs[id] === own) report(Event.Progress(id, fraction)) }
                     }
                 }
                 if (status !in 200..299) {
                     destination.delete()
-                    report(Event.Failed(id))
+                    end(Event.Failed(id))
                     return@launch
                 }
-                report(Event.Finished(id, destination))
+                end(Event.Finished(id, destination))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                report(Event.Failed(id))
+                end(Event.Failed(id))
             }
         }
+        jobs[id] = job
+        job.start()
     }
 }
