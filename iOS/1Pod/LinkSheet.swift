@@ -169,14 +169,17 @@ extension AppModel {
         }
     }
 
-    /// Subscribes to a list of shows, from an address or a file.
-    func subscribed(to shows: [PodcastShow]) {
+    /// Subscribes to a list of shows, from an address or a file, and says so after `before`, which
+    /// is what else came in with it. Podcasts opens unless `stay` is set.
+    func subscribed(to shows: [PodcastShow], after before: String = "", stay: Bool = false) {
         let new = podcasts.subscribe(shows)
-        notice = shows.isEmpty ? "That list has no podcasts in it."
+        let said = shows.isEmpty ? "That list has no podcasts in it."
             : new == 0 ? "You are subscribed to all of these already."
             : new == 1 ? "Subscribed to 1 podcast" : "Subscribed to \(new) podcasts"
+        notice = before.isEmpty ? said : "\(before) · \(said)"
         guard new > 0 else { return }
         podcasts.refreshAll()
+        if stay { return }
         if case .podcasts = navigation.page { return }
         open(.podcasts(index: 0))
     }

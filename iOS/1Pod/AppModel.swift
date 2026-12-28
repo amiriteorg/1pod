@@ -3867,11 +3867,13 @@ final class AppModel {
         let report = ImportReport(results: results)
         reloadOwned()
         let made = addPlaylists(playlistsRead)
+        let songs = results.isEmpty && (!made.isEmpty || shows != nil) ? made
+            : importSummary(report) + (covers > 0 ? " · \(covers) \(covers == 1 ? "cover" : "covers") found" : "") + (made.isEmpty ? "" : " · \(made)")
         if let shows {
-            subscribed(to: shows)
+            // Songs that came in as well are shown below, and a file left in the folder moves nobody.
+            subscribed(to: shows, after: songs, stay: !results.isEmpty || selection.origin == .dropped)
         } else {
-            notice = results.isEmpty && !made.isEmpty ? made
-                : importSummary(report) + (covers > 0 ? " · \(covers) \(covers == 1 ? "cover" : "covers") found" : "") + (made.isEmpty ? "" : " · \(made)")
+            notice = songs
         }
         prefetchCovers()
         // Open the matching section when the listener is still where the import began. Anywhere
