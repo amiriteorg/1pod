@@ -222,13 +222,21 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
     public var audiobookSpeed: AudiobookSpeed
     public var shuffle: ShuffleMode
     public var repeatMode: RepeatMode
-    /// Labs › Lyrics. Nil, and off, until the listener turns it on and gives the address of a
+    /// Advanced › Lyrics. Nil, and off, until the listener turns it on and gives the address of a
     /// Lyrica server they run. Turning it off forgets the address.
     public var lyricsServer: URL?
     /// How the sound is shaped. It is for sound 1Pod plays itself, which Apple Music is not.
     public var equalizer: EqualizerPreset
     /// Plays loud songs quieter, so all sound about as loud as each other.
     public var soundCheck: Bool
+    /// Playback speed for podcast episodes.
+    public var podcastSpeed: AudiobookSpeed
+    /// A book or an episode goes on a few seconds before where it was left, more after a longer pause.
+    public var smartRewind: Bool
+    /// How many of each subscribed show's newest episodes are fetched by themselves.
+    public var autoDownload: AutoDownload
+    /// Takes an episode off the phone once it has been heard to its end.
+    public var removeHeard: Bool
 
     public init(
         shell: ShellFinish = .violet,
@@ -249,7 +257,11 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         repeatMode: RepeatMode = .off,
         lyricsServer: URL? = nil,
         equalizer: EqualizerPreset = .off,
-        soundCheck: Bool = false
+        soundCheck: Bool = false,
+        podcastSpeed: AudiobookSpeed = .x1_0,
+        smartRewind: Bool = true,
+        autoDownload: AutoDownload = .off,
+        removeHeard: Bool = false
     ) {
         self.shell = shell
         self.wheel = wheel
@@ -270,10 +282,14 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         self.lyricsServer = lyricsServer
         self.equalizer = equalizer
         self.soundCheck = soundCheck
+        self.podcastSpeed = podcastSpeed
+        self.smartRewind = smartRewind
+        self.autoDownload = autoDownload
+        self.removeHeard = removeHeard
     }
 
     private enum CodingKeys: String, CodingKey {
-        case shell, wheel, lcd, haptics, clicks, material, lookup, dim, lowered, hapticStrength, server, mediaLibrary, appleMusicCloud, audiobookSpeed, shuffle, lyricsServer, equalizer, soundCheck
+        case shell, wheel, lcd, haptics, clicks, material, lookup, dim, lowered, hapticStrength, server, mediaLibrary, appleMusicCloud, audiobookSpeed, shuffle, lyricsServer, equalizer, soundCheck, podcastSpeed, smartRewind, autoDownload, removeHeard
         case repeatMode = "repeat"
     }
 
@@ -303,6 +319,10 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         lyricsServer = read(.lyricsServer, nil)
         equalizer = read(.equalizer, .off)
         soundCheck = read(.soundCheck, false)
+        podcastSpeed = read(.podcastSpeed, .x1_0)
+        smartRewind = read(.smartRewind, true)
+        autoDownload = read(.autoDownload, .off)
+        removeHeard = read(.removeHeard, false)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -320,6 +340,10 @@ public struct PlayerSettings: Equatable, Codable, Sendable {
         try box.encode(server, forKey: .server)
         try box.encode(equalizer, forKey: .equalizer)
         try box.encode(soundCheck, forKey: .soundCheck)
+        try box.encode(podcastSpeed, forKey: .podcastSpeed)
+        try box.encode(smartRewind, forKey: .smartRewind)
+        try box.encode(autoDownload, forKey: .autoDownload)
+        try box.encode(removeHeard, forKey: .removeHeard)
         try box.encode(mediaLibrary, forKey: .mediaLibrary)
         try box.encode(appleMusicCloud, forKey: .appleMusicCloud)
         try box.encode(audiobookSpeed, forKey: .audiobookSpeed)

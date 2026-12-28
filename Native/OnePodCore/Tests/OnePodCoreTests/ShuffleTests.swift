@@ -110,6 +110,6 @@ final class ShuffleTests: XCTestCase {
         XCTAssertEqual(spokenTitle(of: sampleTrack(id: "a", title: "Velvet", artist: "Copper Line")), "Velvet, by Copper Line")
         XCTAssertEqual(spokenTitle(of: sampleTrack(id: "a", title: "Velvet", artist: " ")), "Velvet")
         XCTAssertEqual(spokenTitle(of: sampleTrack(id: "a", title: "Velvet", artist: "Unknown artist")), "Velvet")
-        XCTAssertTrue(spokenTitle(of: nil).contains("Settings, Labs, Apple Watch"))
+        XCTAssertTrue(spokenTitle(of: nil).contains("Settings, Advanced, Apple Watch"))
     }
 }

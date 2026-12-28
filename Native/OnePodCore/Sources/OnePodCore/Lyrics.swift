@@ -1,6 +1,6 @@
 import Foundation
 
-// Lyrics, a Labs feature that is off until the listener turns it on. They come from a Lyrica
+// Lyrics, an Advanced setting that is off until the listener turns it on. They come from a Lyrica
 // server the listener runs (https://github.com/Wilooper/Lyrica), and from nowhere else: 1Pod
 // ships no lyrics and knows no server of its own. This file only builds addresses and reads
 // replies. The app's `LyricsServer` is the one place that sends a request, to that one server.

@@ -73,10 +73,10 @@ final class EqualizerTests: XCTestCase {
     }
 
     func testThePresetIsChosenOnItsPageAndKept() throws {
-        var state = NavigationState(surface: .player, page: .settings(index: 0), collection: .demo, selectedTrackID: nil)
+        var state = NavigationState(surface: .player, page: .settingsGroup(.sound, index: 0), collection: .demo, selectedTrackID: nil)
         state.settings.equalizer = .jazz
         let settings = menuRows(page: state.page, tracks: [], collection: .demo, settings: state.settings)
-        state.page = .settings(index: try XCTUnwrap(settings.firstIndex { $0.title == "EQ" }))
+        state.page = .settingsGroup(.sound, index: try XCTUnwrap(settings.firstIndex { $0.title == "EQ" }))
         XCTAssertEqual(settings[state.page.index].hint, "Jazz")
         state = reduce(state, .select, tracks: []).state
         // It opens on the one in use.

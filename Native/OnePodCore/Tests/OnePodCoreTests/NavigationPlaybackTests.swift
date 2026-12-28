@@ -88,25 +88,27 @@ final class NavigationPlaybackTests: XCTestCase {
 
     func testMenuOrderReachesImport() {
         let track = sampleTrack(id: "a")
-        var state = NavigationState(surface: .player, page: .home(index: 4), collection: .demo, selectedTrackID: track.id)
+        var state = NavigationState(surface: .player, page: .home(index: 5), collection: .demo, selectedTrackID: track.id)
         state = reduce(state, .select, tracks: [track]).state
         XCTAssertEqual(state.page, .importMusic(index: 0))
         let folder = reduce(state, .wheel(1), tracks: [track])
         XCTAssertEqual(folder.state.page, .importMusic(index: 1))
         XCTAssertEqual(reduce(folder.state, .select, tracks: [track]).effect.present, .folder)
-        let audiobook = reduce(folder.state, .wheel(1), tracks: [track])
-        XCTAssertEqual(audiobook.state.page, .importMusic(index: 2))
-        XCTAssertEqual(reduce(audiobook.state, .select, tracks: [track]).effect.present, .audiobookFiles)
-        let audiobookFolder = reduce(audiobook.state, .wheel(1), tracks: [track])
-        XCTAssertEqual(audiobookFolder.state.page, .importMusic(index: 3))
-        XCTAssertEqual(reduce(audiobookFolder.state, .select, tracks: [track]).effect.present, .audiobookFolder)
+        let link = reduce(folder.state, .wheel(1), tracks: [track])
+        XCTAssertEqual(link.state.page, .importMusic(index: 2))
+        XCTAssertEqual(reduce(link.state, .select, tracks: [track]).effect.present, .link)
+        let books = reduce(reduce(link.state, .wheel(1), tracks: [track]).state, .select, tracks: [track]).state
+        XCTAssertEqual(books.page, .archive(.books, index: 0))
+        XCTAssertEqual(reduce(books, .menu, tracks: [track]).state.page, .importMusic(index: 3))
+        let music = reduce(reduce(link.state, .wheel(2), tracks: [track]).state, .select, tracks: [track]).state
+        XCTAssertEqual(music.page, .archive(.music, index: 0))
     }
 
     func testExtrasOpenFromHomeAndMenuBacksOutOfAnApp() {
         let track = sampleTrack(id: "a")
         let home = menuRows(page: .home(index: 0), tracks: [track], collection: .demo, settings: PlayerSettings())
         let extrasRow = try! XCTUnwrap(home.firstIndex { $0.action == .openExtras })
-        XCTAssertEqual(home[4].action, .openImport)
+        XCTAssertEqual(home[5].action, .openImport)
         XCTAssertEqual(home.last?.action, .openSettings)
 
         var state = NavigationState(surface: .player, page: .home(index: extrasRow), collection: .demo, selectedTrackID: track.id)
@@ -136,7 +138,7 @@ final class NavigationPlaybackTests: XCTestCase {
         let track = sampleTrack(id: "a")
         let home = menuRows(page: .home(index: 0), tracks: [track], collection: .demo, settings: PlayerSettings())
         let row = try XCTUnwrap(home.firstIndex { $0.action == .openPodcasts })
-        XCTAssertEqual(home.map(\.title), ["Now Playing", "Music", "Audiobooks", "Podcasts", "Import", "Extras", "Settings"])
+        XCTAssertEqual(home.map(\.title), ["Now Playing", "Music", "Audiobooks", "Podcasts", "Radio", "Import", "Extras", "Settings"])
 
         let music = menuRows(page: .music(index: 0), tracks: [track], collection: .demo, settings: PlayerSettings())
         XCTAssertEqual(music.map(\.title), ["Album Shelf", "Playlists", "Artists", "Albums", "Songs", "Folders", "Search", "Shuffle Songs"])
@@ -433,14 +435,14 @@ final class NavigationPlaybackTests: XCTestCase {
 
         // The page for a folder, and the way back out of it.
         let track = sampleTrack(id: "a")
-        var state = NavigationState(surface: .player, page: .importMusic(index: 5), collection: .demo, selectedTrackID: track.id)
-        XCTAssertEqual(menuRows(page: state.page, tracks: [track], collection: .demo, settings: PlayerSettings()).map(\.title), ["Add audio files", "Add folder", "Add audiobook", "Add audiobook folder", "iTunes library", "Nextcloud", "Music server", "Open my collection"])
+        var state = NavigationState(surface: .player, page: .importMusic(index: 6), collection: .demo, selectedTrackID: track.id)
+        XCTAssertEqual(menuRows(page: state.page, tracks: [track], collection: .demo, settings: PlayerSettings()).map(\.title), ["Add audio files", "Add folder", "Add from a link", "LibriVox audiobooks", "Live & free music", "iTunes library", "Accounts", "Open my collection"])
         state = reduce(state, .select, tracks: [track]).state
-        XCTAssertEqual(state.page, .cloud("", index: 0))
-        XCTAssertEqual(state.page.title, "Nextcloud")
+        XCTAssertEqual(state.page, .accounts(index: 0))
+        XCTAssertEqual(Page.cloud("", index: 0).title, "Nextcloud")
         XCTAssertEqual(Page.cloud("Music/Low Tide", index: 3).title, "Low Tide")
         XCTAssertEqual(Page.cloud("Music", index: 3).replacingIndex(1), .cloud("Music", index: 1))
-        XCTAssertEqual(reduce(state, .menu, tracks: [track]).state.page, .importMusic(index: 5))
+        XCTAssertEqual(reduce(state, .menu, tracks: [track]).state.page, .importMusic(index: 6))
     }
 
     func testPlaybackOfOwnedFilesPauseSeekSkipAndRestore() throws {
@@ -521,27 +523,41 @@ final class NavigationPlaybackTests: XCTestCase {
             collection: .owned,
             settings: opened.state.settings
         )
-        XCTAssertEqual(rows.map(\.title), ["Shuffle", "Repeat", "Shell", "Shell material", "LCD accent", "Wheel tint", "Night dim", "Position", "EQ", "Sound Check", "Click sound", "Haptics", "Haptic strength", "Online lookup", "App icon", "About", "Labs"])
-        XCTAssertEqual(rows.map(\.hint), ["Off", "Off", "Atomic violet", "Transparent", "Blue", "Original black", "Off", "Centered", "Off", "Off", "Off", "On", "Medium", "Off", "›", "›", "›"])
+        XCTAssertEqual(rows.map(\.title), ["Shuffle", "Repeat", "Sound", "Look", "Podcasts & Books", "Accounts", "Storage", "Advanced", "About"])
+        XCTAssertEqual(rows.map(\.hint), ["Off", "Off", "›", "›", "›", "›", "›", "›", "›"])
 
-        var wheelRow = opened.state
-        wheelRow.page = .settings(index: 5)
+        // Settings › Look, by way of its row, and back out of it.
+        var lookPage = opened.state
+        lookPage.page = .settings(index: 3)
+        lookPage = reduce(lookPage, .select, tracks: [first, second]).state
+        XCTAssertEqual(lookPage.page, .settingsGroup(.look, index: 0))
+        XCTAssertEqual(lookPage.page.title, "Look")
+        XCTAssertEqual(reduce(lookPage, .menu, tracks: [first, second]).state.page, .settings(index: 3))
+        let looks = menuRows(page: lookPage.page, tracks: [], collection: .owned, settings: lookPage.settings)
+        XCTAssertEqual(looks.map(\.title), ["Shell", "Shell material", "LCD accent", "Wheel tint", "Night dim", "Position", "App icon"])
+        XCTAssertEqual(looks.map(\.hint), ["Atomic violet", "Transparent", "Blue", "Original black", "Off", "Centered", "›"])
+        let sounds = menuRows(page: .settingsGroup(.sound, index: 0), tracks: [], collection: .owned, settings: lookPage.settings)
+        XCTAssertEqual(sounds.map(\.title), ["EQ", "Sound Check", "Click sound", "Haptics", "Haptic strength"])
+        XCTAssertEqual(sounds.map(\.hint), ["Off", "Off", "Off", "On", "Medium"])
+
+        var wheelRow = lookPage
+        wheelRow.page = .settingsGroup(.look, index: 3)
         let carbon = reduce(wheelRow, .select, tracks: [first, second])
         XCTAssertEqual(carbon.state.settings.wheel, .carbon)
-        XCTAssertEqual(carbon.state.page, .settings(index: 5))
+        XCTAssertEqual(carbon.state.page, .settingsGroup(.look, index: 3))
 
         var materialRow = carbon.state
-        materialRow.page = .settings(index: 3)
+        materialRow.page = .settingsGroup(.look, index: 1)
         let metal = reduce(materialRow, .select, tracks: [first, second])
         XCTAssertEqual(metal.state.settings.material, .metal)
         let metalRows = menuRows(page: metal.state.page, tracks: [first, second], collection: .owned, settings: metal.state.settings)
-        XCTAssertEqual(Array(metalRows.map(\.hint)[2..<4]), ["Violet", "Metal"])
+        XCTAssertEqual(Array(metalRows.map(\.hint)[0..<2]), ["Violet", "Metal"])
         XCTAssertEqual(ShellFinish.allCases.map { $0.title(in: .metal) }, ["Violet", "Black", "Green", "Blue", "Orange", "Pink", "Silver"])
         XCTAssertEqual(ShellFinish.allCases.map { $0.title(in: .clear) }, ["Atomic violet", "Clear smoke", "Glacier", "Cobalt", "Ember", "Rose", "Bone"])
         XCTAssertEqual(reduce(metal.state, .select, tracks: [first, second]).state.settings.material, .clear)
 
         var shellRow = carbon.state
-        shellRow.page = .settings(index: 2)
+        shellRow.page = .settingsGroup(.look, index: 0)
         var finishes: [ShellFinish] = []
         for _ in ShellFinish.allCases {
             shellRow = reduce(shellRow, .select, tracks: [first, second]).state
@@ -550,7 +566,7 @@ final class NavigationPlaybackTests: XCTestCase {
         XCTAssertEqual(finishes, [.smoke, .glacier, .cobalt, .ember, .rose, .bone, .violet])
 
         var accentRow = carbon.state
-        accentRow.page = .settings(index: 4)
+        accentRow.page = .settingsGroup(.look, index: 2)
         var accents: [LCDAccent] = []
         for _ in LCDAccent.allCases {
             accentRow = reduce(accentRow, .select, tracks: [first, second]).state
@@ -559,13 +575,8 @@ final class NavigationPlaybackTests: XCTestCase {
         XCTAssertEqual(accents, [.violet, .green, .pink, .blue])
         XCTAssertEqual(LCDAccent.allCases.map(\.title), ["Blue", "Violet", "Green", "Pink"])
 
-        var lookupRow = carbon.state
-        lookupRow.page = .settings(index: 13)
-        XCTAssertFalse(lookupRow.settings.lookup)
-        XCTAssertTrue(reduce(lookupRow, .select, tracks: [first, second]).state.settings.lookup)
-
         var dimRow = carbon.state
-        dimRow.page = .settings(index: 6)
+        dimRow.page = .settingsGroup(.look, index: 4)
         var modes: [DimMode] = []
         for _ in DimMode.allCases {
             dimRow = reduce(dimRow, .select, tracks: [first, second]).state
@@ -574,34 +585,34 @@ final class NavigationPlaybackTests: XCTestCase {
         XCTAssertEqual(modes, [.on, .auto, .off])
 
         var positionRow = carbon.state
-        positionRow.page = .settings(index: 7)
+        positionRow.page = .settingsGroup(.look, index: 5)
         XCTAssertTrue(reduce(positionRow, .select, tracks: [first, second]).state.settings.lowered)
 
         var aboutRow = carbon.state
-        aboutRow.page = .settings(index: 15)
+        aboutRow.page = .settings(index: 8)
         let about = reduce(aboutRow, .select, tracks: [first, second]).state
         XCTAssertEqual(about.page, .about)
-        XCTAssertEqual(reduce(about, .menu, tracks: [first, second]).state.page, .settings(index: 15))
+        XCTAssertEqual(reduce(about, .menu, tracks: [first, second]).state.page, .settings(index: 8))
 
         var iconRow = carbon.state
-        iconRow.page = .settings(index: 14)
+        iconRow.page = .settingsGroup(.look, index: 6)
         let icons = reduce(iconRow, .select, tracks: [first, second]).state
         XCTAssertEqual(icons.page, .icons(index: 0))
         XCTAssertEqual(icons.page.title, "App icon")
         XCTAssertEqual(Page.icons(index: 0).replacingIndex(4), .icons(index: 4))
-        XCTAssertEqual(reduce(icons, .menu, tracks: [first, second]).state.page, .settings(index: 14))
+        XCTAssertEqual(reduce(icons, .menu, tracks: [first, second]).state.page, .settingsGroup(.look, index: 6))
 
-        var labsRow = carbon.state
-        labsRow.page = .settings(index: 16)
-        let labs = reduce(labsRow, .select, tracks: [first, second]).state
-        XCTAssertEqual(labs.page, .labs(index: 0))
-        XCTAssertEqual(labs.page.title, "Labs")
-        XCTAssertEqual(Page.labs(index: 0).replacingIndex(2), .labs(index: 2))
-        XCTAssertEqual(Page.labs(index: 2).index, 2)
-        XCTAssertEqual(reduce(labs, .menu, tracks: [first, second]).state.page, .settings(index: 16))
+        var advancedRow = carbon.state
+        advancedRow.page = .settings(index: 7)
+        let advanced = reduce(advancedRow, .select, tracks: [first, second]).state
+        XCTAssertEqual(advanced.page, .advanced(index: 0))
+        XCTAssertEqual(advanced.page.title, "Advanced")
+        XCTAssertEqual(Page.advanced(index: 0).replacingIndex(2), .advanced(index: 2))
+        XCTAssertEqual(Page.advanced(index: 2).index, 2)
+        XCTAssertEqual(reduce(advanced, .menu, tracks: [first, second]).state.page, .settings(index: 7))
 
         var strengthRow = carbon.state
-        strengthRow.page = .settings(index: 12)
+        strengthRow.page = .settingsGroup(.sound, index: 4)
         strengthRow.settings.haptics = false
         var strengths: [HapticStrength] = []
         for _ in HapticStrength.allCases {
@@ -620,9 +631,14 @@ final class NavigationPlaybackTests: XCTestCase {
         XCTAssertEqual(decoded?.hapticStrength, .medium)
         XCTAssertEqual(decoded?.lowered, false)
         XCTAssertEqual(decoded?.material, .clear)
+        XCTAssertEqual(decoded?.lookup, false)
+        XCTAssertEqual(decoded?.podcastSpeed, .x1_0)
+        XCTAssertEqual(decoded?.smartRewind, true)
+        XCTAssertEqual(decoded?.autoDownload, .off)
+        XCTAssertEqual(decoded?.removeHeard, false)
 
         var lcdRow = carbon.state
-        lcdRow.page = .settings(index: 4)
+        lcdRow.page = .settingsGroup(.look, index: 2)
         let violet = reduce(lcdRow, .select, tracks: [first, second])
         XCTAssertEqual(violet.state.settings.lcd, .violet)
         XCTAssertEqual(violet.state.settings.wheel, .carbon)
