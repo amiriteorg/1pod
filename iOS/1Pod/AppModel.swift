@@ -3075,7 +3075,7 @@ final class AppModel {
             let line = server.failed[place.key].map { "\($0) Press to retry." } ?? "Loading…"
             entries.append((LCDRow(title: line), .reload))
         }
-        if place.kind == .root { entries.append((LCDRow(title: "Disconnect", hint: server.host), .disconnect)) }
+        if place.kind == .root { entries.append((LCDRow(title: "Sign Out", hint: server.host), .disconnect)) }
         return entries
     }
 
@@ -3389,7 +3389,7 @@ final class AppModel {
             let line = cloud.failed.contains(path) ? "Could not load. Press to retry." : "Loading…"
             entries.append((LCDRow(title: line), .reload(path)))
         }
-        if path.isEmpty { entries.append((LCDRow(title: "Disconnect", hint: cloud.host), .disconnect)) }
+        if path.isEmpty { entries.append((LCDRow(title: "Sign Out", hint: cloud.host), .disconnect)) }
         return entries
     }
 
