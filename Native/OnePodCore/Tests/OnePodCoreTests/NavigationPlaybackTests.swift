@@ -436,7 +436,7 @@ final class NavigationPlaybackTests: XCTestCase {
         // The page for a folder, and the way back out of it.
         let track = sampleTrack(id: "a")
         var state = NavigationState(surface: .player, page: .importMusic(index: 6), collection: .demo, selectedTrackID: track.id)
-        XCTAssertEqual(menuRows(page: state.page, tracks: [track], collection: .demo, settings: PlayerSettings()).map(\.title), ["Add audio files", "Add folder", "Add from a link", "LibriVox audiobooks", "Live & free music", "iTunes library", "Accounts", "Open my collection"])
+        XCTAssertEqual(menuRows(page: state.page, tracks: [track], collection: .demo, settings: PlayerSettings()).map(\.title), ["Add audio files", "Add folder", "Add from a link", "Free audiobooks", "Live & free music", "iTunes library", "Accounts", "Open my collection"])
         state = reduce(state, .select, tracks: [track]).state
         XCTAssertEqual(state.page, .accounts(index: 0))
         XCTAssertEqual(Page.cloud("", index: 0).title, "Nextcloud")

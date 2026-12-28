@@ -578,7 +578,7 @@ public func menuRows(page: Page, tracks: [Track], collection: CollectionKind, se
             MenuRow(title: "Add audio files", hint: "›", action: .addFiles),
             MenuRow(title: "Add folder", hint: "›", action: .addFolder),
             MenuRow(title: "Add from a link", hint: "›", action: .addLink),
-            MenuRow(title: "LibriVox audiobooks", hint: "›", action: .openArchive(.books)),
+            MenuRow(title: "Free audiobooks", hint: "›", action: .openArchive(.books)),
             MenuRow(title: "Live & free music", hint: "›", action: .openArchive(.music)),
             MenuRow(title: "iTunes library", hint: mediaHint, action: .openMediaLibrary),
             MenuRow(title: "Accounts", hint: "›", action: .openAccounts),
