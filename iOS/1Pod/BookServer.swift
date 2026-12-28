@@ -148,16 +148,13 @@ final class BookServer {
         return await job.value
     }
 
-    /// A key that will last through a download, and the request with it.
-    func fileRequests(_ book: ShelfBook) async -> [URLRequest] {
-        guard let account, await ask(.progress(book.item.id)) != nil, let fresh = self.account ?? Optional(account) else { return [] }
-        return book.files.compactMap { file in
-            shelfFileURL(fresh, book: book.item.id, file: file).map { url in
-                var request = URLRequest(url: url)
-                request.setValue("Bearer " + fresh.token, forHTTPHeaderField: "Authorization")
-                return request
-            }
-        }
+    /// Asks for a file of a book, with a key that works: a book can take longer to come than a key
+    /// lasts. Nil when the server cannot be reached.
+    func fileRequest(_ file: ShelfFile, of book: String) async -> URLRequest? {
+        guard await ask(.progress(book)) != nil, let account, let url = shelfFileURL(account, book: book, file: file) else { return nil }
+        var request = URLRequest(url: url)
+        request.setValue("Bearer " + account.token, forHTTPHeaderField: "Authorization")
+        return request
     }
 
     // MARK: Browsing
@@ -320,15 +317,16 @@ extension AppModel {
     private func keep(_ book: ShelfBook) {
         guard canAddToLibrary() else { return }
         Task {
-            let requests = await books.fileRequests(book)
-            guard requests.count == book.files.count, !requests.isEmpty else {
+            guard let first = book.files.first, await books.fileRequest(first, of: book.item.id) != nil else {
                 notice = "Could not reach \(books.host)."
                 return
             }
-            let parts = zip(book.files, requests).map { file, request in
-                Fetch.Part(name: file.title, path: shelfLibraryPath(book.item, file), byteLength: file.byteLength, tags: shelfTags(book.item, file), request: request)
+            let parts = book.files.map { file in
+                Fetch.Part(name: file.title, path: shelfLibraryPath(book.item, file), byteLength: file.byteLength, tags: shelfTags(book.item, file), request: { [weak self] in
+                    await self?.books.fileRequest(file, of: book.item.id)
+                })
             }
-            fetch("shelf/" + book.item.id, Fetch(title: book.item.title, parts: parts, session: books.session, cover: { [weak self] in
+            fetch("shelf/" + book.item.id, Fetch(title: book.item.title, parts: parts, session: books.session, sameServer: true, cover: { [weak self] in
                 await self?.books.picture(book.item)
             }, done: { [weak self] ids in
                 guard let self, let first = ids.first.flatMap({ $0 }), ids.allSatisfy({ $0 != nil }), let track = self.owned.first(where: { $0.id == first }) else { return }

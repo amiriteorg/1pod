@@ -121,10 +121,14 @@ class BookServerTests {
         val place = ShelfPlace(ShelfPlace.Kind.book, id = item.id, title = item.title)
         main.run { books.load(place) }
         main.until(what = "the book") { books.details[item.id] != null }
-        val requests = main.run { books.fileRequests(books.details[item.id]!!) }
-        assertEquals(server.base + "/api/items/i1/file/71/download", requests.single().first)
-        assertTrue("Authorization" to "Bearer key1" in requests.single().second)
-        assertFalse("the key is not in the address", requests.single().first.contains("key1"))
+        val file = books.details[item.id]!!.files.single()
+        val request = main.run { books.fileRequest(file, of = item.id) }!!
+        assertEquals(server.base + "/api/items/i1/file/71/download", request.address)
+        assertTrue("Authorization" to "Bearer key1" in request.headers)
+        assertFalse("the key is not in the address", request.address.contains("key1"))
+        // A long book is still coming when the key is spent: its next file is asked for with the next key.
+        key.set(2)
+        assertTrue("Authorization" to "Bearer key2" in main.run { books.fileRequest(file, of = item.id) }!!.headers)
 
         val gone = ShelfPlace(ShelfPlace.Kind.books, id = "none", title = "None")
         main.run { books.load(gone) }

@@ -208,7 +208,7 @@ internal fun AppModel.take(found: LinkAdder.Found) {
             val path = "Links/${hostOf(found.address) ?: "web"}/${found.name}"
             fetch(
                 "link/" + found.address,
-                Fetch(title, listOf(Fetch.Part(title, path, found.byteLength, tags = null, found.address, found.headers)), timeout = LinkAdder.timeout),
+                Fetch(title, listOf(Fetch.Part(title, path, found.byteLength, tags = null) { Fetch.Request(found.address, found.headers) }), timeout = LinkAdder.timeout),
             )
         }
         is LinkAdder.Found.Station -> {

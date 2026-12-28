@@ -452,11 +452,12 @@ final class CloudLibrary {
 /// request carries for the listener's server is never sent to another.
 final class SameServerRedirects: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        guard let next = request.url, let asked = task.originalRequest?.url, sameServer(next, asked) else {
-            completionHandler(nil)
-            return
-        }
-        completionHandler(request)
+        completionHandler(Self.redirected(task, to: request))
+    }
+
+    static func redirected(_ task: URLSessionTask, to request: URLRequest) -> URLRequest? {
+        guard let next = request.url, let asked = task.originalRequest?.url, sameServer(next, asked) else { return nil }
+        return request
     }
 }
 

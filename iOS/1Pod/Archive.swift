@@ -185,8 +185,8 @@ extension AppModel {
 
     private func keep(_ item: ArchiveItem, on shelf: ArchiveShelf, files: [ArchiveFile]) {
         let parts = files.compactMap { file in
-            archiveFileURL(item.id, file).map {
-                Fetch.Part(name: file.title, path: archiveLibraryPath(item, file, shelf: shelf), byteLength: file.byteLength, tags: archiveTags(item, file, shelf: shelf), request: URLRequest(url: $0))
+            archiveFileURL(item.id, file).map { url in
+                Fetch.Part(name: file.title, path: archiveLibraryPath(item, file, shelf: shelf), byteLength: file.byteLength, tags: archiveTags(item, file, shelf: shelf), request: { URLRequest(url: url) })
             }
         }
         fetch("archive/" + item.id, Fetch(title: item.title, parts: parts, session: archive.session, cover: { [weak self] in await self?.archive.picture(item) }))

@@ -12,13 +12,16 @@ struct Fetch: Sendable {
         var byteLength: Int64
         /// Nil keeps the names the file has in it.
         var tags: AudioTags?
-        var request: URLRequest
+        /// Made as the file's turn comes, so the key in it has not run out by then. Nil when it cannot be.
+        var request: @Sendable @MainActor () async -> URLRequest?
     }
 
     var title: String
     var parts: [Part]
-    /// Sends the requests. It says which redirects are followed.
+    /// Sends the requests.
     var session: URLSession
+    /// For the listener's own server: a redirect is followed only on that server.
+    var sameServer = false
     /// A picture for the files that have none.
     var cover: @Sendable @MainActor () async -> EmbeddedArtwork?
     /// Told the library's id of each part when all are in, nil for one that could not be kept.
@@ -29,6 +32,11 @@ struct Fetch: Sendable {
 private final class Follower: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private var task: URLSessionTask?
+    private let sameServer: Bool
+
+    init(sameServer: Bool) {
+        self.sameServer = sameServer
+    }
 
     func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
         lock.withLock { self.task = task }
@@ -38,7 +46,8 @@ private final class Follower: NSObject, URLSessionTaskDelegate, @unchecked Senda
     var expected: Int64 { lock.withLock { task?.countOfBytesExpectedToReceive ?? 0 } }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(LoginStaysHome.redirected(task, to: request))
+        // Asked in place of the session's own delegate, so it keeps to that one's rule.
+        completionHandler(sameServer ? SameServerRedirects.redirected(task, to: request) : LoginStaysHome.redirected(task, to: request))
     }
 }
 
@@ -106,7 +115,7 @@ extension AppModel {
                     continue
                 }
                 let before = got
-                let file = await download(part, with: job.session, into: scratch) { [weak self] bytes, expected in
+                let file = await download(part, of: job, into: scratch) { [weak self] bytes, expected in
                     guard let self, self.fetchLine.running.contains(where: { $0.ticket == entry.ticket }) else { return }
                     // An address says how long its file is only once it answers.
                     let share = job.parts.count == 1 && expected > 0 ? Double(bytes) / Double(expected) : Double(before + bytes) / Double(whole)
@@ -156,8 +165,9 @@ extension AppModel {
         }
     }
 
-    private func download(_ part: Fetch.Part, with session: URLSession, into scratch: URL, told: @escaping @MainActor (Int64, Int64) -> Void) async -> URL? {
-        let follower = Follower()
+    private func download(_ part: Fetch.Part, of job: Fetch, into scratch: URL, told: @escaping @MainActor (Int64, Int64) -> Void) async -> URL? {
+        guard let request = await part.request() else { return nil }
+        let follower = Follower(sameServer: job.sameServer)
         let watch = Task {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(400))
@@ -165,7 +175,7 @@ extension AppModel {
             }
         }
         defer { watch.cancel() }
-        guard let (temporary, response) = try? await session.download(for: part.request, delegate: follower) else { return nil }
+        guard let (temporary, response) = try? await job.session.download(for: request, delegate: follower) else { return nil }
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
             try? FileManager.default.removeItem(at: temporary)
             return nil

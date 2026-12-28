@@ -239,7 +239,7 @@ internal fun AppModel.archiveItemRows(item: ArchiveItem, on: ArchiveShelf): List
 private fun AppModel.keep(item: ArchiveItem, on: ArchiveShelf, files: List<ArchiveFile>) {
     val parts = files.mapNotNull { file ->
         val url = archiveFileURL(item.id, file) ?: return@mapNotNull null
-        Fetch.Part(file.title, archiveLibraryPath(item, file, on), file.byteLength, archiveTags(item, file, on), url, ArchiveLibrary.headers)
+        Fetch.Part(file.title, archiveLibraryPath(item, file, on), file.byteLength, archiveTags(item, file, on)) { Fetch.Request(url, ArchiveLibrary.headers) }
     }
     fetch("archive/" + item.id, Fetch(item.title, parts, timeout = ArchiveLibrary.timeout, cover = { archive.picture(item) }))
 }

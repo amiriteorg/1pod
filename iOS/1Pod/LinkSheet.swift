@@ -160,7 +160,7 @@ extension AppModel {
             let path = "Links/\(request.url?.host ?? "web")/\(name)"
             fetch("link/" + (request.url?.absoluteString ?? name), Fetch(
                 title: title,
-                parts: [Fetch.Part(name: title, path: path, byteLength: byteLength, tags: nil, request: request)],
+                parts: [Fetch.Part(name: title, path: path, byteLength: byteLength, tags: nil, request: { request })],
                 session: links.session,
                 cover: { nil }
             ))

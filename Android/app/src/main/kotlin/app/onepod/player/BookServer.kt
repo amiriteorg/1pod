@@ -29,6 +29,7 @@ import app.onepod.core.ShelfAccount
 import app.onepod.core.ShelfBook
 import app.onepod.core.ShelfCall
 import app.onepod.core.ShelfItem
+import app.onepod.core.ShelfFile
 import app.onepod.core.ShelfLink
 import app.onepod.core.ShelfMove
 import app.onepod.core.ShelfPlace
@@ -233,11 +234,14 @@ class BookServer internal constructor(root: File, keychain: Keychain, private va
         return job.await()
     }
 
-    /** Where each file of a book is, with a key that will last through a download. */
-    suspend fun fileRequests(book: ShelfBook): List<Pair<String, List<Pair<String, String>>>> {
-        if (ask(ShelfCall.Progress(book.item.id)) == null) return emptyList()
-        val fresh = account ?: return emptyList()
-        return book.files.mapNotNull { file -> shelfFileURL(fresh, book.item.id, file)?.let { it to listOf(agent, bearer(fresh)) } }
+    /**
+     * Where a file of a book is, with a key that works: a book can take longer to come than a key
+     * lasts. Null when the server cannot be reached.
+     */
+    internal suspend fun fileRequest(file: ShelfFile, of: String): Fetch.Request? {
+        if (ask(ShelfCall.Progress(of)) == null) return null
+        val fresh = account ?: return null
+        return shelfFileURL(fresh, of, file)?.let { Fetch.Request(it, listOf(agent, bearer(fresh))) }
     }
 
     private fun bearer(account: ShelfAccount): Pair<String, String> = "Authorization" to "Bearer " + account.token
@@ -432,13 +436,13 @@ private fun AppModel.bookRows(book: ShelfBook): List<PageRow> {
 private fun AppModel.keep(book: ShelfBook) {
     if (!canAddToLibrary()) return
     task {
-        val requests = books.fileRequests(book)
-        if (requests.size != book.files.size || requests.isEmpty()) {
+        val first = book.files.firstOrNull()
+        if (first == null || books.fileRequest(first, of = book.item.id) == null) {
             notice = "Could not reach ${books.host}."
             return@task
         }
-        val parts = book.files.zip(requests) { file, (address, headers) ->
-            Fetch.Part(file.title, shelfLibraryPath(book.item, file), file.byteLength, shelfTags(book.item, file), address, headers)
+        val parts = book.files.map { file ->
+            Fetch.Part(file.title, shelfLibraryPath(book.item, file), file.byteLength, shelfTags(book.item, file)) { books.fileRequest(file, of = book.item.id) }
         }
         fetch(
             "shelf/" + book.item.id,

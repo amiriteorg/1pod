@@ -38,15 +38,17 @@ internal class Fetch(
     val done: (List<TrackID?>) -> Unit = {},
 ) {
     /** One file of it, the names it goes under, and where the library keeps it. */
-    data class Part(
+    class Part(
         val name: String,
         val path: String,
         val byteLength: Long,
         /** Null keeps the names the file has in it. */
         val tags: AudioTags?,
-        val address: String,
-        val headers: List<Pair<String, String>>,
+        /** Made as the file's turn comes, so the key in it has not run out by then. Null when it cannot be. */
+        val request: suspend () -> Request?,
     )
+
+    data class Request(val address: String, val headers: List<Pair<String, String>>)
 }
 
 /**
@@ -125,8 +127,9 @@ private fun AppModel.startFetch(entry: DownloadLine.Entry<Fetch>) {
                 val before = got
                 val file = File(scratch, UUID.randomUUID().toString().uppercase() + "." + pathExtension(part.path))
                 var shown = fetchShare
-                val status = tryOrNull {
-                    Requests.download(part.address, file, part.headers, job.timeout, job.sameServer) { bytes, expected ->
+                val request = part.request()
+                val status = if (request == null) null else tryOrNull {
+                    Requests.download(request.address, file, request.headers, job.timeout, job.sameServer) { bytes, expected ->
                         val share = min(0.99, fetchShare(job.parts.size, before, bytes, expected, whole))
                         // Told on the main thread only when it has moved enough to show.
                         if (share - shown >= 0.01) {
