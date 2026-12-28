@@ -10,7 +10,7 @@ import UIKit
 /// Turning fast lightens and sharpens them so they run together like a ratchet.
 /// Phones without a Taptic Engine fall back to the UIKit generators.
 final class Haptics {
-    /// Multiplies the intensity of everything played. Set from Settings › Haptic strength.
+    /// Multiplies the intensity of everything played. Set from Settings › Sound › Haptic strength.
     var strength: Float = 0.78
 
     private var engine: CHHapticEngine?

@@ -13,8 +13,19 @@ struct ImportProgress: Equatable {
     var fraction: Double { total > 0 ? Double(max(0, done - 1)) / Double(total) : 0 }
 }
 
+/// Files and folders on their way into the library, and how they came.
+struct Selection {
+    enum Origin { case picked, opened, dropped }
+
+    var urls: [URL]
+    var origin = Origin.picked
+    var asAudiobook = false
+    /// They are the app's own copies, cleared away once the library has them.
+    var take = false
+}
+
 /// A picked file copied to the app's scratch folder, with what was read out of it on the way.
-private struct StagedFile: Sendable {
+struct StagedFile: Sendable {
     var copy: URL
     var tags: AudioTags
 }
@@ -34,9 +45,17 @@ final class AppModel {
     let server = MusicServer()
     let lyrics = LyricsServer()
     let appleLibrary = AppleLibrary()
+    let radio: RadioDirectory
+    let archive = ArchiveLibrary()
+    let books: BookServer
+    let links = LinkAdder()
     @ObservationIgnored private var pendingMediaSettings = false
     /// Shows the sheet for signing in to a music server.
     var showServerSetup = false
+    /// Shows the sheet for signing in to Audiobookshelf.
+    var showBookSetup = false
+    /// A file on its way out through the system's share sheet.
+    var sharing: SharedFile?
     /// Shows the sheet for typing a Nextcloud address.
     var showCloudSetup = false
     /// Shows the sheet for turning Lyrics on with the address of a Lyrica server.
@@ -69,6 +88,13 @@ final class AppModel {
     /// In memory only: the line ends with the app.
     private var keepLine = DownloadLine<[ServerSong]>()
     @ObservationIgnored private var serverJob: Task<Void, Never>?
+    /// Books, concerts and files being downloaded from the internet, one at a time, and how far the
+    /// one under way has got. In memory only, as the lines above.
+    var fetchLine = DownloadLine<Fetch>()
+    var fetchShare = 0.0
+    @ObservationIgnored var fetchJob: Task<Void, Never>?
+    /// Recordings on the Internet Archive that have been put on a list to play, by track id.
+    var streams: [String: ArchiveStream] = [:]
     /// What was worked out for the loaded track's length.
     @ObservationIgnored private var expected: (id: TrackID, seconds: TimeInterval)?
     /// Cached file durations so audiobook lists never re-open files during SwiftUI renders.
@@ -77,6 +103,8 @@ final class AppModel {
     @ObservationIgnored private var opening: Task<Void, Never>?
     /// Stations that have been put on a list to play, by track id.
     private var radioTracks: [String: (track: Track, station: ServerStation)] = [:]
+    /// Those of them that are the music server's, which go when the listener signs out of it.
+    @ObservationIgnored private var serverStations: Set<String> = []
     /// The addresses left to try for a station, the one in use first.
     @ObservationIgnored private var radioChoices: [String: [URL]] = [:]
     /// Stations whose answer has been looked at for a list already.
@@ -94,13 +122,19 @@ final class AppModel {
     /// What the station says it is playing.
     private(set) var radioTitle = ""
     /// The server song whose stream failed, so the notice is given once.
-    @ObservationIgnored private var streamFailure: TrackID?
+    @ObservationIgnored var streamFailure: TrackID?
     private var cloudSiblings: [CloudItem] = []
     /// Nextcloud folders being added, one at a time, in the order they were picked, each with the
     /// page it was picked on. In memory only: the line ends with the app.
     private var folderLine = DownloadLine<Page>()
     private var cloudJob: Task<Void, Never>?
     private var importJob: Task<Void, Never>?
+    /// What waits for the selection being added: files opened with 1Pod or dropped in its folder.
+    @ObservationIgnored private var importsWaiting: [Selection] = []
+    /// Files opened from another app come one by one. They are added together.
+    @ObservationIgnored private var openedFiles: [URL] = []
+    @ObservationIgnored private var openedSoon: Task<Void, Never>?
+    @ObservationIgnored private var sweeping: Task<Void, Never>?
     /// What the lock screen was told last.
     @ObservationIgnored private var gate = NowPlayingGate()
     /// Held while one track gives way to the next, so the app is not put to sleep in between.
@@ -118,10 +152,12 @@ final class AppModel {
     var wantsKeyboard = false
     /// The library search: what was typed, where the key strip stands, and what it found.
     var songQuery = "" {
-        didSet { if songQuery != oldValue { songResults = songIndex.search(songQuery) } }
+        didSet { if songQuery != oldValue { searchLibrary() } }
     }
     var songKey = SearchKeys.start
-    private(set) var songResults: [Track] = []
+    private(set) var searchHits: [SearchHit] = []
+    /// How many mixes were started from a song, so the next one from the same song is another.
+    @ObservationIgnored private var mixTurn = 0
     /// The list that plays, in the order it plays: the list a song was chosen from, shuffled if
     /// Shuffle is on. Nil means the whole collection.
     private(set) var queue: [Track]? {
@@ -162,7 +198,7 @@ final class AppModel {
     private var screenBrightness = 1.0
     private let historyFile: URL
     /// Where the listener is in each podcast episode, and which have been heard.
-    private(set) var resumePoints = ResumePoints()
+    var resumePoints = ResumePoints()
     private let resumeFile: URL
     @ObservationIgnored private var lastEpisodeSave = Date.distantPast
     @ObservationIgnored private var lastCheckpointSave = Date.distantPast
@@ -170,7 +206,7 @@ final class AppModel {
     private(set) var playlists = UserPlaylists()
     private let playlistsFile: URL
     /// The Apple Watch player: what the listener has put on it, each a list there, in the order
-    /// they were put on. Settings › Labs › Apple Watch lists them.
+    /// they were put on. Settings › Advanced › Apple Watch lists them.
     @ObservationIgnored let watch = WatchLink()
     private(set) var watchPicks: [WatchPick] = []
     /// What was last sent: how many files and bytes, and each pick's count, for the Watch page.
@@ -178,19 +214,20 @@ final class AppModel {
     private let watchFile: URL
     @ObservationIgnored private var watchRefresh: Task<Void, Never>?
     /// The songs a song or album menu is about, from the hold that opened it.
-    @ObservationIgnored private var heldTracks: [Track] = []
+    @ObservationIgnored var heldTracks: [Track] = []
     /// What the Delete page asks about.
     @ObservationIgnored private var pendingDeletion: Deletion?
     /// The playlist whose name is being typed, while the system's text field is up.
     var renamingPlaylist: String?
     var renameText = ""
     private let bookmarksFile: URL
-    private var bookmarks: AudiobookBookmarks = [:]
+    var bookmarks: AudiobookBookmarks = [:]
     private var chaptersCache: [TrackID: [AudioChapter]] = [:]
     @ObservationIgnored private var chapterLoading: Set<TrackID> = []
     @ObservationIgnored private var lastBookmarkSave = Date.distantPast
     private var indexed: (key: String, index: SongIndex)?
-    private var playWhenDownloaded: String?
+    var playWhenDownloaded: String?
+    @ObservationIgnored var autoDownloadSoon: Task<Void, Never>?
     private let engine: AVPlayerEngine
     private let haptics = Haptics()
     private let system = SystemAudio()
@@ -297,6 +334,7 @@ final class AppModel {
         if let found = cloudTracks[id.rawValue]?.track { return found }
         if let found = serverTracks[id.rawValue]?.track { return found }
         if let found = radioTracks[id.rawValue]?.track { return found }
+        if let found = streams[id.rawValue]?.track { return found }
         if let found = appleLibrary.track(for: id) { return found }
         return owned.first { $0.id == id } ?? demo.first { $0.id == id }
     }
@@ -320,6 +358,8 @@ final class AppModel {
         self.soundCheck = SoundCheck(root: root)
         self.podcasts = PodcastLibrary(root: root)
         self.lookup = Lookup(root: root)
+        self.radio = RadioDirectory(root: root)
+        self.books = BookServer(root: root)
         self.historyFile = root.appendingPathComponent("history.json")
         self.queueFile = root.appendingPathComponent("queue.json")
         self.mixesFile = root.appendingPathComponent("mixes.json")
@@ -396,7 +436,7 @@ final class AppModel {
                 checkpoint = PlaybackCheckpoint(collection: checkpoint.collection, trackID: track.id, position: marked.position, wasPlaying: false)
                 navigation.selectedTrackID = track.id
             }
-            engine.setRate(track.isAudiobook ? settings.audiobookSpeed.rate : 1.0)
+            engine.setRate(rate(for: track))
             try? playback.restore(checkpoint, track: track, url: url)
             if let feed = podcasts.show(of: track.id) {
                 queue = episodeTracks(of: feed)
@@ -453,13 +493,15 @@ final class AppModel {
                 self.remotePlay()
             }
         }
-        podcasts.onDownloaded = { [weak self] episode, show, file in self?.adopt(episode, from: show, file: file) }
+        podcasts.onDownloaded = { [weak self] episode, show, file, asked in self?.adopt(episode, from: show, file: file, asked: asked) }
+        podcasts.onRefreshed = { [weak self] show in self?.fetchNew(of: show) }
         podcasts.onLabelsChanged = { [weak self] in
             guard let self else { return }
             self.owned = Self.labelled(self.owned, by: self.podcasts)
         }
         lookup.onArrival = { [weak self] in self?.publishNowPlaying() }
         server.onArrival = { [weak self] in self?.publishNowPlaying() }
+        archive.onArrival = { [weak self] in self?.publishNowPlaying() }
         appleLibrary.onArrival = { [weak self] in self?.publishNowPlaying() }
         podcasts.onCover = { [weak self] in self?.publishNowPlaying() }
         appleLibrary.onChange = { [weak self] scan, userRequested in
@@ -491,12 +533,14 @@ final class AppModel {
                     guard let self else { return }
                     if name == UIApplication.didEnterBackgroundNotification {
                         self.recordBookProgress(force: true)
+                        self.keepPlayingBookInStep()
                         // The place is kept, in case the app is closed while it is away.
                         self.playback.remember()
                         try? self.store.saveCheckpoint(self.playback.checkpoint)
                     } else if name == UIApplication.willEnterForegroundNotification {
                         self.handleMediaLibraryForeground()
                         self.offerWatchSoon()
+                        self.catchUp()
                     }
                     self.refreshPlayback()
                     self.gate.reset()
@@ -541,30 +585,40 @@ final class AppModel {
         }
         fillCovers()
         if !libraryOpened { notice = Self.unopenedNotice }
+        catchUp()
+    }
+
+    /// What is seen to by itself when the app is opened or comes back: new episodes, places in the
+    /// server's books, and files dropped in the app's folder.
+    private func catchUp() {
+        guard libraryOpened else { return }
+        freshenPodcasts()
+        keepBooksInStep()
+        takeDroppedFiles()
     }
 
     private static let unopenedNotice = "Could not open your library. Close 1Pod and open it again to retry."
 
     /// Whether something can be added to the library. When it could not be opened, nothing is:
     /// the empty one standing in keeps nothing, and the work would be lost. The listener is told.
-    private func canAddToLibrary() -> Bool {
+    func canAddToLibrary() -> Bool {
         if !libraryOpened { notice = Self.unopenedNotice }
         return libraryOpened
     }
 
-    private static var importScratch: URL {
+    static var importScratch: URL {
         FileManager.default.temporaryDirectory.appendingPathComponent("1Pod-import", isDirectory: true)
     }
 
     /// Reading and copying whole files happens here, never on the main thread.
-    nonisolated private static func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+    nonisolated static func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
         await Task.detached(priority: .userInitiated) { work() }.value
     }
 
     /// Copies one picked file to the scratch folder and reads its tags and cover from the copy.
     /// `take` skips the copy for a file that is already the app's own to move. Given the folder
     /// that was picked, a song with no picture of its own takes the cover lying beside it.
-    nonisolated private static func stage(_ file: URL, into scratch: URL, take: Bool = false, pickedFolder: URL? = nil) -> Result<StagedFile, Error> {
+    nonisolated static func stage(_ file: URL, into scratch: URL, take: Bool = false, pickedFolder: URL? = nil) -> Result<StagedFile, Error> {
         Result {
             let copy = take ? file : try stageCopy(of: file, into: scratch)
             var tags = readTags(file: copy)
@@ -630,7 +684,7 @@ final class AppModel {
     }
 
     /// With Online lookup on, every album with no cover is looked for, not only the one on screen.
-    private func prefetchCovers() {
+    func prefetchCovers() {
         guard navigation.settings.lookup, let have = try? store.tracksWithArtwork() else { return }
         var seen: Set<String> = []
         var wanted: [(artist: String, album: String)] = []
@@ -686,12 +740,11 @@ final class AppModel {
             default: break
             }
         }
-        if navigation.settings.lookup != before.settings.lookup {
-            if navigation.settings.lookup { prefetchCovers() } else { lookup.stopFetching() }
-        }
         if navigation.settings.shuffle != before.settings.shuffle { reorderQueue() }
         engine.equalizer = navigation.settings.equalizer
         if navigation.settings.soundCheck != before.settings.soundCheck { soundCheckChanged() }
+        if navigation.settings.audiobookSpeed != before.settings.audiobookSpeed || navigation.settings.podcastSpeed != before.settings.podcastSpeed { speedChanged() }
+        if navigation.settings.autoDownload != before.settings.autoDownload { autoDownloadChanged() }
         if navigation.settings.repeatMode != before.settings.repeatMode { systemQueueChanged() }
         haptics.strength = Float(navigation.settings.hapticStrength.scale)
         feel(step.effect.feedback, command: command, moved: step.state != before)
@@ -704,12 +757,7 @@ final class AppModel {
         case .folder:
             importAsAudiobook = false
             showFolderImporter = true
-        case .audiobookFiles:
-            importAsAudiobook = true
-            showFileImporter = true
-        case .audiobookFolder:
-            importAsAudiobook = true
-            showFolderImporter = true
+        case .link: askForLink(.any)
         case nil: break
         }
         refusedPlay = false
@@ -731,7 +779,7 @@ final class AppModel {
         }
         if navigation.collection != before.collection {
             queue = nil
-            songResults = songIndex.search(songQuery)
+            searchLibrary()
         }
         if navigation.page != before.page {
             if case .extra(let app) = before.page { extras.close(app) }
@@ -744,6 +792,8 @@ final class AppModel {
             if case .artistInfo(let name) = navigation.page, navigation.settings.lookup { lookup.findArtist(name) }
             if case .cloud(let path, _) = navigation.page { cloud.list(path, fresh: forward) }
             if case .server(let place, _) = navigation.page { server.list(place) }
+            if case .bookServer(let place, _) = navigation.page { books.load(place) }
+            if case .archive(let shelf, _) = navigation.page { archive.load(shelf) }
             if case .mediaLibrary = navigation.page { appleLibrary.refreshAuthorization() }
             if case .audiobook(let key, _) = navigation.page,
                let book = audiobooks.first(where: { $0.key == key }),
@@ -769,8 +819,8 @@ final class AppModel {
     /// Whether a fast wheel runs through this page. Everywhere else a step is always one step.
     private func isLongList(_ page: Page) -> Bool {
         switch page {
-        case .nowPlaying, .shelf, .extra, .podcastSearch, .serverSearch, .search, .artistInfo, .about: return false
-        default: return true
+        case .nowPlaying, .shelf, .extra, .artistInfo, .about: return false
+        default: return !page.isSearch
         }
     }
 
@@ -857,36 +907,10 @@ final class AppModel {
 
     // MARK: Lists
 
-    /// The rows a list page shows. Podcast pages are filled from the podcast store.
+    /// The rows a list page shows. The pages in `pageRows` are filled and worked there.
     func rows(for page: Page) -> [LCDRow] {
+        if let list = pageRows(page) { return list.map(\.row) }
         switch page {
-        case .podcasts:
-            return [LCDRow(title: "Search", hint: "›")]
-                + podcasts.shows.map { show in
-                    let new = unheardEpisodes(of: show.feed)
-                    return LCDRow(title: show.title, hint: new > 0 ? "\(new) new" : "›", thumb: .image(podcasts.cover(for: show.feed)))
-                }
-        case .podcastShow(let show, _):
-            var rows = [LCDRow(
-                title: podcasts.isSubscribed(show) ? "Subscribed" : "Subscribe",
-                hint: podcasts.isSubscribed(show) ? "✓" : "+",
-                thumb: .image(podcasts.cover(for: show.feed))
-            )]
-            let list = podcasts.episodes[show.feed] ?? []
-            if list.isEmpty {
-                let line = podcasts.failed.contains(show.feed) ? "Could not load. Press to retry." : "Loading episodes…"
-                rows.append(LCDRow(title: line))
-            }
-            rows += list.map { episode in
-                if let fraction = podcasts.progress[episode.id] {
-                    return LCDRow(title: episode.title, hint: "\(Int(fraction * 100))%", progress: fraction)
-                }
-                if podcasts.isWaiting(episode) { return LCDRow(title: episode.title, hint: "Waiting") }
-                if let kept = ownedTrack(for: episode) { return LCDRow(title: episode.title, hint: listenHint(kept.id)) }
-                return LCDRow(title: episode.title, hint: episodeHint(episode))
-            }
-            if list.contains(where: { ownedTrack(for: $0) != nil }) { rows.append(watchRow(.podcast(show.feed))) }
-            return rows
         case .playlists:
             return playlistsEntries().map(\.row)
         case .genreMixes, .moodMixes:
@@ -923,12 +947,7 @@ final class AppModel {
             return Self.icons.map { LCDRow(title: $0.title, hint: $0.set == iconSet ? "✓" : "", thumb: .image(UIImage(named: "IconPreview-\($0.key)"))) }
         case .watch:
             return watchEntries().map(\.row)
-        case .labs:
-            return [
-                LCDRow(title: "Lyrics", hint: navigation.settings.lyricsServer == nil ? "Off" : "On"),
-                LCDRow(title: "Apple Watch", hint: watchPicks.isEmpty ? "›" : "\(watchPicks.count) ›"),
-            ]
-        case .podcastSearch, .serverSearch, .search, .artistInfo, .about:
+        case .podcastSearch, .serverSearch, .search, .radioSearch, .archiveSearch, .artistInfo, .about:
             return []
         default:
             return menuRows(page: page, tracks: tracks, collection: navigation.collection, settings: navigation.settings)
@@ -937,7 +956,7 @@ final class AppModel {
     }
 
     /// A downloaded episode's row: a dot when it is new, the time left when it is part heard, a tick when heard.
-    private func listenHint(_ id: TrackID) -> String {
+    func listenHint(_ id: TrackID) -> String {
         switch resumePoints.state(id) {
         case .unplayed: return "●"
         case .inProgress(let left): return left > 0 ? "\(max(1, Int((left / 60).rounded()))) min left" : "▶"
@@ -946,19 +965,58 @@ final class AppModel {
     }
 
     /// Downloaded episodes of a show not heard yet.
-    private func unheardEpisodes(of feed: String) -> Int {
+    func unheardEpisodes(of feed: String) -> Int {
         (podcasts.episodes[feed] ?? []).compactMap { ownedTrack(for: $0) }.filter { resumePoints.state($0.id) != .played }.count
     }
 
-    private func episodeHint(_ episode: PodcastEpisode) -> String {
+    func episodeHint(_ episode: PodcastEpisode) -> String {
         if let seconds = episode.duration { return "\(max(1, Int((seconds / 60).rounded()))) min" }
         if let date = episode.published { return date.formatted(.dateTime.day().month(.abbreviated)) }
         return "↓"
     }
 
-    // MARK: Podcasts
-
     // MARK: Search and playlists
+
+    /// What a search of the library finds. A book is one row, however many files it is.
+    enum SearchHit {
+        case song(Track)
+        case book(Audiobook)
+        case episode(Track)
+    }
+
+    /// Looks through the songs, then the books and the downloaded episodes, which the music menus
+    /// leave out.
+    private func searchLibrary() {
+        var hits = songIndex.search(songQuery).map(SearchHit.song)
+        if navigation.collection == .owned, !songQuery.isEmpty {
+            var seen: Set<BookKey> = []
+            let books = audiobooks
+            for part in SongIndex(tracks: books.flatMap(\.tracks)).search(songQuery, limit: 200) {
+                let key = audiobookKey(for: part)
+                if seen.insert(key).inserted, let book = books.first(where: { $0.key == key }) { hits.append(.book(book)) }
+            }
+            hits += SongIndex(tracks: owned.filter { podcasts.holds($0.id) }).search(songQuery, limit: 30).map(SearchHit.episode)
+        }
+        searchHits = hits
+    }
+
+    var searchRows: [LCDRow] {
+        searchHits.map { hit in
+            switch hit {
+            case .song(let track): return LCDRow(title: track.title, hint: shownArtist(track.artist))
+            case .book(let book): return LCDRow(title: book.title, hint: "Book")
+            case .episode(let track): return LCDRow(title: track.title, hint: "Episode")
+            }
+        }
+    }
+
+    private func choose(_ hit: SearchHit) {
+        switch hit {
+        case .song(let track): play(track, in: searchHits.compactMap { if case .song(let song) = $0 { return song } else { return nil } })
+        case .book(let book): perform(.open(book.key))
+        case .episode(let track): play(track, in: podcasts.show(of: track.id).map(episodeTracks) ?? [track])
+        }
+    }
 
     /// The song index for the collection on screen. It is rebuilt only when the collection changes.
     private var songIndex: SongIndex {
@@ -1073,7 +1131,7 @@ final class AppModel {
         if let data = try? JSONEncoder().encode(saved) { try? data.write(to: queueFile, options: .atomic) }
     }
 
-    private func play(_ track: Track, in list: [Track]) {
+    func play(_ track: Track, in list: [Track]) {
         queueForNextPlay = list
         send(.play(track.id))
     }
@@ -1298,7 +1356,7 @@ final class AppModel {
     }
 
     /// Lyrics off: the address is forgotten, and so is every answer kept from the server.
-    private func turnOffLyrics() {
+    func turnOffLyrics() {
         navigation.settings.lyricsServer = nil
         try? store.saveSettings(navigation.settings)
         lyrics.forget()
@@ -1323,6 +1381,8 @@ final class AppModel {
             switch navigation.page {
             case .podcastSearch: return podcasts.query
             case .serverSearch: return server.query
+            case .radioSearch: return radio.query
+            case .archiveSearch: return archive.query
             default: return songQuery
             }
         }
@@ -1330,6 +1390,8 @@ final class AppModel {
             switch navigation.page {
             case .podcastSearch: podcasts.query = newValue
             case .serverSearch: server.query = newValue
+            case .radioSearch: radio.query = newValue
+            case .archiveSearch: archive.query = newValue
             default: songQuery = newValue
             }
         }
@@ -1344,6 +1406,8 @@ final class AppModel {
         switch ref {
         case .server(let id): shown.thumb = .image(server.cover(id).image)
         case .track(let id): shown.thumb = .image(cover(for: resolve(id)))
+        case .archive(let id): shown.thumb = .image(archive.cover(id))
+        case .shelf(let id): shown.thumb = .image(books.cover(id))
         }
         return shown
     }
@@ -1374,6 +1438,7 @@ final class AppModel {
     private func ownCover(for track: Track) -> CoverState {
         if track.id.isFromMediaLibrary { return appleLibrary.cover(for: track.id) }
         if let streamed = serverTracks[track.id.rawValue] { return server.cover(streamed.song.cover) }
+        if let streamed = streams[track.id.rawValue] { return archive.cover(streamed.item.id).map { .ready($0) } ?? .pending }
         if let fetched = cloudTracks[track.id.rawValue] {
             return lookup.embedded(track.id, read: { self.embeddedArt(in: self.cloud.local(fetched.item)) ?? self.cloud.knownFolderCover(for: fetched.item) })
         }
@@ -1413,39 +1478,18 @@ final class AppModel {
         var turnedWheel = false
         if case .wheel = command { turnedWheel = true }
 
-        switch navigation.page {
-        case .podcasts(let index):
+        if let list = pageRows(navigation.page) {
+            let index = navigation.page.index
             if isSelect {
                 pressFeedback()
-                if index == 0 {
-                    open(.podcastSearch(index: 0))
-                } else {
-                    let shows = podcasts.shows
-                    if shows.indices.contains(index - 1) { openShow(shows[index - 1].ref) }
-                }
+                if list.indices.contains(index) { list[index].press?() }
             } else {
-                moveRow(by: steps, count: rows(for: navigation.page).count)
+                moveRow(by: steps, count: list.count)
             }
             return true
+        }
 
-        case .podcastShow(let show, let index):
-            guard isSelect else {
-                moveRow(by: steps, count: rows(for: navigation.page).count)
-                return true
-            }
-            pressFeedback()
-            let list = podcasts.episodes[show.feed] ?? []
-            if index == 0 {
-                podcasts.toggleSubscription(show)
-            } else if list.isEmpty {
-                podcasts.refresh(show, force: true)
-            } else if list.indices.contains(index - 1) {
-                play(list[index - 1], from: show)
-            } else if index == list.count + 1, list.contains(where: { ownedTrack(for: $0) != nil }) {
-                toggleWatch(.podcast(show.feed))
-            }
-            return true
-
+        switch navigation.page {
         case .podcastSearch(let index):
             let picked = searchInput(
                 index: index, steps: steps, isSelect: isSelect, turnedWheel: turnedWheel,
@@ -1471,9 +1515,25 @@ final class AppModel {
         case .search(let index):
             let picked = searchInput(
                 index: index, steps: steps, isSelect: isSelect, turnedWheel: turnedWheel,
-                query: &songQuery, key: &songKey, resultCount: songResults.count
+                query: &songQuery, key: &songKey, resultCount: searchHits.count
             )
-            if let picked, songResults.indices.contains(picked) { play(songResults[picked], in: songResults) }
+            if let picked, searchHits.indices.contains(picked) { choose(searchHits[picked]) }
+            return true
+
+        case .radioSearch(let index):
+            let picked = searchInput(
+                index: index, steps: steps, isSelect: isSelect, turnedWheel: turnedWheel,
+                query: &radio.query, key: &radio.keyIndex, resultCount: radio.results.count
+            )
+            if let picked, radio.results.indices.contains(picked) { tune(radio.results[picked], among: radio.results) }
+            return true
+
+        case .archiveSearch(let shelf, let index):
+            let picked = searchInput(
+                index: index, steps: steps, isSelect: isSelect, turnedWheel: turnedWheel,
+                query: &archive.query, key: &archive.keyIndex, resultCount: archive.results.count
+            )
+            if let picked, archive.results.indices.contains(picked) { openArchive(archive.results[picked], on: shelf) }
             return true
 
         case .playlists(let index):
@@ -1646,20 +1706,6 @@ final class AppModel {
             }
             return true
 
-        case .labs(let index):
-            if isSelect {
-                pressFeedback()
-                // Lyrics. Turning it on asks for the server's address first.
-                if index == 0 {
-                    if navigation.settings.lyricsServer == nil { showLyricsSetup = true } else { turnOffLyrics() }
-                }
-                // Apple Watch: what is on the watch.
-                if index == 1 { open(.watch(index: 0)) }
-            } else {
-                moveRow(by: steps, count: 2)
-            }
-            return true
-
         case .server(let place, let index):
             let entries = serverEntries(place)
             if isSelect {
@@ -1757,13 +1803,15 @@ final class AppModel {
         switch navigation.page {
         case .podcastSearch: found = podcasts.results.count
         case .serverSearch: found = server.results.count
-        case .search: found = songResults.count
+        case .search: found = searchHits.count
+        case .radioSearch: found = radio.results.count
+        case .archiveSearch: found = archive.results.count
         default: return
         }
         if found > 0 { navigation.page = navigation.page.replacingIndex(1) }
     }
 
-    private func open(_ page: Page) {
+    func open(_ page: Page) {
         forward = true
         navigation.backStack.append(navigation.page)
         navigation.page = page
@@ -1771,7 +1819,7 @@ final class AppModel {
 
     /// Opens a page once it has something to show, or after a quarter of a second. A server that
     /// is near answers in less, and its list is there when the page slides in.
-    private func openWhenReady(_ page: Page, ready: @escaping @MainActor () -> Bool) {
+    func openWhenReady(_ page: Page, ready: @escaping @MainActor () -> Bool) {
         opening?.cancel()
         guard !ready() else {
             open(page)
@@ -1787,7 +1835,7 @@ final class AppModel {
         }
     }
 
-    private func openShow(_ show: PodcastRef) {
+    func openShow(_ show: PodcastRef) {
         podcasts.refresh(show)
         openWhenReady(.podcastShow(show, index: 0)) { self.podcasts.episodes[show.feed] != nil || self.podcasts.failed.contains(show.feed) }
     }
@@ -1815,14 +1863,16 @@ final class AppModel {
     }
 
     /// The owned track for an episode, if it was downloaded and its file is still there.
-    private func ownedTrack(for episode: PodcastEpisode) -> Track? {
+    func ownedTrack(for episode: PodcastEpisode) -> Track? {
         guard let id = podcasts.trackID(for: episode) else { return nil }
         return owned.first { $0.id == id && $0.available }
     }
 
-    private func play(_ episode: PodcastEpisode, from show: PodcastRef) {
+    /// Plays an episode, and on through the list it was chosen from. One that is not on the phone
+    /// is downloaded first.
+    func play(_ episode: PodcastEpisode, from show: PodcastRef, in list: [Track]) {
         if let track = ownedTrack(for: episode) {
-            play(track, in: episodeTracks(of: show.feed))
+            play(track, in: list.contains { $0.id == track.id } ? list : [track])
             return
         }
         // The episode chosen last plays when it arrives, also one chosen again while it is on its
@@ -1835,25 +1885,35 @@ final class AppModel {
     }
 
     /// A finished download becomes an owned file in the library, under Podcasts and the show's name.
-    private func adopt(_ episode: PodcastEpisode, from show: PodcastRef, file: URL) {
+    /// One nobody asked for says nothing.
+    private func adopt(_ episode: PodcastEpisode, from show: PodcastRef, file: URL, asked: Bool) {
         let folder = episodeFileName(title: show.title, audio: URL(fileURLWithPath: "show.mp3")).dropLast(4)
         let path = "Podcasts/\(folder)/\(episodeFileName(title: episode.title, audio: episode.audio))"
         let modified = Int64((episode.published ?? Date()).timeIntervalSince1970 * 1000)
         // The download is the app's own file, so the library takes it without copying it.
         let report = (try? store.import([ImportSource(relativePath: path, modifiedAtMillis: modified, fileURL: file, staged: true)])) ?? ImportReport(results: [])
         guard let id = report.added.first ?? report.duplicates.first else {
-            notice = "Could not keep \(episode.title). \(importNotice(report))"
+            if asked { notice = "Could not keep \(episode.title). \(importNotice(report))" }
             return
         }
         podcasts.remember(episode, as: id, from: show)
-        owned = Self.labelled((try? store.ownedTracks()) ?? owned, by: podcasts)
-        notice = "Downloaded \(episode.title)"
-        var onItsShow = false
-        if case .podcastShow(let open, _) = navigation.page, open.feed == show.feed { onItsShow = true }
-        if playWhenDownloaded == episode.id, onItsShow, let track = owned.first(where: { $0.id == id }) {
-            playWhenDownloaded = nil
+        reloadOwned()
+        if asked { notice = "Downloaded \(episode.title)" }
+        guard playWhenDownloaded == episode.id, let track = owned.first(where: { $0.id == id }) else { return }
+        switch navigation.page {
+        case .podcastShow(let open, _) where open.feed == show.feed:
             play(track, in: episodeTracks(of: show.feed))
+        case .latestEpisodes:
+            play(track, in: latestOnPhone)
+        default:
+            return
         }
+        playWhenDownloaded = nil
+    }
+
+    /// Reads the library again after something was added to it or taken out.
+    func reloadOwned() {
+        owned = Self.labelled((try? store.ownedTracks()) ?? owned, by: podcasts)
     }
 
     /// Gives downloaded episodes their show's name and author, in place of "Unknown artist".
@@ -1865,7 +1925,7 @@ final class AppModel {
     }
 
     /// The downloaded episodes of a show, newest first. Next and previous move through these.
-    private func episodeTracks(of feed: String) -> [Track] {
+    func episodeTracks(of feed: String) -> [Track] {
         (podcasts.episodes[feed] ?? []).compactMap { ownedTrack(for: $0) }
     }
 
@@ -1888,12 +1948,23 @@ final class AppModel {
         case cancel
         case toggleWatch(WatchPick)
         case cycleSleep
+        case startMix(Track)
+        case keepStation(ServerStation)
+        case cycleSpeed(Track)
     }
 
-    /// What the Delete page is about: songs to take off the phone, or a playlist.
-    private enum Deletion {
+    /// What the Delete page is about: songs to take off the phone, a playlist, something named in
+    /// Storage, or a podcast with all its episodes.
+    enum Deletion {
         case songs([Track])
         case playlist(String)
+        case named([Track], String)
+        case show(PodcastRef)
+    }
+
+    func askToDelete(_ what: Deletion) {
+        pendingDeletion = what
+        open(.confirmDelete(index: 0))
     }
 
     /// A song that can be kept in a playlist: in the library, as a file or from the iTunes
@@ -1945,8 +2016,18 @@ final class AppModel {
 
     private func songMenuEntries() -> [(row: LCDRow, action: SongAction)] {
         let held = heldTracks
-        guard !held.isEmpty else { return [] }
+        guard let first = held.first else { return [] }
+        // Opened on Now Playing, the menu is also about how it plays.
+        var onNowPlaying = false
+        if case .nowPlaying? = navigation.backStack.last { onNowPlaying = true }
+        let sleepRow: (row: LCDRow, action: SongAction) = (LCDRow(title: "Sleep Timer", hint: sleep.setting.title), .cycleSleep)
+        if first.id.isRadio {
+            // A station does not end, so nothing comes after it. What it can be is kept.
+            guard let station = radioTracks[first.id.rawValue]?.station else { return onNowPlaying ? [sleepRow] : [] }
+            return [(LCDRow(title: radio.saved.holds(station) ? "Remove from Radio" : "Keep in Radio"), .keepStation(station))] + (onNowPlaying ? [sleepRow] : [])
+        }
         var entries: [(row: LCDRow, action: SongAction)] = [(LCDRow(title: "Play Next"), .playNext)]
+        if held.count == 1, listable(first), !first.isAudiobook, !podcasts.holds(first.id) { entries.append((LCDRow(title: "Start a Mix"), .startMix(first))) }
         if let pick = heldWatchPick() { entries.append((watchRow(pick), .toggleWatch(pick))) }
         if held.allSatisfy(listable) {
             entries.append((LCDRow(title: "Add to On-The-Go"), .addToOnTheGo))
@@ -1975,8 +2056,10 @@ final class AppModel {
             let finished = bookmarks[audiobookKey(for: first).storageKey]?.finished == true
             entries.append((LCDRow(title: finished ? "Mark as Not Finished" : "Mark as Finished"), .markFinished(!finished)))
         }
-        // Opened on Now Playing, the menu is also about how long it plays.
-        if case .nowPlaying? = navigation.backStack.last { entries.append((LCDRow(title: "Sleep Timer", hint: sleep.setting.title), .cycleSleep)) }
+        if onNowPlaying {
+            if let speed = speed(of: first) { entries.append((LCDRow(title: "Speed", hint: speed.title), .cycleSpeed(first))) }
+            entries.append(sleepRow)
+        }
         if held.allSatisfy(deletable) {
             let title = held.count == 1 ? "Delete from iPhone" : (book ? "Delete Book from iPhone" : "Delete Album from iPhone")
             entries.append((LCDRow(title: title), .askDelete))
@@ -1987,8 +2070,13 @@ final class AppModel {
     private func deleteEntries() -> [(row: LCDRow, action: SongAction)] {
         let what: String
         switch pendingDeletion {
+        case .songs(let list) where list.count > 1 && list.allSatisfy(\.isAudiobook): what = "Delete “\(audiobookKey(for: list[0]).title)”"
         case .songs(let list): what = list.count == 1 ? "Delete “\(list[0].title)”" : "Delete \(list.count) songs"
         case .playlist(let id): what = "Delete “\(playlists.list(id)?.name ?? "Playlist")”"
+        case .named(let list, let name): return [(LCDRow(title: "Cancel"), .cancel), (LCDRow(title: "Delete \(name)", hint: sizeText(storedBytes(list))), .confirm)]
+        case .show(let show):
+            let count = episodeTracks(of: show.feed).count
+            return [(LCDRow(title: "Cancel"), .cancel), (LCDRow(title: "Remove “\(show.title)”", hint: count == 0 ? "" : count == 1 ? "1 episode" : "\(count) episodes"), .confirm)]
         case nil: return [(LCDRow(title: "Cancel"), .cancel)]
         }
         // Cancel comes first, so a press made without looking keeps everything.
@@ -2014,13 +2102,25 @@ final class AppModel {
             if case .songMenu = navigation.page { leaveMenu() } else if case .albumMenu = navigation.page { leaveMenu() }
         case .cycleSleep:
             sleep.set(sleep.setting.next, at: .now)
+        case .cycleSpeed(let track):
+            if track.isAudiobook {
+                navigation.settings.audiobookSpeed = navigation.settings.audiobookSpeed.next
+            } else {
+                navigation.settings.podcastSpeed = navigation.settings.podcastSpeed.next
+            }
+            try? store.saveSettings(navigation.settings)
+            speedChanged()
+        case .startMix(let track):
+            startMix(from: track)
+        case .keepStation(let station):
+            notice = radio.toggle(station) ? "\(station.name) is in Radio" : "Removed \(station.name)"
+            leaveMenu()
         case .remove(let list, let place):
             playlists.remove(at: place, from: list)
             savePlaylists()
             leaveMenu()
         case .askDelete:
-            pendingDeletion = .songs(heldTracks)
-            open(.confirmDelete(index: 0))
+            askToDelete(.songs(heldTracks))
         case .saveOnTheGo:
             if let saved = playlists.saveOnTheGo() {
                 savePlaylists()
@@ -2035,8 +2135,7 @@ final class AppModel {
             renameText = playlists.list(id)?.name ?? ""
             renamingPlaylist = id
         case .askDeletePlaylist(let id):
-            pendingDeletion = .playlist(id)
-            open(.confirmDelete(index: 0))
+            askToDelete(.playlist(id))
         case .confirm:
             switch pendingDeletion {
             case .songs(let list): deleteFromPhone(list)
@@ -2045,6 +2144,14 @@ final class AppModel {
                 playlists.delete(id)
                 savePlaylists()
                 notice = "Deleted \(name)"
+            case .named(let list, let name):
+                deleteFromPhone(list, copies: false, quietly: true)
+                notice = "Deleted \(name)"
+            case .show(let show):
+                pendingDeletion = nil
+                leaveMenu()
+                remove(show)
+                return
             case nil: break
             }
             pendingDeletion = nil
@@ -2062,7 +2169,7 @@ final class AppModel {
                     finishBook(first)
                 } else {
                     bookmarks[audiobookKey(for: first).storageKey] = nil
-                    if let data = try? JSONEncoder().encode(bookmarks) { try? data.write(to: bookmarksFile, options: .atomic) }
+                    saveBookmarks()
                 }
             }
             leaveMenu()
@@ -2077,6 +2184,8 @@ final class AppModel {
             if heldTracks.count > 1, let first = heldTracks.first { return first.isAudiobook ? audiobookKey(for: first).title : first.album }
             return resolve(id)?.title ?? page.title
         case .userPlaylist(let id, _): return playlists.list(id)?.name ?? page.title
+        case .episodeMenu(let show, let id, _): return podcasts.episodes[show.feed]?.first { $0.id == id }?.title ?? page.title
+        case .confirmDelete: if case .show = pendingDeletion { return "Remove Podcast" } else { return page.title }
         default: return page.title
         }
     }
@@ -2095,8 +2204,28 @@ final class AppModel {
 
     /// The center held on a song in a list the app fills: a playlist, a search, On-The-Go.
     private func holdOnAppPage() -> Bool {
-        guard navigation.collection == .owned else { return false }
         let index = navigation.page.index
+        if let list = pageRows(navigation.page) {
+            guard list.indices.contains(index), let hold = list[index].hold else { return true }
+            pressFeedback()
+            hold()
+            return true
+        }
+        switch navigation.page {
+        case .nowPlaying:
+            // A station or an episode plays with the demo songs on the menus as well.
+            guard navigation.collection == .demo, let track = currentTrack, track.collection == .owned else { return false }
+            heldTracks = [track]
+            pressFeedback()
+            open(.songMenu(track.id, index: 0))
+            return true
+        case .radioSearch:
+            guard index > 0, radio.results.indices.contains(index - 1) else { return true }
+            pressFeedback()
+            holdStation(radio.results[index - 1])
+            return true
+        default: break
+        }
         var held: Track?
         switch navigation.page {
         case .playlist(let kind, _):
@@ -2109,31 +2238,90 @@ final class AppModel {
             let list = appleLibrary.playlistTracks(id: ref.id)
             held = list.indices.contains(index) ? list[index] : nil
         case .search:
-            held = index > 0 && songResults.indices.contains(index - 1) ? songResults[index - 1] : nil
+            guard index > 0, searchHits.indices.contains(index - 1) else { return true }
+            switch searchHits[index - 1] {
+            case .song(let track), .episode(let track): held = track
+            case .book(let book):
+                holdBook(book)
+                return true
+            }
         case .onTheGo:
             let songs = onTheGoSongs
             held = songs.indices.contains(index) ? songs[index].track : nil
         case .userPlaylist(let id, _):
             let songs = listedSongs(playlists.list(id)?.items ?? [])
             held = songs.indices.contains(index) ? songs[index].track : nil
-        case .podcastShow(let show, _):
-            let list = podcasts.episodes[show.feed] ?? []
-            held = index > 0 && list.indices.contains(index - 1) ? ownedTrack(for: list[index - 1]) : nil
         case .audiobooks:
-            let books = audiobooks
-            guard books.indices.contains(index), let first = books[index].tracks.first else { return true }
-            heldTracks = books[index].tracks
-            pressFeedback()
-            open(.songMenu(first.id, index: 0))
+            let books = shownBooks
+            if books.indices.contains(index) { holdBook(books[index]) }
             return true
         default:
             return false
         }
-        guard let held else { return true }
+        // The demo songs have no menu. A book or an episode kept beside them does.
+        guard let held, held.collection == .owned else { return true }
         heldTracks = [held]
         pressFeedback()
         open(.songMenu(held.id, index: 0))
         return true
+    }
+
+    private func holdBook(_ book: Audiobook) {
+        guard let first = book.tracks.first else { return }
+        heldTracks = book.tracks
+        pressFeedback()
+        open(.songMenu(first.id, index: 0))
+    }
+
+    /// Plays songs that go with one, starting with it. Playing already, the song goes on and the mix
+    /// comes after it.
+    private func startMix(from seed: Track) {
+        mixTurn += 1
+        // The copy the menus list stands for every copy of the song.
+        let known = songCopies.copies(of: seed).first ?? seed
+        let mix = similarSongs(to: known, in: tracks, history: history, day: today, turn: mixTurn)
+        guard !mix.isEmpty else {
+            notice = "Not enough songs like this one yet."
+            return
+        }
+        leaveMenu()
+        if let playing = playback.track, playing.id == seed.id, playback.engine.isPlaying {
+            queue = [playing] + mix.dropFirst()
+            queueSource = nil
+            playback.moved(to: 0)
+            saveQueue()
+            systemQueueChanged()
+            publishNowPlaying()
+        } else {
+            shuffleForNextPlay = .off
+            play(mix[0], in: mix)
+        }
+        notice = "A mix of \(mix.count) songs, from \(seed.title)"
+    }
+
+    /// Takes a podcast off the phone: its episodes, its subscription and all that was kept about it.
+    private func remove(_ show: PodcastRef) {
+        deleteFromPhone(episodeTracks(of: show.feed), copies: false, quietly: true)
+        watchPicks.removeAll { $0 == .podcast(show.feed) }
+        saveWatch()
+        podcasts.remove(show)
+        // Its own pages have nothing to show any more.
+        var page = navigation.page
+        var stack = navigation.backStack
+        while isAbout(show, page), let previous = stack.popLast() { page = previous }
+        let count = rows(for: page).count
+        if count > 0, page.index >= count { page = page.replacingIndex(count - 1) }
+        forward = false
+        navigation.backStack = stack
+        navigation.page = page
+        notice = "Removed \(show.title)"
+    }
+
+    private func isAbout(_ show: PodcastRef, _ page: Page) -> Bool {
+        switch page {
+        case .podcastShow(let open, _), .podcastMenu(let open, _), .episodeMenu(let open, _, _): return open.feed == show.feed
+        default: return false
+        }
     }
 
     /// A touch held on a row: the highlight moves there, then the center is held.
@@ -2164,15 +2352,27 @@ final class AppModel {
     }
 
     /// Takes songs off the phone, with everything kept about them. A song held more than once goes
-    /// with all its copies, or the next copy would take its place in the list.
-    private func deleteFromPhone(_ list: [Track]) {
+    /// with all its copies, or the next copy would take its place in the list. Without `copies` only
+    /// the files given go, and a copy that stays takes their place in playlists, with their plays
+    /// and stars.
+    func deleteFromPhone(_ list: [Track], copies: Bool = true, quietly: Bool = false) {
         let shown = list.filter(deletable)
         guard !shown.isEmpty else { return }
         var doomed = shown
         var ids = Set(shown.map(\.id))
-        for track in shown {
-            for copy in songCopies.copies(of: track) where deletable(copy) && ids.insert(copy.id).inserted { doomed.append(copy) }
+        if copies {
+            for track in shown {
+                for copy in songCopies.copies(of: track) where deletable(copy) && ids.insert(copy.id).inserted { doomed.append(copy) }
+            }
+        } else {
+            var stays: [TrackID: TrackID] = [:]
+            for track in shown {
+                if let kept = songCopies.copies(of: track).first(where: { !ids.contains($0.id) }) { stays[track.id] = kept.id }
+            }
+            playlists.replace(stays)
+            for (gone, kept) in stays { handOver(&history, from: gone, to: kept) }
         }
+        let heard = Set(shown.filter { resumePoints.state($0.id) == .played }.map(\.id))
         if let current = playback.track, ids.contains(current.id) {
             playback.clear()
             navigation.selectedTrackID = nil
@@ -2184,23 +2384,23 @@ final class AppModel {
         saveResumePoints()
         for id in ids {
             history[id.rawValue] = nil
-            podcasts.forget(track: id)
+            podcasts.forget(track: id, heard: heard.contains(id))
         }
         saveHistory()
         queue?.removeAll { ids.contains($0.id) }
         queueSource?.removeAll { ids.contains($0.id) }
         if let current = playback.track, let queue { playback.moved(to: queue.firstIndex { $0.id == current.id }) }
-        owned = Self.labelled((try? store.ownedTracks()) ?? owned, by: podcasts)
+        reloadOwned()
         // Told by the songs the listener chose, not by how many copies each had.
         let deleted = Set(gone)
         let songs = shown.filter { track in deleted.contains(track.id) }
-        notice = songs.count == 1 ? "Deleted \(songs[0].title)" : "Deleted \(songs.count) songs"
+        if !quietly { notice = songs.count == 1 ? "Deleted \(songs[0].title)" : "Deleted \(songs.count) songs" }
         persistPlayback()
         publishNowPlaying()
     }
 
     /// Back out of a song menu and what it opened, to the list it was opened on.
-    private func leaveMenu() {
+    func leaveMenu() {
         forward = false
         var page = navigation.page
         var stack = navigation.backStack
@@ -2214,7 +2414,7 @@ final class AppModel {
 
     private func isMenuFlow(_ page: Page) -> Bool {
         switch page {
-        case .songMenu, .albumMenu, .addToPlaylist, .confirmDelete: return true
+        case .songMenu, .albumMenu, .podcastMenu, .episodeMenu, .addToPlaylist, .confirmDelete: return true
         default: return false
         }
     }
@@ -2223,7 +2423,8 @@ final class AppModel {
 
     private enum AudiobookMenuAction {
         case open(BookKey)
-        case cycleSpeed
+        case openFree
+        case openServer
         case addFiles
         case addFolder
     }
@@ -2235,9 +2436,12 @@ final class AppModel {
         case nothing
     }
 
+    /// The books as the Audiobooks page lists them: those being read first, the last one on top.
+    private var shownBooks: [Audiobook] { booksByUse(audiobooks, bookmarks: bookmarks) }
+
     private func audiobookMenuEntries() -> [(row: LCDRow, action: AudiobookMenuAction)] {
         var entries: [(LCDRow, AudiobookMenuAction)] = []
-        for book in audiobooks {
+        for book in shownBooks {
             let mark = bookmarks[book.key.storageKey]
             let art: LCDRow.Thumb = book.tracks.first.map { .cover(.track($0.id)) } ?? .image(nil)
             entries.append((
@@ -2245,12 +2449,10 @@ final class AppModel {
                 .open(book.key)
             ))
         }
-        entries.append((
-            LCDRow(title: "Playback speed", hint: navigation.settings.audiobookSpeed.title),
-            .cycleSpeed
-        ))
-        entries.append((LCDRow(title: "Add audiobook", hint: "›"), .addFiles))
-        entries.append((LCDRow(title: "Add audiobook folder", hint: "›"), .addFolder))
+        if books.account != nil { entries.append((LCDRow(title: "Audiobookshelf", hint: "›"), .openServer)) }
+        entries.append((LCDRow(title: "Free audiobooks", hint: "›"), .openFree))
+        entries.append((LCDRow(title: "Add audiobook", hint: "+"), .addFiles))
+        entries.append((LCDRow(title: "Add audiobook folder", hint: "+"), .addFolder))
         return entries
     }
 
@@ -2260,13 +2462,13 @@ final class AppModel {
             if let book = audiobooks.first(where: { $0.key == key }), book.tracks.count == 1, let single = book.tracks.first {
                 loadChapters(for: single)
             }
+            keepInStep(key.storageKey)
             open(.audiobook(key, index: 0))
-        case .cycleSpeed:
-            navigation.settings.audiobookSpeed = navigation.settings.audiobookSpeed.next
-            try? store.saveSettings(navigation.settings)
-            if playback.track?.isAudiobook == true {
-                engine.setRate(navigation.settings.audiobookSpeed.rate)
-            }
+        case .openFree:
+            archive.load(.books)
+            openWhenReady(.archive(.books, index: 0)) { !self.archive.loading.contains(ArchiveShelf.books.rawValue) }
+        case .openServer:
+            openBookPlace(.root)
         case .addFiles:
             importAsAudiobook = true
             showFileImporter = true
@@ -2318,7 +2520,9 @@ final class AppModel {
         switch action {
         case .resume(let place):
             guard book.tracks.indices.contains(place.part) else { return }
-            startAudiobook(book.tracks[place.part], in: book.tracks, at: place.position)
+            // Left a while ago, it goes on a little before, to pick up the thread.
+            let back = rewind(since: bookmarks[key.storageKey]?.updatedAtMillis)
+            startAudiobook(book.tracks[place.part], in: book.tracks, at: max(0, place.position - back))
         case .playPart(let track, let time):
             startAudiobook(track, in: book.tracks, at: time)
         case .toggleWatch:
@@ -2358,7 +2562,7 @@ final class AppModel {
         return chapters[idx].title
     }
 
-    private func loadChapters(for track: Track) {
+    func loadChapters(for track: Track) {
         guard track.isAudiobook, chaptersCache[track.id] == nil, !chapterLoading.contains(track.id),
               let url = fileURL(track), url.isFileURL || url.scheme?.lowercased() == "ipod-library"
         else { return }
@@ -2418,9 +2622,43 @@ final class AppModel {
         let len = playback.engine.duration > 0 ? playback.engine.duration : expectedDuration()
         bookmarks[key] = bookmarkNoting(bookmarks[key], track: track.id, position: pos, duration: len, atMillis: Int64(now.timeIntervalSince1970 * 1000))
         lastBookmarkSave = now
-        if let data = try? JSONEncoder().encode(bookmarks) {
-            try? data.write(to: bookmarksFile, options: .atomic)
-        }
+        saveBookmarks()
+    }
+
+    func saveBookmarks() {
+        if let data = try? JSONEncoder().encode(bookmarks) { try? data.write(to: bookmarksFile, options: .atomic) }
+    }
+
+    /// Tells the listener's Audiobookshelf where they are, when the book is one of its.
+    private func keepPlayingBookInStep() {
+        guard let track = playback.track, track.isAudiobook else { return }
+        keepInStep(audiobookKey(for: track).storageKey)
+    }
+
+    // MARK: Speech
+
+    /// Books and episodes each have a speed of their own. Music plays as it is.
+    private func speed(of track: Track) -> AudiobookSpeed? {
+        track.isAudiobook ? navigation.settings.audiobookSpeed : podcasts.holds(track.id) ? navigation.settings.podcastSpeed : nil
+    }
+
+    private func rate(for track: Track) -> Float { speed(of: track)?.rate ?? 1 }
+
+    /// The speed shown beside the format on Now Playing, when it is not the normal one.
+    func speedBadge(for track: Track) -> String? {
+        speed(of: track).flatMap { $0 == .x1_0 ? nil : $0.title }
+    }
+
+    private func speedChanged() {
+        guard let track = playback.track else { return }
+        engine.setRate(rate(for: track))
+        publishNowPlaying()
+    }
+
+    /// How far a book or an episode steps back when it goes on, by how long ago it was left.
+    private func rewind(since millis: Int64?) -> TimeInterval {
+        guard navigation.settings.smartRewind, let millis, millis > 0 else { return 0 }
+        return smartRewind(after: max(0, Date.now.timeIntervalSince1970 - Double(millis) / 1000))
     }
 
     /// Where the episode playing is, kept every few seconds and at every change.
@@ -2434,7 +2672,7 @@ final class AppModel {
         saveResumePoints()
     }
 
-    private func saveResumePoints() {
+    func saveResumePoints() {
         if let data = try? JSONEncoder().encode(resumePoints) { try? data.write(to: resumeFile, options: .atomic) }
     }
 
@@ -2442,7 +2680,7 @@ final class AppModel {
     private func resumeIfEpisode(from previous: TrackID?) {
         guard let track = playback.track, track.id != previous, podcasts.holds(track.id),
               let place = resumePoints.resume(track.id) else { return }
-        playback.seek(to: place)
+        playback.seek(to: max(0, place - rewind(since: resumePoints.points[track.id.rawValue]?.updatedMillis)))
     }
 
     /// The last part of a book played to its end.
@@ -2453,7 +2691,8 @@ final class AppModel {
             trackID: first.id, position: 0, duration: 0,
             updatedAtMillis: Int64(Date.now.timeIntervalSince1970 * 1000), finished: true
         )
-        if let data = try? JSONEncoder().encode(bookmarks) { try? data.write(to: bookmarksFile, options: .atomic) }
+        saveBookmarks()
+        keepInStep(key.storageKey)
     }
 
     // MARK: iTunes library
@@ -2644,7 +2883,7 @@ final class AppModel {
         try? store.saveSettings(navigation.settings)
         appleLibrary.disconnect()
         indexed = nil
-        songResults = songIndex.search(songQuery)
+        searchLibrary()
         stopMediaLibraryPlayback()
         navigation.page = .mediaLibrary(index: 0)
         notice = "iTunes library disconnected."
@@ -2680,12 +2919,12 @@ final class AppModel {
         publishNowPlaying()
     }
 
-    private func showOwnedCollection() {
+    func showOwnedCollection() {
         if navigation.collection != .owned {
             navigation.collection = .owned
             try? store.saveCollection(.owned)
             queue = nil
-            songResults = songIndex.search(songQuery)
+            searchLibrary()
         }
         if navigation.selectedTrackID == nil {
             navigation.selectedTrackID = tracks.first?.id
@@ -2694,7 +2933,7 @@ final class AppModel {
 
     private func mediaLibraryUpdated(_ scan: MediaLibraryScan, userRequested: Bool) {
         indexed = nil
-        songResults = songIndex.search(songQuery)
+        searchLibrary()
         guard navigation.settings.mediaLibrary else { return }
         if userRequested {
             notice = mediaLibraryNotice(scan, cloudEnabled: navigation.settings.appleMusicCloud)
@@ -2762,7 +3001,7 @@ final class AppModel {
             } else {
                 appleLibrary.disconnect()
                 indexed = nil
-                songResults = songIndex.search(songQuery)
+                searchLibrary()
                 stopMediaLibraryPlayback()
             }
         }
@@ -2788,7 +3027,7 @@ final class AppModel {
         var entries: [(LCDRow, ServerAction)] = []
         if place.kind == .root { entries.append((LCDRow(title: "Search", hint: "›"), .search)) }
         if place.kind == .album || place.kind == .playlist, !server.songs(place).isEmpty {
-            entries.append((LCDRow(title: "Keep on this iPhone", hint: keepLine.hint(place.key) ?? "↓"), .keep))
+            entries.append((LCDRow(title: keepLine.contains(place.key) ? "Stop Download" : "Keep on this iPhone", hint: keepLine.hint(place.key) ?? "↓"), .keep))
         }
         if let found = server.entries(place) {
             let playing = playback.track?.id
@@ -2838,7 +3077,9 @@ final class AppModel {
         case .play(let song):
             playServer(song, among: server.songs(place))
         case .tune(let station):
-            tune(station, among: server.stations(place))
+            let stations = server.stations(place)
+            serverStations.formUnion(stations.compactMap { stationTrack($0)?.id.rawValue })
+            tune(station, among: stations)
         case .keep:
             keepOnPhone(place)
         case .reload:
@@ -2849,13 +3090,16 @@ final class AppModel {
             keepLine.clear()
             serverJob?.cancel()
             serverJob = nil
-            serverTracks = [:]
-            radioTracks = [:]
-            radioChoices = [:]
-            tuning?.cancel()
             // A song or a station from the server that is still loaded is put away, so nothing
-            // streams after signing out.
-            if playback.track?.id.isFromServer == true || playback.track?.id.isRadio == true { putAwaySignedOutTrack() }
+            // streams after signing out. What plays from anywhere else plays on.
+            let loaded = playback.track?.id.rawValue ?? ""
+            let fromServer = serverTracks[loaded] != nil || serverStations.contains(loaded)
+            serverTracks = [:]
+            radioTracks = radioTracks.filter { !serverStations.contains($0.key) }
+            radioChoices = radioChoices.filter { !serverStations.contains($0.key) }
+            serverStations = []
+            tuning?.cancel()
+            if fromServer { putAwaySignedOutTrack() }
             navigation.page = .server(.root, index: 0)
         case .nothing:
             break
@@ -2893,14 +3137,17 @@ final class AppModel {
     }
 
     /// Tunes to a station. Next and previous move along the list it is on.
-    private func tune(_ station: ServerStation, among stations: [ServerStation]) {
-        let list = stations.compactMap { item -> Track? in
-            guard let track = stationTrack(item) else { return nil }
-            radioTracks[track.id.rawValue] = (track, item)
-            return track
-        }
+    func tune(_ station: ServerStation, among stations: [ServerStation]) {
+        let list = stations.compactMap(noted)
         guard let wanted = stationTrack(station), let track = list.first(where: { $0.id == wanted.id }) else { return }
         tune(to: track, in: list, show: true)
+    }
+
+    /// A station as a track, known from now on by its id.
+    func noted(_ station: ServerStation) -> Track? {
+        guard let track = stationTrack(station) else { return nil }
+        radioTracks[track.id.rawValue] = (track, station)
+        return track
     }
 
     /// `show` opens Now Playing, as choosing a station does. Skipping leaves the screen as it is.
@@ -2939,7 +3186,7 @@ final class AppModel {
             var choices: [URL] = []
             for url in direct where choices.isEmpty { choices = await self?.server.addresses(inListAt: url) ?? [] }
             // Something else was started meanwhile, or the listener signed out: this station is let go.
-            guard let self, !Task.isCancelled, self.startTicket == ticket, self.server.account != nil else { return }
+            guard let self, !Task.isCancelled, self.startTicket == ticket, self.radioTracks[track.id.rawValue] != nil else { return }
             self.notice = ""
             self.radioInspected.insert(track.id.rawValue)
             // Where the list could not be read, the player is given it as it is.
@@ -3006,7 +3253,7 @@ final class AppModel {
     }
 
     /// Copies an album or playlist from the server into the library, so it plays with the radios
-    /// off. One picked while another is being kept waits its turn.
+    /// off. One picked while another is being kept waits its turn, and one picked again is stopped.
     private func keepOnPhone(_ place: ServerPlace) {
         let songs = server.songs(place)
         guard !songs.isEmpty, canAddToLibrary() else { return }
@@ -3015,8 +3262,11 @@ final class AppModel {
             keep(entry)
         case .waiting:
             notice = "\(place.title) is in line to be kept."
-        case .already(let running):
-            notice = running ? "Already keeping \(place.title)." : "\(place.title) is already in line."
+        case .already:
+            // Stopped after the song it is on. What was kept by then stays.
+            let left = keepLine.leave(place.key)
+            if left.stopped != nil { serverJob?.cancel() }
+            left.started.forEach(keep)
         }
     }
 
@@ -3096,7 +3346,7 @@ final class AppModel {
         guard cloud.account != nil else { return [(LCDRow(title: "Connect to Nextcloud", hint: "›"), .connect)] }
         var entries: [(LCDRow, CloudAction)] = []
         if !path.isEmpty {
-            entries.append((LCDRow(title: "Add this folder", hint: folderLine.hint(path) ?? "↓"), .addFolder(path)))
+            entries.append((LCDRow(title: folderLine.contains(path) ? "Stop Download" : "Add this folder", hint: folderLine.hint(path) ?? "↓"), .addFolder(path)))
         }
         if let items = cloud.listings[path] {
             for item in items {
@@ -3230,7 +3480,7 @@ final class AppModel {
     }
 
     /// Copies every audio file in a server folder, and the folders inside it, into the library.
-    /// One picked while another is being added waits its turn.
+    /// One picked while another is being added waits its turn, and one picked again is stopped.
     private func addCloudFolder(_ path: String) {
         guard canAddToLibrary() else { return }
         let name = (path as NSString).lastPathComponent
@@ -3239,8 +3489,10 @@ final class AppModel {
             addFolder(entry)
         case .waiting:
             notice = "\(name) is in line to be added."
-        case .already(let running):
-            notice = running ? "Already adding \(name)." : "\(name) is already in line."
+        case .already:
+            let left = folderLine.leave(path)
+            if left.stopped != nil { cloudJob?.cancel() }
+            left.started.forEach(addFolder)
         }
     }
 
@@ -3371,8 +3623,9 @@ final class AppModel {
         }
     }
 
-    private func refreshPlayback() {
+    func refreshPlayback() {
         let from = playback.track?.id.isRadio == true ? "RADIO"
+            : playback.track.map { streams[$0.id.rawValue] != nil } == true ? "STREAM"
             : playback.track?.id.isFromServer == true ? "SERVER"
             : playback.track?.id.isFromAppleMusic == true ? "APPLE"
             : playback.track?.isAudiobook == true ? "BOOK"
@@ -3406,7 +3659,8 @@ final class AppModel {
         if engine.failed, let track = playback.track, track.id.isRadio { radioFailed(track) }
         if engine.failed, let track = playback.track, track.id.isFromServer, streamFailure != track.id {
             streamFailure = track.id
-            notice = "Could not play \(track.title) from \(server.host.isEmpty ? "the server" : server.host)."
+            let place = streams[track.id.rawValue] != nil ? "the Internet Archive" : server.host.isEmpty ? "the server" : server.host
+            notice = "Could not play \(track.title) from \(place)."
         }
         if engine.failed, let track = playback.track, track.id.isFromMediaLibrary, streamFailure != track.id {
             streamFailure = track.id
@@ -3435,6 +3689,8 @@ final class AppModel {
             seconds = appleLibrary.duration(for: track.id)
         } else if let streamed = serverTracks[track.id.rawValue] {
             seconds = TimeInterval(streamed.song.seconds)
+        } else if let streamed = streams[track.id.rawValue] {
+            seconds = TimeInterval(streamed.seconds)
         } else if let url = fileURL(track), url.isFileURL {
             seconds = audioDuration(file: url) ?? 0
         }
@@ -3461,16 +3717,44 @@ final class AppModel {
             notice = "Still adding the last selection. Pick again when it is done."
             return
         }
+        importsWaiting.append(Selection(urls: urls, asAudiobook: asAudiobook))
+        importNext()
+    }
+
+    /// Files opened with 1Pod from another app.
+    func importSoon(_ urls: [URL]) {
+        guard canAddToLibrary() else { return }
+        openedFiles += urls
+        openedSoon?.cancel()
+        openedSoon = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled, let self else { return }
+            // Mail and Messages hand over a copy, in the app's Inbox. It is the app's to clear away.
+            let copies = self.openedFiles.filter { $0.path.contains("/Documents/Inbox/") }
+            let others = self.openedFiles.filter { !copies.contains($0) }
+            self.openedFiles = []
+            if !others.isEmpty { self.importsWaiting.append(Selection(urls: others, origin: .opened)) }
+            if !copies.isEmpty { self.importsWaiting.append(Selection(urls: copies, origin: .opened, take: true)) }
+            self.importNext()
+        }
+    }
+
+    private func importNext() {
+        guard importJob == nil, !importsWaiting.isEmpty else { return }
+        let next = importsWaiting.removeFirst()
         importJob = Task { [weak self] in
-            await self?.runImport(urls, asAudiobook: asAudiobook)
+            await self?.runImport(next)
             self?.importJob = nil
+            self?.importNext()
         }
     }
 
     /// Brings a selection into the library one file at a time. Each file is copied once, off the
     /// main thread, and the copy is then moved into place, so the player stays in use meanwhile
-    /// and a file that is here already is not copied at all.
-    private func runImport(_ urls: [URL], asAudiobook: Bool) async {
+    /// and a file that is here already is not copied at all. Lists come after the songs: podcasts
+    /// are subscribed to, and a playlist finds its songs in the library.
+    private func runImport(_ selection: Selection) async {
+        let (urls, asAudiobook, take) = (selection.urls, selection.asAudiobook, selection.take)
         // Its own, so a Keep or a folder add running alongside keeps its copies when this one is done.
         let scratch = newScratchFolder(within: Self.importScratch)
         let cameFrom = navigation.page
@@ -3478,22 +3762,45 @@ final class AppModel {
         var total = urls.count
         var done = 0
         var covers = 0
+        var playlistsRead: [(name: String, paths: [String])] = []
+        var shows: [PodcastShow]?
         importing = ImportProgress(done: 0, total: total)
         for url in urls {
-            guard url.startAccessingSecurityScopedResource() else {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            // The app's own folder needs no leave to be read.
+            guard scoped || FileManager.default.isReadableFile(atPath: url.path) else {
                 results.append(.failed(filename: url.lastPathComponent, reason: .unreadable))
                 _ = try? store.markNeedsReconnect(displayPath: url.path)
                 done += 1
                 continue
             }
-            defer { url.stopAccessingSecurityScopedResource() }
+            if isPlaylistFile(url.pathExtension) || ["opml", "xml"].contains(url.pathExtension.lowercased()) {
+                done += 1
+                guard let data = await Self.offMain({ try? Data(contentsOf: url) }) else {
+                    results.append(.failed(filename: url.lastPathComponent, reason: .unreadable))
+                    continue
+                }
+                if isPlaylistFile(url.pathExtension) { playlistsRead.append((url.deletingPathExtension().lastPathComponent, parsePlaylistFile(data))) } else { shows = (shows ?? []) + parseShowList(data) }
+                if take { try? FileManager.default.removeItem(at: url) }
+                continue
+            }
             guard let picked = await Self.offMain({ pickedFiles(at: url) }) else {
                 results.append(.failed(filename: url.lastPathComponent, reason: .unreadable))
                 done += 1
                 continue
             }
-            if picked.isFolder, let bookmark = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
+            if picked.isFolder, !take, let bookmark = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
                 _ = try? store.linkFolder(displayPath: url.path, bookmark: bookmark)
+            }
+            if picked.isFolder, !asAudiobook {
+                playlistsRead += await Self.offMain {
+                    playlistFiles(in: url).prefix(200).compactMap { file in
+                        guard let data = try? Data(contentsOf: file) else { return nil }
+                        if take { try? FileManager.default.removeItem(at: file) }
+                        return (file.deletingPathExtension().lastPathComponent, parsePlaylistFile(data))
+                    }
+                }
             }
             total += picked.files.count - 1
             for file in picked.files {
@@ -3511,6 +3818,7 @@ final class AppModel {
                         lookup.found(coverFor: id)
                         covers += 1
                     }
+                    if take { try? FileManager.default.removeItem(at: file.fileURL) }
                     continue
                 }
                 switch await Self.offMain({ Self.stage(file.fileURL, into: scratch, pickedFolder: folder) }) {
@@ -3519,22 +3827,130 @@ final class AppModel {
                     let report = (try? store.import([source])) ?? ImportReport(results: [.failed(filename: name, reason: .unreadable)])
                     // Taken by the library when it was added. Still here when it was not.
                     try? FileManager.default.removeItem(at: ready.copy)
+                    if take, !report.added.isEmpty || !report.duplicates.isEmpty { try? FileManager.default.removeItem(at: file.fileURL) }
                     results += report.results
                 case .failure(let error):
                     results.append(stagingFailure(filename: name, error: error))
                 }
             }
+            if take, picked.isFolder { await Self.offMain { Self.clearEmptyFolders(in: url) } }
         }
         try? FileManager.default.removeItem(at: scratch)
         importing = nil
         let report = ImportReport(results: results)
-        owned = Self.labelled((try? store.ownedTracks()) ?? owned, by: podcasts)
-        notice = importSummary(report) + (covers > 0 ? " · \(covers) \(covers == 1 ? "cover" : "covers") found" : "")
+        reloadOwned()
+        let made = addPlaylists(playlistsRead)
+        if let shows {
+            subscribed(to: shows)
+        } else {
+            notice = results.isEmpty && !made.isEmpty ? made
+                : importSummary(report) + (covers > 0 ? " · \(covers) \(covers == 1 ? "cover" : "covers") found" : "") + (made.isEmpty ? "" : " · \(made)")
+        }
         prefetchCovers()
         // Open the matching section when the listener is still where the import began. Anywhere
         // else they are left to what they are doing.
-        guard navigation.page.screen == cameFrom.screen else { return }
-        showImported(report, asAudiobook: asAudiobook)
+        guard !results.isEmpty, navigation.page.screen == cameFrom.screen else { return }
+        switch selection.origin {
+        case .picked:
+            showImported(report, asAudiobook: asAudiobook)
+        case .opened:
+            // One song opened from another app was opened to be heard.
+            if results.count == 1, let id = report.added.first ?? report.duplicates.first, let track = owned.first(where: { $0.id == id }), !track.isAudiobook {
+                showOwnedCollection()
+                play(track, in: [track])
+            } else {
+                showImported(report, asAudiobook: asAudiobook)
+            }
+        case .dropped: break
+        }
+    }
+
+    /// Makes playlists of the lists found in M3U files, of the songs on the phone. One that was
+    /// brought in before and has not changed is not made again. Says what was made.
+    private func addPlaylists(_ found: [(name: String, paths: [String])]) -> String {
+        guard !found.isEmpty else { return "" }
+        let songs = owned.filter { !podcasts.holds($0.id) && !$0.isAudiobook }
+        var made: [String] = []
+        var empty = 0
+        for (name, paths) in found {
+            let ids = playlistSongs(paths, in: songs)
+            guard !ids.isEmpty else {
+                empty += 1
+                continue
+            }
+            if playlists.lists.contains(where: { $0.name == name && $0.trackIDs == ids }) { continue }
+            let list = playlists.create(named: name)
+            playlists.add(ids, to: list.id)
+            made.append(name)
+        }
+        if !made.isEmpty { savePlaylists() }
+        if made.count == 1 { return "Playlist \(made[0]) added" }
+        if made.count > 1 { return "\(made.count) playlists added" }
+        return empty > 0 ? "None of that playlist’s songs are on this iPhone" : "That playlist is here already"
+    }
+
+    // MARK: The app's folder in Files
+
+    /// The folder other apps see as "1Pod" in Files, and a computer sees in the Finder. What is put
+    /// there is moved into the library. A file still being copied is left until it stops growing.
+    private func takeDroppedFiles() {
+        guard sweeping == nil, let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        let note = folder.appendingPathComponent("Put music here.txt")
+        if !FileManager.default.fileExists(atPath: note.path) { try? Data(Self.folderNote.utf8).write(to: note) }
+        sweeping = Task { [weak self] in
+            var found = await Self.offMain { Self.dropped(in: folder) }
+            // What could not be read the last time is not tried, and complained of, again.
+            let refused = UserDefaults.standard.dictionary(forKey: Self.refusedKey) as? [String: Int] ?? [:]
+            while !found.isEmpty, found != refused, !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                let now = await Self.offMain { Self.dropped(in: folder) }
+                if now == found { break }
+                found = now
+            }
+            guard let self else { return }
+            self.sweeping = nil
+            let new = found.keys.filter { found[$0] != refused[$0] }
+            guard !new.isEmpty else { return }
+            // A file left over in the Inbox goes in by itself, and a folder as the folder it is.
+            let tops = Set(new.map { path in path.hasPrefix("Inbox/") ? path : path.split(separator: "/").first.map(String.init) ?? path }).sorted()
+            self.importsWaiting.append(Selection(urls: tops.map { folder.appendingPathComponent($0) }, origin: .dropped, take: true))
+            self.importNext()
+            while self.importJob != nil { try? await Task.sleep(for: .seconds(1)) }
+            UserDefaults.standard.set(await Self.offMain { Self.dropped(in: folder) }, forKey: Self.refusedKey)
+        }
+    }
+
+    private static let refusedKey = "refusedFiles"
+
+    private static let folderNote = """
+    Put songs, audiobooks, folders of them, playlists (M3U) and lists of podcasts (OPML) in this folder.
+    1Pod moves them into its library the next time you open it.
+
+    """
+
+    /// What the folder holds that the library takes, by its path in the folder, with its size.
+    nonisolated private static func dropped(in folder: URL) -> [String: Int] {
+        var found: [String: Int] = [:]
+        let lists = playlistFiles(in: folder) + ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension.lowercased() == "opml" }
+        for file in audioFiles(in: folder) + lists {
+            let path = file.standardizedFileURL.path
+            let root = folder.standardizedFileURL.path
+            guard path.hasPrefix(root + "/") else { continue }
+            let place = String(path.dropFirst(root.count + 1))
+            let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            // One just opened from another app is being added already. One left from before is not.
+            if place.hasPrefix("Inbox/"), Date.now.timeIntervalSince(values?.contentModificationDate ?? .now) < 600 { continue }
+            found[place] = values?.fileSize ?? 0
+        }
+        return found
+    }
+
+    /// Clears away the folders the library took everything out of. One with anything left in it stays.
+    nonisolated private static func clearEmptyFolders(in folder: URL) {
+        let inside = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
+        for next in inside where (try? next.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true { clearEmptyFolders(in: next) }
+        let left = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? ["?"]).filter { $0 != ".DS_Store" }
+        if left.isEmpty { try? FileManager.default.removeItem(at: folder) }
     }
 
     /// Opens the section that shows what an import brought in: Audiobooks when it was all books,
@@ -3605,7 +4021,7 @@ final class AppModel {
     }
 
     /// Puts it on the watch, or takes it off, and says which.
-    private func toggleWatch(_ pick: WatchPick) {
+    func toggleWatch(_ pick: WatchPick) {
         let adding = !watchPicks.contains(pick)
         watchPicks = toggled(pick, in: watchPicks)
         saveWatch()
@@ -3625,7 +4041,7 @@ final class AppModel {
 
     /// The row on a list's page, or in a song or album menu, that puts it on the watch or shows
     /// it is there.
-    private func watchRow(_ pick: WatchPick) -> LCDRow {
+    func watchRow(_ pick: WatchPick) -> LCDRow {
         watchPicks.contains(pick) ? LCDRow(title: "On Apple Watch", hint: "✓") : LCDRow(title: "Add to Apple Watch", hint: "+")
     }
 
@@ -3672,7 +4088,7 @@ final class AppModel {
         }
     }
 
-    /// Settings › Labs › Apple Watch: how much is on the watch, then each thing on it, a press
+    /// Settings › Advanced › Apple Watch: how much is on the watch, then each thing on it, a press
     /// taking it off, and a way to take everything off.
     private func watchEntries() -> [(row: LCDRow, pick: WatchPick?, all: Bool)] {
         guard !watchPicks.isEmpty else {
@@ -3736,6 +4152,7 @@ final class AppModel {
             return cloud.isLocal(fetched.item) ? cloud.local(fetched.item) : nil
         }
         if let streamed = serverTracks[track.id.rawValue] { return server.streamURL(streamed.song) }
+        if let streamed = streams[track.id.rawValue] { return streamed.address }
         if track.id.isRadio { return radioChoices[track.id.rawValue]?.first }
         return try? store.fileURL(for: track.id)
     }
@@ -3746,8 +4163,8 @@ final class AppModel {
         switch request {
         case .toggle:
             if playback.engine.isPlaying {
-                recordBookProgress(force: true)
-                playback.pause()
+                remotePause()
+                return
             } else {
                 remotePlay()
                 return
@@ -3787,7 +4204,7 @@ final class AppModel {
                 streamFailure = nil
             }
             countedPlay = nil
-            engine.setRate(track.isAudiobook ? navigation.settings.audiobookSpeed.rate : 1.0)
+            engine.setRate(rate(for: track))
             if track.isAudiobook { loadChapters(for: track) }
             // Chosen again, a stream that failed is opened again, and so is a station that was paused.
             if playback.track?.id == track.id, engine.failed || (track.id.isRadio && !playback.engine.isPlaying) {
@@ -3799,6 +4216,7 @@ final class AppModel {
             resumeIfEpisode(from: previous)
             navigation.selectedTrackID = id
             navigation.surface = .player
+            if previous != track.id { tidyHeard() }
             if let fetched = cloudTracks[id.rawValue] { fetchNextCloudFile(after: fetched.item) }
         case .shuffleAll:
             let all = tracks
@@ -3835,7 +4253,7 @@ final class AppModel {
             resumeIfEpisode(from: previous)
             countedPlay = nil
             if let next = playback.track {
-                engine.setRate(next.isAudiobook ? navigation.settings.audiobookSpeed.rate : 1.0)
+                engine.setRate(rate(for: next))
                 if next.isAudiobook { loadChapters(for: next) }
             }
             navigation.selectedTrackID = playback.track?.id ?? navigation.selectedTrackID
@@ -3885,7 +4303,7 @@ final class AppModel {
                 recordBookProgress(force: true)
                 countIfHeard()
             }
-            engine.setRate(track.isAudiobook ? navigation.settings.audiobookSpeed.rate : 1.0)
+            engine.setRate(rate(for: track))
             if track.isAudiobook { loadChapters(for: track) }
             // A stream that failed is opened again, so Play works once the server is back. A
             // station is always opened again: what was heard before the pause is in the past.
@@ -3898,6 +4316,10 @@ final class AppModel {
                 // Pressing Play at the very end of a track restarts it from 0:00.
                 playback.seek(to: 0)
                 countedPlay = nil
+            } else if playback.track?.id == track.id, speed(of: track) != nil {
+                let left = track.isAudiobook ? bookmarks[audiobookKey(for: track).storageKey]?.updatedAtMillis : resumePoints.points[track.id.rawValue]?.updatedMillis
+                let back = rewind(since: left)
+                if back > 0, elapsed > back { playback.seek(to: elapsed - back) }
             }
             try? playback.play(track, url: url, collection: track.collection, at: playback.track?.id == track.id ? playback.listIndex : playingList.firstIndex { $0.id == track.id })
             navigation.selectedTrackID = track.id
@@ -3910,6 +4332,7 @@ final class AppModel {
     private func remotePause() {
         recordBookProgress(force: true)
         playback.pause()
+        keepPlayingBookInStep()
         persistPlayback()
         syncSession()
         publishNowPlaying()
@@ -3965,7 +4388,7 @@ final class AppModel {
         // A book whose last part ended is finished. Marked after its place is noted below, which would undo it.
         let bookEnded = endedTrack.map { $0.isAudiobook && !playback.engine.isPlaying && playback.track?.id == $0.id } ?? false
         if let next = playback.track {
-            engine.setRate(next.isAudiobook ? navigation.settings.audiobookSpeed.rate : 1.0)
+            engine.setRate(rate(for: next))
             if next.isAudiobook {
                 loadChapters(for: next)
                 recordBookProgress(force: true)
@@ -3974,6 +4397,7 @@ final class AppModel {
         navigation.selectedTrackID = playback.track?.id ?? navigation.selectedTrackID
         if bookEnded, let endedTrack { finishBook(endedTrack) }
         if wasLast { playback.pause() }
+        tidyHeard()
         persistPlayback()
         syncSession()
         publishNowPlaying()

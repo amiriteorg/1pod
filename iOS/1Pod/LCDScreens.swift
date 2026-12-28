@@ -118,8 +118,23 @@ extension Page {
         case .mediaPlaylist(let ref, _): return "media-playlist/\(ref.id)"
         case .icons: return "icons"
         case .equalizer: return "equalizer"
-        case .labs: return "labs"
+        case .settingsGroup(let group, _): return "settings/\(group.rawValue)"
+        case .accounts: return "accounts"
+        case .storage: return "storage"
+        case .storagePart(let part, _): return "storage/\(part.rawValue)"
+        case .advanced: return "advanced"
         case .watch: return "watch"
+        case .latestEpisodes: return "podcasts-latest"
+        case .podcastMenu(let show, _): return "podcast-menu/\(show.feed)"
+        case .episodeMenu(_, let episode, _): return "episode-menu/\(episode)"
+        case .radio: return "radio"
+        case .radioGenres: return "radio-genres"
+        case .radioList(let list, _): return "radio/\(list.title)"
+        case .radioSearch: return "radio-search"
+        case .archive(let shelf, _): return "archive/\(shelf.rawValue)"
+        case .archiveSearch(let shelf, _): return "archive-search/\(shelf.rawValue)"
+        case .archiveItem(_, let item, _): return "archive-item/\(item.id)"
+        case .bookServer(let place, _): return "book-server/\(place.key)"
         case .nowPlaying: return "now"
         }
     }
@@ -271,17 +286,46 @@ struct LCDScreens: View {
                     onQueryTap: { model.wantsKeyboard = true },
                     onPick: { pick(result: $0) }
                 )
+            case .radioSearch(let index):
+                SearchScreen(
+                    metrics: m,
+                    accent: model.navigation.settings.lcd,
+                    placeholder: "Search stations",
+                    query: model.radio.query,
+                    keyIndex: model.radio.keyIndex,
+                    index: index,
+                    results: model.radioSearchRows,
+                    note: model.radio.searching ? "Searching…"
+                        : model.radio.searchNote.isEmpty ? "Name or kind of station.\nTurn the wheel to pick letters." : model.radio.searchNote,
+                    onQueryTap: { model.wantsKeyboard = true },
+                    onPick: { pick(result: $0) }
+                )
+            case .archiveSearch(let shelf, let index):
+                SearchScreen(
+                    metrics: m,
+                    accent: model.navigation.settings.lcd,
+                    placeholder: shelf == .books ? "Search LibriVox" : "Search free music",
+                    query: model.archive.query,
+                    keyIndex: model.archive.keyIndex,
+                    index: index,
+                    results: model.archiveSearchRows,
+                    note: model.archive.searching ? "Searching…"
+                        : model.archive.searchNote.isEmpty ? (shelf == .books ? "Title or author." : "Band, album or place.") + "\nTurn the wheel to pick letters." : model.archive.searchNote,
+                    drawn: { model.drawn($0) },
+                    onQueryTap: { model.wantsKeyboard = true },
+                    onPick: { pick(result: $0) }
+                )
             case .search(let index):
                 SearchScreen(
                     metrics: m,
                     accent: model.navigation.settings.lcd,
-                    placeholder: "Search songs",
+                    placeholder: "Search your library",
                     query: model.songQuery,
                     keyIndex: model.songKey,
                     index: index,
-                    results: model.songResults.map { LCDRow(title: $0.title, hint: shownArtist($0.artist)) },
+                    results: model.searchRows,
                     note: model.songQuery.trimmingCharacters(in: .whitespaces).isEmpty
-                        ? "Title, artist, album or folder.\nTurn the wheel to pick letters." : "Nothing matches.",
+                        ? "Song, artist, album, book or episode.\nTurn the wheel to pick letters." : "Nothing matches.",
                     onQueryTap: { model.wantsKeyboard = true },
                     onPick: { pick(result: $0) }
                 )
@@ -471,10 +515,7 @@ struct LCDScreens: View {
 
     private func formatBadge(for track: Track) -> String {
         if track.id.isRadio { return "LIVE" }
-        if track.isAudiobook, model.navigation.settings.audiobookSpeed != .x1_0 {
-            return "\(track.format.label) · \(model.navigation.settings.audiobookSpeed.title)"
-        }
-        return track.format.label
+        return track.format.label + (model.speedBadge(for: track).map { " · \($0)" } ?? "")
     }
 
     private func position(of track: Track) -> Int {
@@ -580,6 +621,9 @@ struct LCDButton: ButtonStyle {
 enum CoverRef: Equatable {
     case server(String?)
     case track(TrackID)
+    /// An item on the Internet Archive, and one on the listener's Audiobookshelf.
+    case archive(String)
+    case shelf(String)
 }
 
 struct LCDRow: Equatable {

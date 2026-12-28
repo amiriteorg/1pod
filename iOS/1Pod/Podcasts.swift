@@ -5,7 +5,8 @@ import UIKit
 
 /// Podcasts are the one part of the player that uses the network, and only when asked:
 /// a directory search, a feed refresh, or an episode download. A downloaded episode is
-/// handed to the library and from then on is an owned file like any other.
+/// handed to the library and from then on is an owned file like any other. A feed that asks for a
+/// name and password is sent them, and they go to no other host.
 @MainActor
 @Observable
 final class PodcastLibrary {
@@ -13,6 +14,16 @@ final class PodcastLibrary {
     private(set) var episodes: [String: [PodcastEpisode]] = [:]
     private(set) var loading: Set<String> = []
     private(set) var failed: Set<String> = []
+    /// Shows whose feed asked for a name and password, or did not take the ones it was given.
+    private(set) var locked: Set<String> = []
+    /// Episodes that are not on the phone but were heard, or marked so; and those taken off the
+    /// phone before they were heard. Neither is fetched again by itself.
+    private(set) var heard: Set<String> = []
+    private(set) var letGo: Set<String> = []
+    /// Names and passwords of private feeds, by feed. Kept in the keychain.
+    private var logins: [String: FeedLogin] = [:]
+    @ObservationIgnored private let loginItem = KeychainItem<[String: FeedLogin]>(service: "app.1pod.player.feeds")
+    @ObservationIgnored private let privateSession = URLSession(configuration: .ephemeral, delegate: LoginStaysHome(), delegateQueue: nil)
     private(set) var progress: [String: Double] = [:]
     private(set) var owned: [String: String] = [:]
     /// Show covers that have been fetched, by feed.
@@ -37,8 +48,13 @@ final class PodcastLibrary {
     /// Called on the main actor with the episode, its show, and the downloaded file.
     /// Called when a show's cover has arrived.
     @ObservationIgnored var onCover: (() -> Void)?
-    @ObservationIgnored var onDownloaded: ((PodcastEpisode, PodcastRef, URL) -> Void)?
+    /// The last says whether somebody asked for it.
+    @ObservationIgnored var onDownloaded: ((PodcastEpisode, PodcastRef, URL, Bool) -> Void)?
     @ObservationIgnored var onFailed: ((PodcastEpisode) -> Void)?
+    /// Called when a show's episodes have been read from its feed.
+    @ObservationIgnored var onRefreshed: ((PodcastRef) -> Void)?
+    /// Downloads nobody pressed for. One that fails says nothing and is tried another time.
+    @ObservationIgnored private var unasked: Set<String> = []
 
     @ObservationIgnored private let file: URL
     @ObservationIgnored private let scratch: URL
@@ -68,6 +84,8 @@ final class PodcastLibrary {
         var showOfTrack: [String: String]?
         var known: [String: PodcastShow]?
         var titleOfTrack: [String: String]?
+        var heard: [String]?
+        var letGo: [String]?
     }
 
     init(root: URL) {
@@ -84,6 +102,8 @@ final class PodcastLibrary {
             showOfTrack = saved.showOfTrack ?? [:]
             known = saved.known ?? [:]
             titleOfTrack = saved.titleOfTrack ?? [:]
+            heard = Set(saved.heard ?? [])
+            letGo = Set(saved.letGo ?? [])
             for show in subscriptions where known[show.feed] == nil { known[show.feed] = show }
             // Downloads made before shows were recorded: find each one's show from the cached feeds.
             for (episode, track) in owned where showOfTrack[track] == nil {
@@ -99,6 +119,7 @@ final class PodcastLibrary {
                 episodes[feed, default: []].append(PodcastEpisode(id: episode, title: title, published: nil, duration: nil, audio: address, byteLength: nil))
             }
         }
+        logins = loginItem.load() ?? [:]
         sweepCovers()
     }
 
@@ -239,13 +260,69 @@ final class PodcastLibrary {
     func toggleSubscription(_ show: PodcastRef) {
         if let index = subscriptions.firstIndex(where: { $0.feed == show.feed }) {
             subscriptions.remove(at: index)
+            save()
         } else {
-            let author = results.first { $0.feed == show.feed }?.author ?? ""
-            subscriptions.append(PodcastShow(feed: show.feed, title: show.title, author: author))
-            subscriptions.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+            let author = results.first { $0.feed == show.feed }?.author ?? known[show.feed]?.author ?? ""
+            subscribe([PodcastShow(feed: show.feed, title: show.title, author: author)])
+        }
+    }
+
+    /// Subscribes to shows, and says how many were not subscribed to already.
+    @discardableResult
+    func subscribe(_ shows: [PodcastShow]) -> Int {
+        let new = shows.filter { show in !subscriptions.contains { $0.feed == show.feed } }
+        guard !new.isEmpty else { return 0 }
+        subscriptions += new
+        subscriptions.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        for show in new {
+            learn(show)
             keepCover(show.feed)
         }
         save()
+        return new.count
+    }
+
+    /// Subscribes to a show by its address, with what its feed has just answered.
+    func add(_ address: URL, _ feed: PodcastFeed, login: FeedLogin?) -> PodcastRef {
+        let key = address.absoluteString
+        let show = PodcastShow(feed: key, title: feed.title.isEmpty ? address.host ?? key : feed.title, author: feed.author)
+        if let login {
+            logins[key] = login
+            loginItem.save(logins)
+        }
+        locked.remove(key)
+        failed.remove(key)
+        episodes[key] = episodesKeepingDownloads(feed.episodes, before: episodes[key] ?? [], downloaded: Set(owned.keys))
+        refreshed[key] = Date()
+        learnCover(feed.artwork, for: key)
+        subscribe([show])
+        save()
+        return show.ref
+    }
+
+    func isPrivate(_ show: PodcastRef) -> Bool { logins[show.feed] != nil }
+
+    /// Everything about a show goes: its subscription, its episodes' names, its cover, and the name
+    /// and password of a private one. The downloaded files are the library's, and are deleted there first.
+    func remove(_ show: PodcastRef) {
+        for entry in line.running + line.waiting where entry.job.show.feed == show.feed { cancel(entry.job.episode) }
+        subscriptions.removeAll { $0.feed == show.feed }
+        let gone = Set((episodes[show.feed] ?? []).map(\.id))
+        heard.subtract(gone)
+        letGo.subtract(gone)
+        episodes[show.feed] = nil
+        refreshed[show.feed] = nil
+        failed.remove(show.feed)
+        locked.remove(show.feed)
+        if logins.removeValue(forKey: show.feed) != nil { loginItem.save(logins) }
+        kept[show.feed] = nil
+        try? FileManager.default.removeItem(at: coverFile(show.feed))
+        save()
+    }
+
+    /// Reads the feeds of all subscribed shows again that were not read lately.
+    func refreshAll() {
+        for show in subscriptions { refresh(show.ref) }
     }
 
     /// Fetches the feed unless it was read in the last ten minutes.
@@ -261,9 +338,16 @@ final class PodcastLibrary {
         Task {
             defer { loading.remove(show.feed) }
             do {
-                let (data, _) = try await URLSession.shared.data(for: Self.request(secureURL(address)))
+                let request = request(secureURL(address), of: show.feed)
+                let session = request.value(forHTTPHeaderField: "Authorization") == nil ? URLSession.shared : privateSession
+                let (data, response) = try await session.data(for: request)
                 let feed = await Task.detached { parsePodcastFeed(data) }.value
                 await PageClock.settled()
+                if (response as? HTTPURLResponse)?.statusCode == 401 {
+                    locked.insert(show.feed)
+                    return
+                }
+                locked.remove(show.feed)
                 guard !feed.episodes.isEmpty else {
                     if episodes[show.feed] == nil { failed.insert(show.feed) }
                     return
@@ -273,6 +357,7 @@ final class PodcastLibrary {
                 learn(PodcastShow(feed: show.feed, title: show.title.isEmpty ? feed.title : show.title, author: feed.author))
                 learnCover(feed.artwork, for: show.feed)
                 save()
+                onRefreshed?(show)
             } catch {
                 if episodes[show.feed] == nil { failed.insert(show.feed) }
             }
@@ -287,6 +372,8 @@ final class PodcastLibrary {
 
     func remember(_ episode: PodcastEpisode, as track: TrackID, from show: PodcastRef) {
         owned[episode.id] = track.rawValue
+        heard.remove(episode.id)
+        letGo.remove(episode.id)
         showOfTrack[track.rawValue] = show.feed
         titleOfTrack[track.rawValue] = episode.title
         if known[show.feed] == nil { known[show.feed] = PodcastShow(feed: show.feed, title: show.title, author: "") }
@@ -299,13 +386,22 @@ final class PodcastLibrary {
         save()
     }
 
+    /// Marks episodes that are not on the phone as heard, or as not.
+    func mark(_ episodes: [PodcastEpisode], heard isHeard: Bool) {
+        let ids = episodes.map(\.id)
+        if isHeard { heard.formUnion(ids) } else { heard.subtract(ids) }
+        letGo.subtract(ids)
+        save()
+    }
+
     /// The episode kept as this track was deleted from the phone. It can be downloaded again.
-    func forget(track: TrackID) {
+    func forget(track: TrackID, heard wasHeard: Bool = false) {
         guard showOfTrack[track.rawValue] != nil || owned.values.contains(track.rawValue) else { return }
         // One whose own address is gone cannot be downloaded again, so it leaves the list as well.
         if let feed = showOfTrack[track.rawValue] {
             let gone = Set(owned.filter { $0.value == track.rawValue }.keys)
             episodes[feed]?.removeAll { gone.contains($0.id) && $0.audio.absoluteString == feed }
+            if wasHeard { heard.formUnion(gone) } else { letGo.formUnion(gone) }
         }
         owned = owned.filter { $0.value != track.rawValue }
         showOfTrack[track.rawValue] = nil
@@ -315,8 +411,26 @@ final class PodcastLibrary {
 
     /// Downloads an episode, or puts it in line when three are downloading. One already on its way
     /// or in line is not asked for again.
-    func download(_ episode: PodcastEpisode, from show: PodcastRef) {
+    func download(_ episode: PodcastEpisode, from show: PodcastRef, asked: Bool = true) {
+        if asked { unasked.remove(episode.id) } else if !line.contains(episode.id) { unasked.insert(episode.id) }
         if case .started(let entry) = line.add(episode.id, (episode, show)) { start(entry) }
+    }
+
+    /// Whether an episode is downloading or in line to.
+    func isComing(_ episode: PodcastEpisode) -> Bool { line.contains(episode.id) }
+
+    /// Stops an episode's download, or takes it out of the line.
+    func cancel(_ episode: PodcastEpisode) {
+        let left = line.leave(episode.id)
+        if left.stopped != nil { downloader.cancel(id: episode.id) }
+        progress[episode.id] = nil
+        unasked.remove(episode.id)
+        left.started.forEach(start)
+    }
+
+    /// Auto-download was switched off: what it was fetching is let go.
+    func cancelUnasked() {
+        for entry in line.running + line.waiting where unasked.contains(entry.key) { cancel(entry.job.episode) }
     }
 
     /// Whether an episode is waiting for its turn to download.
@@ -328,7 +442,13 @@ final class PodcastLibrary {
         let episode = entry.job.episode
         progress[episode.id] = 0
         let name = UUID().uuidString + "-" + episodeFileName(title: episode.title, audio: episode.audio)
-        downloader.start(id: episode.id, request: Self.request(secureURL(episode.audio)), destination: scratch.appendingPathComponent(name))
+        var request = request(secureURL(episode.audio), of: entry.job.show.feed)
+        // Nobody pressed for it, so it waits for Wi-Fi.
+        if unasked.contains(episode.id) {
+            request.allowsExpensiveNetworkAccess = false
+            request.allowsConstrainedNetworkAccess = false
+        }
+        downloader.start(id: episode.id, request: request, destination: scratch.appendingPathComponent(name))
     }
 
     /// Takes a download that ended out of the line, and starts the next in its place.
@@ -344,12 +464,14 @@ final class PodcastLibrary {
             if let current = progress[id], fraction - current >= 0.01 { progress[id] = fraction }
         case .finished(let id, let url):
             progress[id] = nil
+            let asked = unasked.remove(id) == nil
             guard let item = ended(id) else { return }
-            onDownloaded?(item.episode, item.show, url)
+            onDownloaded?(item.episode, item.show, url, asked)
             try? FileManager.default.removeItem(at: url)
         case .failed(let id):
             progress[id] = nil
-            if let item = ended(id) { onFailed?(item.episode) }
+            let quiet = unasked.remove(id) != nil
+            if let item = ended(id), !quiet { onFailed?(item.episode) }
         }
     }
 
@@ -393,6 +515,15 @@ final class PodcastLibrary {
         }
     }
 
+    /// A request to a feed's own host carries the feed's name and password, when it has them.
+    private func request(_ url: URL, of feed: String) -> URLRequest {
+        var request = Self.request(url)
+        if let login = logins[feed], let home = URL(string: feed)?.host, url.host == home {
+            request.setValue(login.authorization, forHTTPHeaderField: "Authorization")
+        }
+        return request
+    }
+
     private static func request(_ url: URL) -> URLRequest {
         var request = URLRequest(url: url, cachePolicy: .reloadRevalidatingCacheData, timeoutInterval: 30)
         request.setValue("1Pod/0.1", forHTTPHeaderField: "User-Agent")
@@ -402,6 +533,7 @@ final class PodcastLibrary {
     private func save() {
         // Episodes and cover addresses are kept only for shows that are subscribed or have downloads.
         let kept = heldFeeds
+        let listed = Set(kept.flatMap { (episodes[$0] ?? []).map(\.id) })
         let saved = Saved(
             subscriptions: subscriptions,
             episodes: episodes.filter { kept.contains($0.key) },
@@ -409,7 +541,9 @@ final class PodcastLibrary {
             coverAddress: coverAddress.filter { kept.contains($0.key) },
             showOfTrack: showOfTrack,
             known: known.filter { kept.contains($0.key) },
-            titleOfTrack: titleOfTrack
+            titleOfTrack: titleOfTrack,
+            heard: heard.filter(listed.contains).sorted(),
+            letGo: letGo.filter(listed.contains).sorted()
         )
         if let data = try? JSONEncoder().encode(saved) {
             try? data.write(to: file, options: .atomic)
@@ -437,6 +571,17 @@ private final class Downloader: NSObject, URLSessionDownloadDelegate {
         let task = session.downloadTask(with: request)
         destinations[task.taskIdentifier] = (id, destination)
         task.resume()
+    }
+
+    /// Stops a download. Nothing more is reported about it.
+    func cancel(id: String) {
+        guard let number = destinations.first(where: { $0.value.id == id })?.key else { return }
+        destinations[number] = nil
+        session.getAllTasks { $0.first { $0.taskIdentifier == number }?.cancel() }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(LoginStaysHome.redirected(task, to: request))
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {

@@ -44,7 +44,7 @@ targets:
     resources:
       - path: ../Assets/Audio
         buildPhase: resources
-  # The Apple Watch player, Settings › Labs › Apple Watch. It is carried inside the iPhone app
+  # The Apple Watch player, Settings › Advanced › Apple Watch. It is carried inside the iPhone app
   # and installed from the iPhone's Watch app.
   1Pod Watch:
     type: application
