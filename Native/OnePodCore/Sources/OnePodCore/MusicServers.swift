@@ -415,11 +415,6 @@ public enum PlexService {
     public static func servers(token: String, device: String) -> ServerRequest? {
         serverAddress(api, "resources", [("includeHttps", "1"), ("includeRelay", "1")]).map { ServerRequest(url: $0, headers: headers(device: device, token: token)) }
     }
-
-    /// Hands the key back.
-    public static func signOut(token: String, device: String) -> ServerRequest? {
-        serverAddress(api, "users/signout").map { ServerRequest(url: $0, method: "DELETE", headers: headers(device: device, token: token)) }
-    }
 }
 
 public struct PlexPin: Equatable, Sendable {
