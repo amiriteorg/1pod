@@ -122,7 +122,7 @@ The Music server page is `Page.server(ServerPlace, index:)`. `AppModel.handleApp
 
 `Archive.swift`, one in the package and one in the app, does the same for the Internet Archive. `ArchiveShelf` has two shelves, LibriVox's books and the music that may be downloaded, and nothing else there is searched. A recording that is streamed is a transient track with a `server-` id, so `PlaybackController`'s rule for HTTPS addresses covers it.
 
-`Links.swift` reads an address the listener typed, tells from the start of the answer what it is (`linkKind`), and reads and writes the two list files: OPML for podcasts and M3U for playlists. `LinkAdder` in `LinkSheet.swift` does the asking. The same way in serves files and `feed:`, `pcast:` and `itpc:` links opened with 1Pod from another app.
+`Links.swift` reads an address the listener typed, tells from the start of the answer what it is (`linkKind`), and reads and writes the two list files: OPML for podcasts and M3U for playlists. `LinkAdder` in `LinkSheet.swift` does the asking. The same way in serves files and `feed:`, `pcast:` and `itpc:` links opened with 1Pod from another app. On the iPhone `pcast:` is left out of `Info.plist`, as App Store Connect refuses a build that claims it; typed or pasted, such a link still works.
 
 `Fetches.swift` is the one line of downloads for whatever is made of several files: a LibriVox book, a concert, a book from Audiobookshelf. The request for a file is made when its turn comes, so a key renewed during a long book is the one used. No redirect to another host is followed for a file that carries a key. Each file passes through `LibraryStore.import`.
 

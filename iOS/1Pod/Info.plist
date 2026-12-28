@@ -69,7 +69,6 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>feed</string>
-				<string>pcast</string>
 				<string>itpc</string>
 			</array>
 		</dict>
