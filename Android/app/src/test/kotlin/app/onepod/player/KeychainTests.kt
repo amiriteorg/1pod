@@ -1,9 +1,13 @@
 package app.onepod.player
 
 import app.onepod.core.CloudAccount
+import app.onepod.core.FeedLogin
 import app.onepod.core.ServerAccount
+import app.onepod.core.ServerKind
 import app.onepod.core.stableName
 import java.io.File
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -73,5 +77,37 @@ class KeychainTests {
         assertEquals(made, server.load())
         server.delete()
         assertNull(server.load())
+    }
+
+    @Test
+    fun anAccountKeptByAnEarlierVersionStillOpens() {
+        val keychain = testKeychain()
+        // As 1.5 wrote it, from before there were servers of other kinds.
+        val saved = """{"server":"https://music.example.org","user":"ann","token":"26719a1196d2a940705a59634eb18eab","salt":"abcdef123456"}"""
+        keychain.save("app.1pod.player.musicserver", "account", saved.toByteArray())
+        val account = ServerKeychain(keychain).load()!!
+        assertEquals(ServerKind.subsonic, account.kind)
+        assertEquals("https://music.example.org", account.server)
+        assertEquals("26719a1196d2a940705a59634eb18eab", account.token)
+        assertNull(account.addresses)
+        keychain.save("app.1pod.player.nextcloud", "account", """{"server":"https://cloud.example.org","user":"ann","appPassword":"xyz"}""".toByteArray())
+        assertEquals(CloudAccount(server = "https://cloud.example.org", user = "ann", appPassword = "xyz"), CloudKeychain(keychain).load())
+    }
+
+    @Test
+    fun oneValueIsKeptUnderItsService() {
+        val keychain = testKeychain()
+        val logins = MapSerializer(String.serializer(), FeedLogin.serializer())
+        val item = KeychainItem(keychain, "app.1pod.player.feeds", logins)
+        assertNull(item.load())
+        val kept = mapOf("https://feeds.example.org/a.xml" to FeedLogin(user = "ann", password = "p"))
+        item.save(kept)
+        assertEquals(kept, item.load())
+        assertNull(KeychainItem(keychain, "app.1pod.player.audiobookshelf", logins).load())
+        // One that cannot be read as what it should be is as none.
+        keychain.save("app.1pod.player.feeds", "account", "[]".toByteArray())
+        assertNull(item.load())
+        item.delete()
+        assertNull(keychain.load("app.1pod.player.feeds", "account"))
     }
 }

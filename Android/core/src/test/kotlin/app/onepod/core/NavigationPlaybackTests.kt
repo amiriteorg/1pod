@@ -90,6 +90,22 @@ class NavigationPlaybackTests {
         assertEquals(TransportRequest.Seek(by = 4.0), seek.effect.transport)
     }
 
+    /** Every page that says the collection is empty leads on to Import with the center, as its words do when touched. */
+    @Test fun testTheCenterOnAnEmptyCollectionOpensImport() {
+        fun press(page: Page, command: NavCommand = NavCommand.Select, playing: TrackID? = null): NavigationState =
+            reduce(NavigationState(surface = Surface.player, page = page, collection = CollectionKind.owned, selectedTrackID = playing), command, emptyList()).state
+        for (page in listOf(Page.Songs(index = 0), Page.Artists(index = 0), Page.Albums(index = 0), Page.Folders(index = 0), Page.Genres(index = 0), Page.Shelf(index = 0), Page.NowPlaying(seekMode = false))) {
+            assertEquals(Page.ImportMusic(index = 0), press(page).page, "$page")
+            assertEquals(listOf<Page>(page), press(page).backStack)
+            assertEquals(page, press(page, NavCommand.Wheel(3)).page, "nothing to turn through")
+        }
+        val music = menuRows(Page.Music(index = 0), emptyList(), CollectionKind.owned, PlayerSettings())
+        val shuffle = music.indexOfFirst { it.action == MenuAction.ShuffleSongs }.takeIf { it >= 0 } ?: fail("no Shuffle Songs row")
+        assertEquals(Page.ImportMusic(index = 0), press(Page.Music(index = shuffle)).page)
+        // A station playing with no songs on the phone still has a Now Playing of its own.
+        assertEquals(Page.NowPlaying(seekMode = true), press(Page.NowPlaying(seekMode = false), playing = id("radio-1")).page)
+    }
+
     @Test fun testLibraryToggleKeepsTheLibrarySurface() {
         val demo = listOf(sampleTrack(id = "demo", title = "Low Orbit"))
         val state = NavigationState(surface = Surface.library, page = Page.Home(index = 0), collection = CollectionKind.demo, selectedTrackID = demo[0].id)
@@ -101,25 +117,27 @@ class NavigationPlaybackTests {
 
     @Test fun testMenuOrderReachesImport() {
         val track = sampleTrack(id = "a")
-        var state = NavigationState(surface = Surface.player, page = Page.Home(index = 4), collection = CollectionKind.demo, selectedTrackID = track.id)
+        var state = NavigationState(surface = Surface.player, page = Page.Home(index = 5), collection = CollectionKind.demo, selectedTrackID = track.id)
         state = reduce(state, NavCommand.Select, listOf(track)).state
         assertEquals(Page.ImportMusic(index = 0), state.page)
         val folder = reduce(state, NavCommand.Wheel(1), listOf(track))
         assertEquals(Page.ImportMusic(index = 1), folder.state.page)
         assertEquals(ImportPresentation.folder, reduce(folder.state, NavCommand.Select, listOf(track)).effect.present)
-        val audiobook = reduce(folder.state, NavCommand.Wheel(1), listOf(track))
-        assertEquals(Page.ImportMusic(index = 2), audiobook.state.page)
-        assertEquals(ImportPresentation.audiobookFiles, reduce(audiobook.state, NavCommand.Select, listOf(track)).effect.present)
-        val audiobookFolder = reduce(audiobook.state, NavCommand.Wheel(1), listOf(track))
-        assertEquals(Page.ImportMusic(index = 3), audiobookFolder.state.page)
-        assertEquals(ImportPresentation.audiobookFolder, reduce(audiobookFolder.state, NavCommand.Select, listOf(track)).effect.present)
+        val link = reduce(folder.state, NavCommand.Wheel(1), listOf(track))
+        assertEquals(Page.ImportMusic(index = 2), link.state.page)
+        assertEquals(ImportPresentation.link, reduce(link.state, NavCommand.Select, listOf(track)).effect.present)
+        val books = reduce(reduce(link.state, NavCommand.Wheel(1), listOf(track)).state, NavCommand.Select, listOf(track)).state
+        assertEquals(Page.Archive(ArchiveShelf.books, index = 0), books.page)
+        assertEquals(Page.ImportMusic(index = 3), reduce(books, NavCommand.Menu, listOf(track)).state.page)
+        val music = reduce(reduce(link.state, NavCommand.Wheel(2), listOf(track)).state, NavCommand.Select, listOf(track)).state
+        assertEquals(Page.Archive(ArchiveShelf.music, index = 0), music.page)
     }
 
     @Test fun testExtrasOpenFromHomeAndMenuBacksOutOfAnApp() {
         val track = sampleTrack(id = "a")
         val home = menuRows(Page.Home(index = 0), listOf(track), CollectionKind.demo, PlayerSettings())
         val extrasRow = home.indexOfFirst { it.action == MenuAction.OpenExtras }.takeIf { it >= 0 } ?: fail("no Extras row")
-        assertEquals(MenuAction.OpenImport, home[4].action)
+        assertEquals(MenuAction.OpenImport, home[5].action)
         assertEquals(MenuAction.OpenSettings, home.lastOrNull()?.action)
 
         var state = NavigationState(surface = Surface.player, page = Page.Home(index = extrasRow), collection = CollectionKind.demo, selectedTrackID = track.id)
@@ -149,7 +167,7 @@ class NavigationPlaybackTests {
         val track = sampleTrack(id = "a")
         val home = menuRows(Page.Home(index = 0), listOf(track), CollectionKind.demo, PlayerSettings())
         val row = home.indexOfFirst { it.action == MenuAction.OpenPodcasts }.takeIf { it >= 0 } ?: fail("no Podcasts row")
-        assertEquals(listOf("Now Playing", "Music", "Audiobooks", "Podcasts", "Import", "Extras", "Settings"), home.map { it.title })
+        assertEquals(listOf("Now Playing", "Music", "Audiobooks", "Podcasts", "Radio", "Import", "Extras", "Settings"), home.map { it.title })
 
         val music = menuRows(Page.Music(index = 0), listOf(track), CollectionKind.demo, PlayerSettings())
         assertEquals(listOf("Album Shelf", "Playlists", "Artists", "Albums", "Songs", "Folders", "Search", "Shuffle Songs"), music.map { it.title })
@@ -458,15 +476,15 @@ class NavigationPlaybackTests {
 
         // The page for a folder, and the way back out of it.
         val track = sampleTrack(id = "a")
-        var state = NavigationState(surface = Surface.player, page = Page.ImportMusic(index = 5), collection = CollectionKind.demo, selectedTrackID = track.id)
+        var state = NavigationState(surface = Surface.player, page = Page.ImportMusic(index = 6), collection = CollectionKind.demo, selectedTrackID = track.id)
         // Adapted: the iPhone's "iTunes library" row is "Phone music" on Android, the phone's own music library.
-        assertEquals(listOf("Add audio files", "Add folder", "Add audiobook", "Add audiobook folder", "Phone music", "Nextcloud", "Music server", "Open my collection"), menuRows(state.page, listOf(track), CollectionKind.demo, PlayerSettings()).map { it.title })
+        assertEquals(listOf("Add audio files", "Add folder", "Add from a link", "Free audiobooks", "Live & free music", "Phone music", "Accounts", "Open my collection"), menuRows(state.page, listOf(track), CollectionKind.demo, PlayerSettings()).map { it.title })
         state = reduce(state, NavCommand.Select, listOf(track)).state
-        assertEquals(Page.Cloud("", index = 0), state.page)
-        assertEquals("Nextcloud", state.page.title)
+        assertEquals(Page.Accounts(index = 0), state.page)
+        assertEquals("Nextcloud", Page.Cloud("", index = 0).title)
         assertEquals("Low Tide", Page.Cloud("Music/Low Tide", index = 3).title)
         assertEquals(Page.Cloud("Music", index = 1), Page.Cloud("Music", index = 3).replacingIndex(1))
-        assertEquals(Page.ImportMusic(index = 5), reduce(state, NavCommand.Menu, listOf(track)).state.page)
+        assertEquals(Page.ImportMusic(index = 6), reduce(state, NavCommand.Menu, listOf(track)).state.page)
     }
 
     @Test fun testPlaybackOfOwnedFilesPauseSeekSkipAndRestore() {
@@ -546,24 +564,36 @@ class NavigationPlaybackTests {
             CollectionKind.owned,
             opened.state.settings,
         )
-        assertEquals(listOf("Shuffle", "Repeat", "Shell", "Shell material", "LCD accent", "Wheel tint", "Night dim", "Position", "EQ", "Sound Check", "Click sound", "Haptics", "Haptic strength", "Online lookup", "App icon", "About", "Labs"), rows.map { it.title })
-        assertEquals(listOf("Off", "Off", "Atomic violet", "Transparent", "Blue", "Original black", "Off", "Centered", "Off", "Off", "Off", "On", "Medium", "Off", "›", "›", "›"), rows.map { it.hint })
+        assertEquals(listOf("Shuffle", "Repeat", "Sound", "Look", "Podcasts & Books", "Accounts", "Storage", "Advanced", "About"), rows.map { it.title })
+        assertEquals(listOf("Off", "Off", "›", "›", "›", "›", "›", "›", "›"), rows.map { it.hint })
 
-        val wheelRow = opened.state.copy(page = Page.Settings(index = 5))
+        // Settings › Look, by way of its row, and back out of it.
+        val lookPage = reduce(opened.state.copy(page = Page.Settings(index = 3)), NavCommand.Select, listOf(first, second)).state
+        assertEquals(Page.SettingsGroup(SettingsGroup.look, index = 0), lookPage.page)
+        assertEquals("Look", lookPage.page.title)
+        assertEquals(Page.Settings(index = 3), reduce(lookPage, NavCommand.Menu, listOf(first, second)).state.page)
+        val looks = menuRows(lookPage.page, emptyList(), CollectionKind.owned, lookPage.settings)
+        assertEquals(listOf("Shell", "Shell material", "LCD accent", "Wheel tint", "Night dim", "Position", "App icon"), looks.map { it.title })
+        assertEquals(listOf("Atomic violet", "Transparent", "Blue", "Original black", "Off", "Centered", "›"), looks.map { it.hint })
+        val sounds = menuRows(Page.SettingsGroup(SettingsGroup.sound, index = 0), emptyList(), CollectionKind.owned, lookPage.settings)
+        assertEquals(listOf("EQ", "Sound Check", "Click sound", "Haptics", "Haptic strength"), sounds.map { it.title })
+        assertEquals(listOf("Off", "Off", "Off", "On", "Medium"), sounds.map { it.hint })
+
+        val wheelRow = lookPage.copy(page = Page.SettingsGroup(SettingsGroup.look, index = 3))
         val carbon = reduce(wheelRow, NavCommand.Select, listOf(first, second))
         assertEquals(WheelTint.carbon, carbon.state.settings.wheel)
-        assertEquals(Page.Settings(index = 5), carbon.state.page)
+        assertEquals(Page.SettingsGroup(SettingsGroup.look, index = 3), carbon.state.page)
 
-        val materialRow = carbon.state.copy(page = Page.Settings(index = 3))
+        val materialRow = carbon.state.copy(page = Page.SettingsGroup(SettingsGroup.look, index = 1))
         val metal = reduce(materialRow, NavCommand.Select, listOf(first, second))
         assertEquals(ShellMaterial.metal, metal.state.settings.material)
         val metalRows = menuRows(metal.state.page, listOf(first, second), CollectionKind.owned, metal.state.settings)
-        assertEquals(listOf("Violet", "Metal"), metalRows.map { it.hint }.subList(2, 4))
+        assertEquals(listOf("Violet", "Metal"), metalRows.map { it.hint }.subList(0, 2))
         assertEquals(listOf("Violet", "Black", "Green", "Blue", "Orange", "Pink", "Silver"), ShellFinish.entries.map { it.title(ShellMaterial.metal) })
         assertEquals(listOf("Atomic violet", "Clear smoke", "Glacier", "Cobalt", "Ember", "Rose", "Bone"), ShellFinish.entries.map { it.title(ShellMaterial.clear) })
         assertEquals(ShellMaterial.clear, reduce(metal.state, NavCommand.Select, listOf(first, second)).state.settings.material)
 
-        var shellRow = carbon.state.copy(page = Page.Settings(index = 2))
+        var shellRow = carbon.state.copy(page = Page.SettingsGroup(SettingsGroup.look, index = 0))
         val finishes = mutableListOf<ShellFinish>()
         repeat(ShellFinish.entries.size) {
             shellRow = reduce(shellRow, NavCommand.Select, listOf(first, second)).state
@@ -571,7 +601,7 @@ class NavigationPlaybackTests {
         }
         assertEquals(listOf(ShellFinish.smoke, ShellFinish.glacier, ShellFinish.cobalt, ShellFinish.ember, ShellFinish.rose, ShellFinish.bone, ShellFinish.violet), finishes)
 
-        var accentRow = carbon.state.copy(page = Page.Settings(index = 4))
+        var accentRow = carbon.state.copy(page = Page.SettingsGroup(SettingsGroup.look, index = 2))
         val accents = mutableListOf<LCDAccent>()
         repeat(LCDAccent.entries.size) {
             accentRow = reduce(accentRow, NavCommand.Select, listOf(first, second)).state
@@ -580,11 +610,7 @@ class NavigationPlaybackTests {
         assertEquals(listOf(LCDAccent.violet, LCDAccent.green, LCDAccent.pink, LCDAccent.blue), accents)
         assertEquals(listOf("Blue", "Violet", "Green", "Pink"), LCDAccent.entries.map { it.title })
 
-        val lookupRow = carbon.state.copy(page = Page.Settings(index = 13))
-        assertFalse(lookupRow.settings.lookup)
-        assertTrue(reduce(lookupRow, NavCommand.Select, listOf(first, second)).state.settings.lookup)
-
-        var dimRow = carbon.state.copy(page = Page.Settings(index = 6))
+        var dimRow = carbon.state.copy(page = Page.SettingsGroup(SettingsGroup.look, index = 4))
         val modes = mutableListOf<DimMode>()
         repeat(DimMode.entries.size) {
             dimRow = reduce(dimRow, NavCommand.Select, listOf(first, second)).state
@@ -592,30 +618,30 @@ class NavigationPlaybackTests {
         }
         assertEquals(listOf(DimMode.on, DimMode.auto, DimMode.off), modes)
 
-        val positionRow = carbon.state.copy(page = Page.Settings(index = 7))
+        val positionRow = carbon.state.copy(page = Page.SettingsGroup(SettingsGroup.look, index = 5))
         assertTrue(reduce(positionRow, NavCommand.Select, listOf(first, second)).state.settings.lowered)
 
-        val aboutRow = carbon.state.copy(page = Page.Settings(index = 15))
+        val aboutRow = carbon.state.copy(page = Page.Settings(index = 8))
         val about = reduce(aboutRow, NavCommand.Select, listOf(first, second)).state
         assertEquals(Page.About, about.page)
-        assertEquals(Page.Settings(index = 15), reduce(about, NavCommand.Menu, listOf(first, second)).state.page)
+        assertEquals(Page.Settings(index = 8), reduce(about, NavCommand.Menu, listOf(first, second)).state.page)
 
-        val iconRow = carbon.state.copy(page = Page.Settings(index = 14))
+        val iconRow = carbon.state.copy(page = Page.SettingsGroup(SettingsGroup.look, index = 6))
         val icons = reduce(iconRow, NavCommand.Select, listOf(first, second)).state
         assertEquals(Page.Icons(index = 0), icons.page)
         assertEquals("App icon", icons.page.title)
         assertEquals(Page.Icons(index = 4), Page.Icons(index = 0).replacingIndex(4))
-        assertEquals(Page.Settings(index = 14), reduce(icons, NavCommand.Menu, listOf(first, second)).state.page)
+        assertEquals(Page.SettingsGroup(SettingsGroup.look, index = 6), reduce(icons, NavCommand.Menu, listOf(first, second)).state.page)
 
-        val labsRow = carbon.state.copy(page = Page.Settings(index = 16))
-        val labs = reduce(labsRow, NavCommand.Select, listOf(first, second)).state
-        assertEquals(Page.Labs(index = 0), labs.page)
-        assertEquals("Labs", labs.page.title)
-        assertEquals(Page.Labs(index = 2), Page.Labs(index = 0).replacingIndex(2))
-        assertEquals(2, Page.Labs(index = 2).index)
-        assertEquals(Page.Settings(index = 16), reduce(labs, NavCommand.Menu, listOf(first, second)).state.page)
+        val advancedRow = carbon.state.copy(page = Page.Settings(index = 7))
+        val advanced = reduce(advancedRow, NavCommand.Select, listOf(first, second)).state
+        assertEquals(Page.Advanced(index = 0), advanced.page)
+        assertEquals("Advanced", advanced.page.title)
+        assertEquals(Page.Advanced(index = 2), Page.Advanced(index = 0).replacingIndex(2))
+        assertEquals(2, Page.Advanced(index = 2).index)
+        assertEquals(Page.Settings(index = 7), reduce(advanced, NavCommand.Menu, listOf(first, second)).state.page)
 
-        var strengthRow = carbon.state.copy(page = Page.Settings(index = 12))
+        var strengthRow = carbon.state.copy(page = Page.SettingsGroup(SettingsGroup.sound, index = 4))
         strengthRow = strengthRow.copy(settings = strengthRow.settings.copy(haptics = false))
         val strengths = mutableListOf<HapticStrength>()
         repeat(HapticStrength.entries.size) {
@@ -634,8 +660,13 @@ class NavigationPlaybackTests {
         assertEquals(HapticStrength.medium, decoded?.hapticStrength)
         assertEquals(false, decoded?.lowered)
         assertEquals(ShellMaterial.clear, decoded?.material)
+        assertEquals(false, decoded?.lookup)
+        assertEquals(AudiobookSpeed.x1_0, decoded?.podcastSpeed)
+        assertEquals(true, decoded?.smartRewind)
+        assertEquals(AutoDownload.off, decoded?.autoDownload)
+        assertEquals(false, decoded?.removeHeard)
 
-        val lcdRow = carbon.state.copy(page = Page.Settings(index = 4))
+        val lcdRow = carbon.state.copy(page = Page.SettingsGroup(SettingsGroup.look, index = 2))
         val violet = reduce(lcdRow, NavCommand.Select, listOf(first, second))
         assertEquals(LCDAccent.violet, violet.state.settings.lcd)
         assertEquals(WheelTint.carbon, violet.state.settings.wheel)

@@ -5,6 +5,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import kotlin.math.abs
 
 // Ported from Native/OnePodCore/Sources/OnePodCore/Audiobooks.swift.
 
@@ -100,6 +101,10 @@ typealias AudiobookBookmarks = Map<String, AudiobookBookmark>
  */
 fun bookmarkNoting(old: AudiobookBookmark?, track: TrackID, position: Double, duration: Double, atMillis: Long): AudiobookBookmark {
     if (old != null && old.finished && duration > 0 && position >= duration - 5) return old
+    // One that has not moved was heard when it was heard, however late it is noted again.
+    if (old != null && !old.finished && old.trackID == track && abs(old.position - position) < 0.5) {
+        return if (duration > 0) old.copy(duration = duration) else old
+    }
     return AudiobookBookmark.of(track, position, duration, atMillis)
 }
 
@@ -117,6 +122,22 @@ fun resumePlace(book: Audiobook, bookmark: AudiobookBookmark?): BookPlace? {
     if (bookmark.isResumable) return BookPlace(part, bookmark.position)
     if (bookmark.position < 3) return if (part > 0) BookPlace(part, bookmark.position) else null
     return if (part + 1 in book.tracks.indices) BookPlace(part + 1, 0.0) else null
+}
+
+/**
+ * The books as the Audiobooks page lists them: those being read first, the one read last on top,
+ * then those not begun, then the finished ones, each in the order given.
+ */
+fun booksByUse(books: List<Audiobook>, bookmarks: AudiobookBookmarks): List<Audiobook> {
+    fun going(book: Audiobook): Long? {
+        val mark = bookmarks[book.key.storageKey] ?: return null
+        return if (resumePlace(book, mark) != null) mark.updatedAtMillis else null
+    }
+    fun done(book: Audiobook): Boolean = bookmarks[book.key.storageKey]?.finished == true
+    // A stable sort, so books read at the same moment stay in the order given.
+    val begun = books.mapNotNull { book -> going(book)?.let { Pair(it, book) } }.sortedByDescending { it.first }.map { it.second }
+    val rest = books.filter { going(it) == null }
+    return begun + rest.filter { !done(it) } + rest.filter { done(it) }
 }
 
 /**

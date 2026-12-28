@@ -51,18 +51,27 @@ struct RootView: View {
         .sheet(isPresented: $model.showCloudSetup) { CloudSetupSheet(model: model) }
         .sheet(isPresented: $model.showServerSetup) { ServerSetupSheet(model: model) }
         .sheet(isPresented: $model.showLyricsSetup) { LyricsSetupSheet(model: model) }
+        .sheet(isPresented: $model.showBookSetup) { BookSetupSheet(model: model) }
+        .sheet(item: Binding(get: { model.links.asked }, set: { if $0 == nil { model.links.cancel() }; model.links.asked = $0 })) { LinkSheet(model: model, request: $0) }
+        .sheet(item: $model.sharing) { ShareSheet(file: $0) }
+        .onOpenURL { model.opened($0) }
         // Naming a playlist with a click wheel would be unkind, so the keyboard does it.
         .alert("Rename Playlist", isPresented: Binding(get: { model.renamingPlaylist != nil }, set: { if !$0 { model.renamingPlaylist = nil } })) {
             TextField("Name", text: $model.renameText)
             Button("Rename") { model.finishRename() }
             Button("Cancel", role: .cancel) { model.renamingPlaylist = nil }
         }
-        .fileImporter(isPresented: $model.showFileImporter, allowedContentTypes: audioTypes, allowsMultipleSelection: true) { result in
+        .fileImporter(isPresented: $model.showFileImporter, allowedContentTypes: model.importAsAudiobook ? audioTypes : audioTypes + listTypes, allowsMultipleSelection: true) { result in
             model.importPicked(result, asAudiobook: model.importAsAudiobook)
         }
         .fileImporter(isPresented: $model.showFolderImporter, allowedContentTypes: [.folder], allowsMultipleSelection: false) { result in
             model.importPicked(result, asAudiobook: model.importAsAudiobook)
         }
+    }
+
+    /// Playlists and lists of podcasts, which are added like songs.
+    private var listTypes: [UTType] {
+        [.m3uPlaylist] + ["m3u", "m3u8", "opml"].compactMap { UTType(filenameExtension: $0) }
     }
 
     private var audioTypes: [UTType] {

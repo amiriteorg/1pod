@@ -48,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -610,7 +611,7 @@ class CloudLibrary internal constructor(
 }
 
 /** Opens an address in the phone's browser. */
-private fun browser(context: Context): (String) -> Unit = { address ->
+internal fun browser(context: Context): (String) -> Unit = { address ->
     try {
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(address)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     } catch (_: ActivityNotFoundException) {
@@ -848,4 +849,48 @@ internal fun SheetButton(style: SheetStyle, title: String, enabled: Boolean, onC
             style = TextStyle(color = if (enabled) style.accent else style.secondary.copy(alpha = 0.6f), fontSize = 17.sp, textAlign = TextAlign.Start),
         )
     }
+}
+
+/** The two rows for a name and a password, shared by the sheets that ask for them. */
+@Composable
+internal fun LoginFields(
+    style: SheetStyle,
+    user: String,
+    onUserChange: (String) -> Unit,
+    password: String,
+    onPasswordChange: (String) -> Unit,
+    userField: FocusRequester,
+    passwordField: FocusRequester,
+    onGo: () -> Unit,
+) {
+    SheetField(
+        style,
+        value = user,
+        onValueChange = onUserChange,
+        placeholder = "Name",
+        keyboard = KeyboardOptions(
+            capitalization = KeyboardCapitalization.None,
+            autoCorrectEnabled = false,
+            keyboardType = KeyboardType.Text,
+            imeAction = ImeAction.Next,
+        ),
+        actions = KeyboardActions(onNext = { runCatching { passwordField.requestFocus() } }),
+        modifier = Modifier.focusRequester(userField),
+    )
+    SheetRule(style)
+    SheetField(
+        style,
+        value = password,
+        onValueChange = onPasswordChange,
+        placeholder = "Password",
+        keyboard = KeyboardOptions(
+            capitalization = KeyboardCapitalization.None,
+            autoCorrectEnabled = false,
+            keyboardType = KeyboardType.Password,
+            imeAction = ImeAction.Go,
+        ),
+        actions = KeyboardActions(onGo = { onGo() }),
+        modifier = Modifier.focusRequester(passwordField),
+        hidden = PasswordVisualTransformation(),
+    )
 }

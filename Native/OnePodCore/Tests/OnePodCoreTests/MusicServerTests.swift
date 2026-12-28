@@ -239,9 +239,9 @@ final class MusicServerTests: XCTestCase {
             menuRows(page: .home(index: 0), tracks: [track], collection: .owned, settings: settings).map(\.title)
         }
         XCTAssertFalse(home(PlayerSettings()).contains("Music server"))
-        XCTAssertEqual(home(PlayerSettings(server: true)), ["Now Playing", "Music", "Audiobooks", "Podcasts", "Music server", "Import", "Extras", "Settings"])
+        XCTAssertEqual(home(PlayerSettings(server: true)), ["Now Playing", "Music", "Audiobooks", "Podcasts", "Radio", "Music server", "Import", "Extras", "Settings"])
 
-        var state = NavigationState(surface: .player, page: .importMusic(index: 6), collection: .owned, selectedTrackID: track.id)
+        var state = NavigationState(surface: .player, page: .home(index: 5), collection: .owned, selectedTrackID: track.id, settings: PlayerSettings(server: true))
         state = reduce(state, .select, tracks: [track]).state
         XCTAssertEqual(state.page, .server(.root, index: 0))
         XCTAssertEqual(state.page.title, "Music server")
@@ -250,7 +250,7 @@ final class MusicServerTests: XCTestCase {
         XCTAssertEqual(Page.server(album, index: 4).index, 4)
         XCTAssertEqual(Page.server(album, index: 4).replacingIndex(1), .server(album, index: 1))
         XCTAssertEqual(album.key, "album/al-2")
-        XCTAssertEqual(reduce(state, .menu, tracks: [track]).state.page, .importMusic(index: 6))
+        XCTAssertEqual(reduce(state, .menu, tracks: [track]).state.page, .home(index: 5))
         // The setting survives being saved, and an older save without it reads as signed out.
         let saved = try? JSONEncoder().encode(PlayerSettings(server: true))
         XCTAssertEqual(saved.flatMap { try? JSONDecoder().decode(PlayerSettings.self, from: $0) }?.server, true)

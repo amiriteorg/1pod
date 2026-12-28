@@ -26,6 +26,21 @@ public enum ExtraApp: String, Codable, Equatable, Sendable, CaseIterable {
     }
 }
 
+/// The parts of Settings that have a page of their own, so the first page stays short.
+public enum SettingsGroup: String, Codable, Equatable, Hashable, Sendable, CaseIterable {
+    case sound
+    case look
+    case spoken
+
+    public var title: String {
+        switch self {
+        case .sound: return "Sound"
+        case .look: return "Look"
+        case .spoken: return "Podcasts & Books"
+        }
+    }
+}
+
 public enum Page: Equatable, Codable, Sendable {
     case home(index: Int)
     /// Music browsing hub: Album Shelf, Playlists, Artists, Songs, Folders, Search.
@@ -56,6 +71,11 @@ public enum Page: Equatable, Codable, Sendable {
     case podcasts(index: Int)
     case podcastSearch(index: Int)
     case podcastShow(PodcastRef, index: Int)
+    /// The newest episodes of every show in one list. What can be done with a show, and with an
+    /// episode that is not on the phone: held center on it.
+    case latestEpisodes(index: Int)
+    case podcastMenu(PodcastRef, index: Int)
+    case episodeMenu(PodcastRef, String, index: Int)
     /// Library pages filled by the app: a search over the song index, and the smart playlists.
     case search(index: Int)
     case playlists(index: Int)
@@ -69,12 +89,31 @@ public enum Page: Equatable, Codable, Sendable {
     case about
     /// The app icons to choose from. The app supplies the rows.
     case icons(index: Int)
-    /// Settings › EQ: the sound settings to choose from.
+    /// Settings › Sound, Look, and Podcasts & Books.
+    case settingsGroup(SettingsGroup, index: Int)
+    /// Settings › Sound › EQ: the sound settings to choose from.
     case equalizer(index: Int)
-    /// Settings › Labs: features that are not finished, each off until turned on. The app supplies the rows.
-    case labs(index: Int)
-    /// Settings › Labs › Apple Watch: what is on the watch, each to take off. The app supplies the rows.
+    /// Settings › Accounts: every place the listener can sign in to. The app supplies the rows.
+    case accounts(index: Int)
+    /// Settings › Storage: what takes up the phone, and one part of it. The app supplies the rows.
+    case storage(index: Int)
+    case storagePart(StoragePart, index: Int)
+    /// Settings › Advanced: what few listeners need, each off until turned on. The app supplies the rows.
+    case advanced(index: Int)
+    /// Settings › Advanced › Apple Watch: what is on the watch, each to take off. The app supplies the rows.
     case watch(index: Int)
+    /// Internet radio: the stations kept, a list of them, the genres, and a search. The app supplies the rows.
+    case radio(index: Int)
+    case radioGenres(index: Int)
+    case radioList(RadioList, index: Int)
+    case radioSearch(index: Int)
+    /// LibriVox and the Internet Archive's free music: a shelf, a search of it, and one book or
+    /// recording on it. The app supplies the rows.
+    case archive(ArchiveShelf, index: Int)
+    case archiveSearch(ArchiveShelf, index: Int)
+    case archiveItem(ArchiveShelf, ArchiveItem, index: Int)
+    /// A place on the listener's own Audiobookshelf. The app supplies the rows.
+    case bookServer(ShelfPlace, index: Int)
     /// A folder on the listener's Nextcloud. The empty path is the top of their files.
     case cloud(String, index: Int)
     /// A place on the listener's own music server. The app supplies the rows.
@@ -101,7 +140,7 @@ public enum Page: Equatable, Codable, Sendable {
             return index
         case .genre(_, let index), .genreSongs(_, let index):
             return index
-        case .home(let index), .music(let index), .shelf(let index), .songs(let index), .artists(let index), .folders(let index), .audiobooks(let index), .settings(let index), .importMusic(let index), .extras(let index), .podcasts(let index), .podcastSearch(let index), .serverSearch(let index), .search(let index), .playlists(let index), .icons(let index), .equalizer(let index), .labs(let index), .watch(let index), .mediaLibrary(let index):
+        case .home(let index), .music(let index), .shelf(let index), .songs(let index), .artists(let index), .folders(let index), .audiobooks(let index), .settings(let index), .importMusic(let index), .extras(let index), .podcasts(let index), .podcastSearch(let index), .serverSearch(let index), .search(let index), .playlists(let index), .icons(let index), .equalizer(let index), .advanced(let index), .watch(let index), .mediaLibrary(let index):
             return index
         case .genreMixes(let index), .moodMixes(let index), .mix(_, let index):
             return index
@@ -110,6 +149,10 @@ public enum Page: Equatable, Codable, Sendable {
         case .songMenu(_, let index), .albumMenu(_, let index), .userPlaylist(_, let index):
             return index
         case .onTheGo(let index), .addToPlaylist(let index), .confirmDelete(let index):
+            return index
+        case .settingsGroup(_, let index), .accounts(let index), .storage(let index), .storagePart(_, let index), .radio(let index), .radioGenres(let index), .radioList(_, let index), .radioSearch(let index):
+            return index
+        case .latestEpisodes(let index), .podcastMenu(_, let index), .episodeMenu(_, _, let index), .archive(_, let index), .archiveSearch(_, let index), .archiveItem(_, _, let index), .bookServer(_, let index):
             return index
         case .nowPlaying, .extra, .artistInfo, .about:
             return 0
@@ -153,8 +196,23 @@ public enum Page: Equatable, Codable, Sendable {
         case .about: return .about
         case .icons: return .icons(index: index)
         case .equalizer: return .equalizer(index: index)
-        case .labs: return .labs(index: index)
+        case .settingsGroup(let group, _): return .settingsGroup(group, index: index)
+        case .accounts: return .accounts(index: index)
+        case .storage: return .storage(index: index)
+        case .storagePart(let part, _): return .storagePart(part, index: index)
+        case .advanced: return .advanced(index: index)
         case .watch: return .watch(index: index)
+        case .latestEpisodes: return .latestEpisodes(index: index)
+        case .podcastMenu(let show, _): return .podcastMenu(show, index: index)
+        case .episodeMenu(let show, let episode, _): return .episodeMenu(show, episode, index: index)
+        case .radio: return .radio(index: index)
+        case .radioGenres: return .radioGenres(index: index)
+        case .radioList(let list, _): return .radioList(list, index: index)
+        case .radioSearch: return .radioSearch(index: index)
+        case .archive(let shelf, _): return .archive(shelf, index: index)
+        case .archiveSearch(let shelf, _): return .archiveSearch(shelf, index: index)
+        case .archiveItem(let shelf, let item, _): return .archiveItem(shelf, item, index: index)
+        case .bookServer(let place, _): return .bookServer(place, index: index)
         case .cloud(let path, _): return .cloud(path, index: index)
         case .server(let place, _): return .server(place, index: index)
         case .mediaLibrary: return .mediaLibrary(index: index)
@@ -193,7 +251,16 @@ public enum Page: Equatable, Codable, Sendable {
         case .extras: return "Extras"
         case .extra(let app): return app.title
         case .podcasts: return "Podcasts"
-        case .podcastSearch, .serverSearch: return "Search"
+        case .podcastSearch, .serverSearch, .radioSearch, .archiveSearch: return "Search"
+        case .latestEpisodes: return "Latest Episodes"
+        case .podcastMenu(let show, _): return show.title
+        case .episodeMenu: return "Episode"
+        case .radio: return "Radio"
+        case .radioGenres: return "Genres"
+        case .radioList(let list, _): return list.title
+        case .archive(let shelf, _): return shelf.title
+        case .archiveItem(_, let item, _): return item.title
+        case .bookServer(let place, _): return place.title
         case .podcastShow(let show, _): return show.title
         case .search: return "Search"
         case .playlists: return "Playlists"
@@ -205,7 +272,11 @@ public enum Page: Equatable, Codable, Sendable {
         case .about: return "About"
         case .icons: return "App icon"
         case .equalizer: return "EQ"
-        case .labs: return "Labs"
+        case .settingsGroup(let group, _): return group.title
+        case .accounts: return "Accounts"
+        case .storage: return "Storage"
+        case .storagePart(let part, _): return part.title
+        case .advanced: return "Advanced"
         case .watch: return "Apple Watch"
         case .cloud(let path, _): return path.isEmpty ? "Nextcloud" : (path as NSString).lastPathComponent
         case .server(let place, _): return place.title
@@ -289,8 +360,8 @@ public enum TransportRequest: Equatable, Sendable {
 public enum ImportPresentation: Equatable, Sendable {
     case files
     case folder
-    case audiobookFiles
-    case audiobookFolder
+    /// The sheet for typing a web address.
+    case link
 }
 
 public struct NavEffect: Equatable, Sendable {
@@ -343,18 +414,27 @@ public enum MenuAction: Equatable, Sendable {
     case openPlaylists
     case openArtistInfo(String)
     case cycleMaterial
-    case toggleLookup
     case cycleDim
     case togglePosition
     case openAbout
-    case openCloud
     case openServer
     case openMediaLibrary
     case openIcons
     case openEqualizer
     case setEqualizer(EqualizerPreset)
     case toggleSoundCheck
-    case openLabs
+    case openSettingsGroup(SettingsGroup)
+    case openAccounts
+    case openStorage
+    case openAdvanced
+    case openRadio
+    case openArchive(ArchiveShelf)
+    case addLink
+    case cyclePodcastSpeed
+    case cycleAudiobookSpeed
+    case cycleAutoDownload
+    case toggleRemoveHeard
+    case toggleSmartRewind
     case cycleHapticStrength
     case openExtras
     case openExtra(ExtraApp)
@@ -365,8 +445,6 @@ public enum MenuAction: Equatable, Sendable {
     case openFolder(String)
     case addFiles
     case addFolder
-    case addAudiobookFiles
-    case addAudiobookFolder
     case toggleCollection
     case cycleShell
     case cycleWheel
@@ -397,6 +475,7 @@ public func menuRows(page: Page, tracks: [Track], collection: CollectionKind, se
             MenuRow(title: "Music", hint: "›", action: .openMusic),
             MenuRow(title: "Audiobooks", hint: "›", action: .openAudiobooks),
             MenuRow(title: "Podcasts", hint: "›", action: .openPodcasts),
+            MenuRow(title: "Radio", hint: "›", action: .openRadio),
         ] + (settings.server ? [MenuRow(title: "Music server", hint: "›", action: .openServer)] : []) + [
             MenuRow(title: "Import", hint: "›", action: .openImport),
             MenuRow(title: "Extras", hint: "›", action: .openExtras),
@@ -458,21 +537,39 @@ public func menuRows(page: Page, tracks: [Track], collection: CollectionKind, se
         return [
             MenuRow(title: "Shuffle", hint: settings.shuffle.title, action: .cycleShuffle),
             MenuRow(title: "Repeat", hint: settings.repeatMode.title, action: .cycleRepeat),
+            MenuRow(title: "Sound", hint: "›", action: .openSettingsGroup(.sound)),
+            MenuRow(title: "Look", hint: "›", action: .openSettingsGroup(.look)),
+            MenuRow(title: "Podcasts & Books", hint: "›", action: .openSettingsGroup(.spoken)),
+            MenuRow(title: "Accounts", hint: "›", action: .openAccounts),
+            MenuRow(title: "Storage", hint: "›", action: .openStorage),
+            MenuRow(title: "Advanced", hint: "›", action: .openAdvanced),
+            MenuRow(title: "About", hint: "›", action: .openAbout),
+        ]
+    case .settingsGroup(.sound, _):
+        return [
+            MenuRow(title: "EQ", hint: settings.equalizer.title, action: .openEqualizer),
+            MenuRow(title: "Sound Check", hint: settings.soundCheck ? "On" : "Off", action: .toggleSoundCheck),
+            MenuRow(title: "Click sound", hint: settings.clicks ? "On" : "Off", action: .toggleClicks),
+            MenuRow(title: "Haptics", hint: settings.haptics ? "On" : "Off", action: .toggleHaptics),
+            MenuRow(title: "Haptic strength", hint: settings.hapticStrength.title, action: .cycleHapticStrength),
+        ]
+    case .settingsGroup(.look, _):
+        return [
             MenuRow(title: "Shell", hint: settings.shell.title(in: settings.material), action: .cycleShell),
             MenuRow(title: "Shell material", hint: settings.material.title, action: .cycleMaterial),
             MenuRow(title: "LCD accent", hint: settings.lcd.title, action: .cycleLCD),
             MenuRow(title: "Wheel tint", hint: settings.wheel.title, action: .cycleWheel),
             MenuRow(title: "Night dim", hint: settings.dim.title, action: .cycleDim),
             MenuRow(title: "Position", hint: settings.lowered ? "Lower" : "Centered", action: .togglePosition),
-            MenuRow(title: "EQ", hint: settings.equalizer.title, action: .openEqualizer),
-            MenuRow(title: "Sound Check", hint: settings.soundCheck ? "On" : "Off", action: .toggleSoundCheck),
-            MenuRow(title: "Click sound", hint: settings.clicks ? "On" : "Off", action: .toggleClicks),
-            MenuRow(title: "Haptics", hint: settings.haptics ? "On" : "Off", action: .toggleHaptics),
-            MenuRow(title: "Haptic strength", hint: settings.hapticStrength.title, action: .cycleHapticStrength),
-            MenuRow(title: "Online lookup", hint: settings.lookup ? "On" : "Off", action: .toggleLookup),
             MenuRow(title: "App icon", hint: "›", action: .openIcons),
-            MenuRow(title: "About", hint: "›", action: .openAbout),
-            MenuRow(title: "Labs", hint: "›", action: .openLabs),
+        ]
+    case .settingsGroup(.spoken, _):
+        return [
+            MenuRow(title: "Podcast speed", hint: settings.podcastSpeed.title, action: .cyclePodcastSpeed),
+            MenuRow(title: "Audiobook speed", hint: settings.audiobookSpeed.title, action: .cycleAudiobookSpeed),
+            MenuRow(title: "Smart rewind", hint: settings.smartRewind ? "On" : "Off", action: .toggleSmartRewind),
+            MenuRow(title: "Auto-download", hint: settings.autoDownload.title, action: .cycleAutoDownload),
+            MenuRow(title: "Remove when heard", hint: settings.removeHeard ? "On" : "Off", action: .toggleRemoveHeard),
         ]
     case .importMusic:
         let toggle = collection == .owned ? "Open demo collection" : "Open my collection"
@@ -480,11 +577,11 @@ public func menuRows(page: Page, tracks: [Track], collection: CollectionKind, se
         return [
             MenuRow(title: "Add audio files", hint: "›", action: .addFiles),
             MenuRow(title: "Add folder", hint: "›", action: .addFolder),
-            MenuRow(title: "Add audiobook", hint: "›", action: .addAudiobookFiles),
-            MenuRow(title: "Add audiobook folder", hint: "›", action: .addAudiobookFolder),
+            MenuRow(title: "Add from a link", hint: "›", action: .addLink),
+            MenuRow(title: "Free audiobooks", hint: "›", action: .openArchive(.books)),
+            MenuRow(title: "Live & free music", hint: "›", action: .openArchive(.music)),
             MenuRow(title: "iTunes library", hint: mediaHint, action: .openMediaLibrary),
-            MenuRow(title: "Nextcloud", hint: "›", action: .openCloud),
-            MenuRow(title: "Music server", hint: "›", action: .openServer),
+            MenuRow(title: "Accounts", hint: "›", action: .openAccounts),
             MenuRow(title: toggle, hint: "›", action: .toggleCollection),
         ]
     case .equalizer:
@@ -493,9 +590,11 @@ public func menuRows(page: Page, tracks: [Track], collection: CollectionKind, se
         return ExtraApp.allCases.map { MenuRow(title: $0.title, hint: "›", action: .openExtra($0)) }
     case .songMenu, .albumMenu, .onTheGo, .userPlaylist, .addToPlaylist, .confirmDelete:
         return []
-    case .shelf, .nowPlaying, .extra, .audiobooks, .audiobook, .podcasts, .podcastSearch, .podcastShow, .search, .playlists, .playlist, .artistInfo, .about, .cloud, .server, .serverSearch, .icons, .labs, .watch, .mediaLibrary, .mediaPlaylist:
+    case .shelf, .nowPlaying, .extra, .audiobooks, .audiobook, .podcasts, .podcastSearch, .podcastShow, .search, .playlists, .playlist, .artistInfo, .about, .cloud, .server, .serverSearch, .icons, .advanced, .watch, .mediaLibrary, .mediaPlaylist:
         return []
-    case .genreMixes, .moodMixes, .mix:
+    case .genreMixes, .moodMixes, .mix, .latestEpisodes, .podcastMenu, .episodeMenu:
+        return []
+    case .accounts, .storage, .storagePart, .radio, .radioGenres, .radioList, .radioSearch, .archive, .archiveSearch, .archiveItem, .bookServer:
         return []
     }
 }
@@ -647,8 +746,25 @@ private func menuBack(_ state: inout NavigationState, tracks: [Track]) -> NavSte
     return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
 }
 
+/// Whether a page has nothing to show when there are no songs.
+private func saysEmpty(_ state: NavigationState) -> Bool {
+    switch state.page {
+    case .songs, .artists, .albums, .folders, .genres: return true
+    case .nowPlaying: return state.selectedTrackID == nil
+    case .music(let index):
+        let rows = menuRows(page: state.page, tracks: [], collection: state.collection, settings: state.settings)
+        return rows.indices.contains(index) && rows[index].action == .shuffleSongs
+    default: return false
+    }
+}
+
 private func select(_ state: inout NavigationState, tracks: [Track]) -> NavStep {
     let feedback = cue(.centerPress, state.settings)
+    // A page that says the collection is empty leads on to filling it.
+    if tracks.isEmpty, saysEmpty(state) {
+        push(&state, .importMusic(index: 0))
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
+    }
     switch state.page {
     case .nowPlaying(let seek):
         state.page = .nowPlaying(seekMode: !seek)
@@ -734,9 +850,6 @@ private func perform(_ state: inout NavigationState, _ action: MenuAction, track
         let current = all.firstIndex(of: state.settings.material) ?? 0
         state.settings.material = all[(current + 1) % all.count]
         return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
-    case .toggleLookup:
-        state.settings.lookup.toggle()
-        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
     case .cycleDim:
         let all = DimMode.allCases
         let current = all.firstIndex(of: state.settings.dim) ?? 0
@@ -747,9 +860,6 @@ private func perform(_ state: inout NavigationState, _ action: MenuAction, track
         return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
     case .openAbout:
         push(&state, .about)
-        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
-    case .openCloud:
-        push(&state, .cloud("", index: 0))
         return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
     case .openServer:
         push(&state, .server(.root, index: 0))
@@ -769,8 +879,39 @@ private func perform(_ state: inout NavigationState, _ action: MenuAction, track
     case .toggleSoundCheck:
         state.settings.soundCheck.toggle()
         return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
-    case .openLabs:
-        push(&state, .labs(index: 0))
+    case .openSettingsGroup(let group):
+        push(&state, .settingsGroup(group, index: 0))
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
+    case .openAccounts:
+        push(&state, .accounts(index: 0))
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
+    case .openStorage:
+        push(&state, .storage(index: 0))
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
+    case .openAdvanced:
+        push(&state, .advanced(index: 0))
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
+    case .openRadio:
+        push(&state, .radio(index: 0))
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
+    case .openArchive(let shelf):
+        push(&state, .archive(shelf, index: 0))
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
+    case .cyclePodcastSpeed:
+        state.settings.podcastSpeed = state.settings.podcastSpeed.next
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
+    case .cycleAudiobookSpeed:
+        state.settings.audiobookSpeed = state.settings.audiobookSpeed.next
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
+    case .cycleAutoDownload:
+        let all = AutoDownload.allCases
+        state.settings.autoDownload = all[((all.firstIndex(of: state.settings.autoDownload) ?? 0) + 1) % all.count]
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
+    case .toggleRemoveHeard:
+        state.settings.removeHeard.toggle()
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
+    case .toggleSmartRewind:
+        state.settings.smartRewind.toggle()
         return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: nil))
     case .cycleHapticStrength:
         let all = HapticStrength.allCases
@@ -802,10 +943,8 @@ private func perform(_ state: inout NavigationState, _ action: MenuAction, track
         return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: .files))
     case .addFolder:
         return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: .folder))
-    case .addAudiobookFiles:
-        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: .audiobookFiles))
-    case .addAudiobookFolder:
-        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: .audiobookFolder))
+    case .addLink:
+        return NavStep(state: state, effect: NavEffect(feedback: feedback, transport: nil, present: .link))
     case .toggleCollection:
         state.collection = state.collection == .owned ? .demo : .owned
         state.page = .home(index: 0)
@@ -876,6 +1015,7 @@ private func wheel(_ state: inout NavigationState, steps: Int, tracks: [Track]) 
     guard steps != 0 else { return NavStep(state: state, effect: .none) }
     switch state.page {
     case .nowPlaying:
+        if tracks.isEmpty, saysEmpty(state) { return NavStep(state: state, effect: .none) }
         state.page = .nowPlaying(seekMode: true)
         return NavStep(
             state: state,

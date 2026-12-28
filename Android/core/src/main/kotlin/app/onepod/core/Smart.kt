@@ -209,6 +209,23 @@ object PlayRecordSerializer : KSerializer<PlayRecord> {
 /** Listening history, keyed by track id. */
 typealias PlayHistory = Map<String, PlayRecord>
 
+/**
+ * One copy of a song is about to go. What was played and rated on it goes to the copy that stays.
+ * Returns the new history.
+ */
+fun handOver(history: PlayHistory, from: TrackID, to: TrackID): PlayHistory {
+    if (from == to) return history
+    val past = history[from.rawValue] ?: return history
+    val held = history[to.rawValue] ?: PlayRecord()
+    val plays = held.plays.toLong() + past.plays
+    val record = PlayRecord(
+        plays = if (plays > Int.MAX_VALUE) Int.MAX_VALUE else plays.toInt(),
+        lastPlayedMillis = maxOf(held.lastPlayedMillis, past.lastPlayedMillis),
+        rating = maxOf(held.rating, past.rating),
+    )
+    return history - from.rawValue + (to.rawValue to record)
+}
+
 /** Sets a track's stars, clamped to 0 through 5. Returns the new history and what was stored. */
 fun setRating(history: PlayHistory, track: TrackID, stars: Int): Pair<PlayHistory, Int> {
     val clamped = minOf(5, maxOf(0, stars))

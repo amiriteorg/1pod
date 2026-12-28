@@ -1,6 +1,7 @@
 package app.onepod.player
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -87,5 +88,34 @@ class AppModelTests {
         assertEquals(0.0, ImportProgress(1, 4).fraction, 0.0)
         assertEquals(0.75, ImportProgress(4, 4).fraction, 1e-12)
         assertEquals(0.0, ImportProgress(3, 0).fraction, 0.0)
+    }
+
+    @Test
+    fun aFoldersPlaylistsAreFoundAndHiddenOnesPassedOver() {
+        val lists = PickedDocuments.playlists(listOf(node("b/Mix.m3u8"), node("a.M3U"), node("song.mp3"), node(".old/x.m3u"), node("shows.opml")))
+        assertEquals(listOf("a.M3U", "b/Mix.m3u8"), lists.map { it.path })
+        assertTrue(PickedDocuments.isList("shows.OPML") && PickedDocuments.isList("shows.xml") && PickedDocuments.isList("mix.m3u"))
+        assertFalse(PickedDocuments.isList("song.mp3") || PickedDocuments.isList("opml"))
+    }
+
+    @Test
+    fun aSharedFileIsNamedByItsTypeAndIsNeverAPath() {
+        val none = { _: String -> null }
+        assertEquals("song.mp3", PickedDocuments.fileName("song.mp3", "audio/mpeg", none))
+        assertEquals("1234.mp3", PickedDocuments.fileName("1234", "audio/mpeg", none))
+        assertEquals("My shows.opml", PickedDocuments.fileName("My shows", "text/x-opml", none))
+        assertEquals("Mix.m3u8", PickedDocuments.fileName("Mix", "audio/x-mpegurl", none))
+        assertEquals("take.flac", PickedDocuments.fileName("take", "audio/flac") { if (it == "audio/flac") "flac" else null })
+        assertEquals("passwd", PickedDocuments.fileName("../../etc/passwd", null, none))
+        assertEquals("File", PickedDocuments.fileName("..", null, none))
+    }
+
+    @Test
+    fun aDownloadByItselfGoesByWhatItsAddressSays() {
+        // Its length was not known when it was asked for, so the whole is 1.
+        assertEquals(0.5, fetchShare(parts = 1, before = 0, bytes = 50, expected = 100, whole = 1), 0.0)
+        assertEquals(0.25, fetchShare(parts = 1, before = 0, bytes = 50, expected = -1, whole = 200), 0.0)
+        // One of several goes by what they all come to.
+        assertEquals(0.75, fetchShare(parts = 2, before = 100, bytes = 50, expected = 100, whole = 200), 0.0)
     }
 }

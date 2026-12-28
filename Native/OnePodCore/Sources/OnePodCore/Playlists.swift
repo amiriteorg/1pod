@@ -96,6 +96,13 @@ public struct UserPlaylists: Codable, Equatable, Sendable {
         for at in lists.indices { lists[at].items.removeAll { gone.contains($0) } }
     }
 
+    /// Puts one copy of a song in the place of another, for when the other is deleted.
+    public mutating func replace(_ copies: [TrackID: TrackID]) {
+        let names = Dictionary(copies.map { ($0.key.rawValue, $0.value.rawValue) }, uniquingKeysWith: { first, _ in first })
+        onTheGo = onTheGo.map { names[$0] ?? $0 }
+        for at in lists.indices { lists[at].items = lists[at].items.map { names[$0] ?? $0 } }
+    }
+
     private func freeName(_ stem: String) -> String {
         let taken = Set(lists.map(\.name))
         var number = 1

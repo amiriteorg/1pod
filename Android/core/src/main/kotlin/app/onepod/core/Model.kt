@@ -171,7 +171,7 @@ data class PlayerSettings(
     val shuffle: ShuffleMode = ShuffleMode.off,
     @SerialName("repeat") val repeatMode: RepeatMode = RepeatMode.off,
     /**
-     * Labs › Lyrics. Null, and off, until the listener turns it on and gives the address of a
+     * Advanced › Lyrics. Null, and off, until the listener turns it on and gives the address of a
      * Lyrica server they run. Turning it off forgets the address.
      */
     @Serializable(with = KeptAddressSerializer::class) val lyricsServer: String? = null,
@@ -179,6 +179,14 @@ data class PlayerSettings(
     val equalizer: EqualizerPreset = EqualizerPreset.off,
     /** Plays loud songs quieter, so all sound about as loud as each other. */
     val soundCheck: Boolean = false,
+    /** Playback speed for podcast episodes. */
+    val podcastSpeed: AudiobookSpeed = AudiobookSpeed.x1_0,
+    /** A book or an episode goes on a few seconds before where it was left, more after a longer pause. */
+    val smartRewind: Boolean = true,
+    /** How many of each subscribed show's newest episodes are fetched by themselves. */
+    val autoDownload: AutoDownload = AutoDownload.off,
+    /** Takes an episode off the phone once it has been heard to its end. */
+    val removeHeard: Boolean = false,
 )
 
 /**

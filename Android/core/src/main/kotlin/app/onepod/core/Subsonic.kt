@@ -32,10 +32,24 @@ import kotlinx.serialization.json.JsonUnquotedLiteral
 
 /**
  * An account on the server. The password is not kept. What is kept is what the API asks for
- * in its place: a salt, and the MD5 of the password followed by the salt.
+ * in its place: for Subsonic a salt, and the MD5 of the password followed by the salt; for
+ * Jellyfin and Plex the key the server gave at sign-in. An account kept before there were other
+ * kinds is a Subsonic one.
  */
 @Serializable
-data class ServerAccount(val server: String, val user: String, val token: String, val salt: String) {
+data class ServerAccount(
+    val server: String,
+    val user: String,
+    val token: String,
+    val salt: String,
+    val kind: ServerKind = ServerKind.subsonic,
+    /** The account's id on Jellyfin, or the server's own id on Plex. */
+    val userID: String? = null,
+    /** The made-up id this app goes by on a Jellyfin or Plex server. */
+    val device: String? = null,
+    /** Every address a Plex server can be reached at. `server` is the one in use. */
+    val addresses: List<String>? = null,
+) {
     companion object {
         /** Works out the token from a password, which is then let go. Null where Swift's failable init fails. */
         fun of(server: String, user: String, password: String, salt: String): ServerAccount? {
@@ -77,7 +91,7 @@ fun musicServerURL(typed: String): String? {
     var path = parts.path
     while (SwiftText.hasSuffix(path, "/")) path = path.dropLast(1)
     // The address bar of the server's own web player ends in one of these.
-    for (tail in listOf("/app", "/rest", "/login")) {
+    for (tail in listOf("/web/index.html", "/web", "/app", "/rest", "/login")) {
         if (SwiftText.hasSuffix(path.lowercase(), tail)) path = path.dropLast(tail.length)
     }
     while (SwiftText.hasSuffix(path, "/")) path = path.dropLast(1)
@@ -110,12 +124,20 @@ fun serverRequestURL(account: ServerAccount, view: String, items: List<Pair<Stri
 }
 
 /** The song's own file, as it sits on the server, not a re-encoded copy. */
-fun serverSongURL(account: ServerAccount, song: ServerSong): String? =
-    serverRequestURL(account, "stream", listOf("id" to song.id, "format" to "raw"), json = false)
+fun serverSongURL(account: ServerAccount, song: ServerSong): String? = when (account.kind) {
+    ServerKind.subsonic -> serverRequestURL(account, "stream", listOf("id" to song.id, "format" to "raw"), json = false)
+    ServerKind.jellyfin -> jellyfinSongURL(account, song)
+    ServerKind.plex -> plexSongURL(account, song)
+}
 
 fun serverCoverURL(account: ServerAccount, cover: String, size: Int = 600): String? {
     if (cover.isEmpty()) return null
-    return serverRequestURL(account, "getCoverArt", listOf("id" to cover, "size" to maxOf(64, minOf(size, 1500)).toString()), json = false)
+    val pixels = maxOf(64, minOf(size, 1500))
+    return when (account.kind) {
+        ServerKind.subsonic -> serverRequestURL(account, "getCoverArt", listOf("id" to cover, "size" to pixels.toString()), json = false)
+        ServerKind.jellyfin -> jellyfinCoverURL(account, cover, pixels)
+        ServerKind.plex -> plexCoverURL(account, cover, pixels)
+    }
 }
 
 // What the server holds
@@ -145,6 +167,8 @@ data class ServerSong(
     val byteLength: Long,
     val cover: String? = null,
     val genre: String? = null,
+    /** Where the song's file is on a Plex server, which is not worked out from its id. */
+    val file: String? = null,
 ) {
     val format: AudioFormat get() = AudioFormat.fromExtension(suffix) ?: AudioFormat.mp3
 }
@@ -442,12 +466,15 @@ fun parseServerPlaylist(data: ByteArray): ServerResult<List<ServerSong>> = open(
  * An internet radio station on the server's list. It plays from the station's own address, not
  * from the server, so nothing about the account goes with the request.
  */
+@Serializable
 data class ServerStation(
     val id: String,
     val name: String,
     /** The address as the server has it, which can be anything. */
     val address: String,
     val cover: String? = null,
+    /** Two letters, where the directory says it. */
+    val country: String? = null,
 ) {
     val host: String get() = WebAddress.url(address)?.urlHost ?: ""
 
@@ -514,7 +541,7 @@ private val listPatterns = listOf(
     Regex("<location>$icuSpace*([^<]+)</location>", RegexOption.IGNORE_CASE),
     Regex("<ref$icuSpace+href$icuSpace*=$icuSpace*\"([^\"]+)\"", RegexOption.IGNORE_CASE),
 )
-private val newlines = charArrayOf('\n', '\u000B', '\u000C', '\r', '\u0085', '\u2028', '\u2029')
+internal val newlines = charArrayOf('\n', '\u000B', '\u000C', '\r', '\u0085', '\u2028', '\u2029')
 
 /** The stream addresses in a list, in order. An HLS list is a stream itself and gives none. */
 fun parseStationList(data: ByteArray): List<String> {
@@ -1069,6 +1096,17 @@ internal object ReplyJSON {
         null, is JsonNull -> null
         is JsonArray -> value
         else -> throw Mismatch()
+    }
+
+    fun JsonObject.optionalDouble(key: String): Double? = when (val value = this[key]) {
+        null, is JsonNull -> null
+        is JsonPrimitive -> if (value.isString || value.content == "true" || value.content == "false") throw Mismatch() else double(value.content) ?: throw Mismatch()
+        else -> throw Mismatch()
+    }
+
+    /** A list of texts and nothing else, as `[String]?` is read. */
+    fun JsonObject.optionalStrings(key: String): List<String>? = optionalArray(key)?.map { value ->
+        if (value is JsonPrimitive && value !is JsonNull && value.isString) checked(value.content) else throw Mismatch()
     }
 
     /** A JSON number read as JSONDecoder reads one into a Double: never infinite, and not a non-zero rounded to zero. */

@@ -21,7 +21,7 @@ enum SearchKeys {
 extension Page {
     var isSearch: Bool {
         switch self {
-        case .search, .podcastSearch, .serverSearch: return true
+        case .search, .podcastSearch, .serverSearch, .radioSearch, .archiveSearch: return true
         default: return false
         }
     }
@@ -546,6 +546,8 @@ struct SearchScreen: View {
     var index: Int
     var results: [LCDRow]
     var note: String
+    /// Finds a row's cover as the row is drawn.
+    var drawn: (LCDRow) -> LCDRow = { $0 }
     var onQueryTap: () -> Void
     var onPick: (Int) -> Void
 
@@ -590,7 +592,7 @@ struct SearchScreen: View {
                 Button {
                     onPick(slot)
                 } label: {
-                    LCDRowView(row: row, selected: index == slot + 1, accent: accent, metrics: m)
+                    LCDRowView(row: drawn(row), selected: index == slot + 1, accent: accent, metrics: m)
                 }
                 .buttonStyle(LCDButton())
             }
@@ -666,7 +668,7 @@ struct ArtistInfoScreen: View {
     @ViewBuilder
     private func details(_ m: LCDMetrics) -> some View {
         if !model.navigation.settings.lookup {
-            note("Artist details come from an online music database. Turn on Online lookup in Settings to fetch them.", m)
+            note("Artist details come from an online music database. Turn on Online lookup in Settings, Advanced to fetch them.", m)
         } else {
             switch model.lookup.artists[name] {
             case .found(let info):
@@ -733,7 +735,7 @@ struct AboutScreen: View {
             }
             Rectangle().fill(Theme.lcdRule).frame(height: 1)
             line("Your music stays on this iPhone. No account, no ads, no analytics. Nothing about you is collected.", m, ink: true)
-            line("Podcasts, Online lookup, Cloud & Apple Music, Nextcloud and Music server reach those services, radio stations and your own servers, and only when you turn them on.", m)
+            line("What comes from the internet, such as Podcasts, Radio and your Accounts, is asked for only when you use it or have switched it on.", m)
             line("Metal housing photograph by Michał Sulik, CC BY 3.0, cropped and regraded. Type: Source Sans 3, SIL OFL 1.1.", m)
             line("An independent project. Not made by or connected with Apple.", m)
             Spacer(minLength: 0)

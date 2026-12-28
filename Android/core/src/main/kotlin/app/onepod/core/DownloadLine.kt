@@ -46,6 +46,9 @@ class DownloadLine<Job> private constructor(
         data class Already(val running: Boolean) : Joined<Nothing>
     }
 
+    /** What taking a download out of the line did: the one to stop, if it ran, and the ones to start. */
+    data class Left<Job>(val stopped: Entry<Job>?, val started: List<Entry<Job>>)
+
     val isEmpty: Boolean get() = running.isEmpty() && waiting.isEmpty()
 
     fun contains(key: String): Boolean = isRunning(key) || isWaiting(key)
@@ -87,6 +90,19 @@ class DownloadLine<Job> private constructor(
             started += next
         }
         return Pair(DownloadLine(lanes, nowRunning, stillWaiting, tickets), started)
+    }
+
+    /**
+     * Takes one download out of the line, as cancelling it does. Hands back the one that was running
+     * under that key, to be stopped, and those that run in its place, to be started.
+     */
+    fun leave(key: String): Pair<DownloadLine<Job>, Left<Job>> {
+        val entry = running.firstOrNull { it.key == key }
+        if (entry != null) {
+            val (line, started) = finish(entry.ticket)
+            return Pair(line, Left(stopped = entry, started = started))
+        }
+        return Pair(DownloadLine(lanes, running, waiting.filter { it.key != key }, tickets), Left(stopped = null, started = emptyList()))
     }
 
     /** Empties the line, as signing out does. Hands back the ones that were running, to be stopped. */

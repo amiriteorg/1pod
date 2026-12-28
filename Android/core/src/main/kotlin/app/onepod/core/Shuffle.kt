@@ -154,7 +154,7 @@ fun watchSyncPlan(wanted: List<String>, onWatch: Set<String>, sending: Set<Strin
  * songs on.
  */
 fun spokenTitle(track: Track?): String {
-    if (track == null) return "No songs. On your iPhone, choose them in Settings, Labs, Apple Watch."
+    if (track == null) return "No songs. On your iPhone, choose them in Settings, Advanced, Apple Watch."
     val artist = track.artist.trim()
     if (artist.isEmpty() || artist == "Unknown artist") return track.title
     return "${track.title}, by $artist"

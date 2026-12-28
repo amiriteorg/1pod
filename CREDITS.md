@@ -16,10 +16,15 @@
 
 ## Services the app can reach
 
-Only when the listener uses the feature. No account or key is involved.
+Only when the listener uses the feature. None of them needs an account with us. Only the servers of the listener's own and private podcasts ask for a sign-in.
 
 - iTunes Search API, for the podcast directory.
 - The podcast's own host, for its feed, cover and episodes.
 - [MusicBrainz](https://musicbrainz.org), for artist details and to identify an album. Its data is CC0 and CC BY-NC-SA.
 - [Cover Art Archive](https://coverartarchive.org), for album covers.
+- [Wikidata](https://www.wikidata.org), to identify an album MusicBrainz has no answer for. Its data is CC0.
+- [Radio Browser](https://www.radio-browser.info), a directory of radio stations kept by its community, for the lists and the search under Radio. A station is played from its own host.
+- [Internet Archive](https://archive.org), for free audiobooks and music. The audiobooks are by [LibriVox](https://librivox.org), whose volunteers read them and put them in the public domain; LibriVox says that is certain in the USA and may differ elsewhere. The live concerts and net-label releases belong to their makers and are under the terms each was shared with.
 - The listener's own Nextcloud server, if they connect one, for their folders and files.
+- The listener's own music server, if they connect one: Navidrome or another that speaks the Subsonic API, Jellyfin, or Plex. Signing in with Plex goes through plex.tv.
+- The listener's own Audiobookshelf server, if they connect one, for their audiobooks and podcasts.

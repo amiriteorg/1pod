@@ -126,6 +126,11 @@ public typealias AudiobookBookmarks = [String: AudiobookBookmark]
 /// end is still finished; one that is playing anywhere else has been started again.
 public func bookmarkNoting(_ old: AudiobookBookmark?, track: TrackID, position: TimeInterval, duration: TimeInterval, atMillis: Int64) -> AudiobookBookmark {
     if let old, old.finished, duration > 0, position >= duration - 5 { return old }
+    // One that has not moved was heard when it was heard, however late it is noted again.
+    if var old, !old.finished, old.trackID == track, abs(old.position - position) < 0.5 {
+        if duration > 0 { old.duration = duration }
+        return old
+    }
     return AudiobookBookmark(trackID: track, position: position, duration: duration, updatedAtMillis: atMillis)
 }
 
@@ -148,6 +153,20 @@ public func resumePlace(in book: Audiobook, bookmark: AudiobookBookmark?) -> Boo
     if bookmark.isResumable { return BookPlace(part: part, position: bookmark.position) }
     if bookmark.position < 3 { return part > 0 ? BookPlace(part: part, position: bookmark.position) : nil }
     return book.tracks.indices.contains(part + 1) ? BookPlace(part: part + 1, position: 0) : nil
+}
+
+/// The books as the Audiobooks page lists them: those being read first, the one read last on top,
+/// then those not begun, then the finished ones, each in the order given.
+public func booksByUse(_ books: [Audiobook], bookmarks: AudiobookBookmarks) -> [Audiobook] {
+    func going(_ book: Audiobook) -> Int64? {
+        guard let mark = bookmarks[book.key.storageKey], resumePlace(in: book, bookmark: mark) != nil else { return nil }
+        return mark.updatedAtMillis
+    }
+    func done(_ book: Audiobook) -> Bool { bookmarks[book.key.storageKey]?.finished == true }
+    let begun = books.enumerated().compactMap { place, book in going(book).map { (at: $0, place: place, book: book) } }
+        .sorted { $0.at != $1.at ? $0.at > $1.at : $0.place < $1.place }.map(\.book)
+    let rest = books.filter { going($0) == nil }
+    return begun + rest.filter { !done($0) } + rest.filter(done)
 }
 
 /// Groups audiobook tracks into books. Single-file `.m4b` tracks with generic album names

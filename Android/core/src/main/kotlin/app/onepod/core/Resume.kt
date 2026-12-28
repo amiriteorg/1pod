@@ -2,6 +2,7 @@ package app.onepod.core
 
 import kotlinx.serialization.Required
 import kotlinx.serialization.Serializable
+import kotlin.math.abs
 
 // Ported from Native/OnePodCore/Sources/OnePodCore/Resume.swift.
 
@@ -46,9 +47,11 @@ data class ResumePoints(val points: Map<String, ResumePoint> = emptyMap()) {
     /** Where playback is now. Being there does not make an episode played; only reaching its end does. */
     fun note(id: TrackID, position: Double, duration: Double, atMillis: Long): ResumePoints {
         if (!position.isFinite() || !(position >= 0)) return this
-        var point = (points[id.rawValue] ?: ResumePoint()).copy(position = position)
+        val before = points[id.rawValue]
+        var point = (before ?: ResumePoint()).copy(position = position)
         if (duration.isFinite() && duration > 0) point = point.copy(duration = duration)
-        point = point.copy(updatedMillis = atMillis)
+        // One that has not moved was heard when it was heard, however late it is noted again.
+        if (before == null || abs(before.position - position) >= 0.5) point = point.copy(updatedMillis = atMillis)
         // Listening again to one that was heard makes it part heard once more. One that stays loaded
         // at its end has not been started again.
         val atEnd = point.duration > 0 && position >= point.duration - tail

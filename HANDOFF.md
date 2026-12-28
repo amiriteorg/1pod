@@ -128,6 +128,22 @@ On 2026-12-26 (macOS 27.4, Xcode 27.2, Swift 6.4.2), a pass over the whole proje
 
 Nothing of it was heard or run on a phone. Not seen at all: calls and other apps taking the sound, the wheel when the system takes a touch away, the camera's zoom, the watch's new handling of calls and headphones, and how fades and the equalizer sound.
 
+On 2026-12-28 (macOS 27.4), at the owner's request, on `feat/more-content`: more to listen to, more to sign in to, and a way to remove everything again. New on the iPhone: Radio, free audiobooks from LibriVox and free music from the Internet Archive, Add from a link, private podcasts, Jellyfin and Plex beside Navidrome, Audiobookshelf with the place in a book kept in step, the 1Pod folder in Files, M3U and OPML, Latest Episodes, Auto-download, Remove when heard, Smart rewind, Start a Mix, Remove Podcast and Settings › Storage. Settings is in groups now: Sound, Look, Podcasts & Books, Accounts, Storage and Advanced. Labs is gone, and Lyrics and Apple Watch are under Advanced. Run: `Scripts/verify.sh` (290 tests, 0 failures), the design check and Simulator builds. Android has the same; what was seen there is under Android below.
+
+In the Simulator ("1Pod iPhone 17 Pro", iOS 27.0), against the live services where there is one:
+
+- LibriVox: a search, and a book downloaded, stopped, finished, played and deleted. An album of 12 songs from the Internet Archive, streamed and then downloaded.
+- Radio: the lists, the search, keeping a station and letting it go, a plain stream, an HLS station and one added by the address of its `.pls`. Two stations did not play: DR P3, whose stream was broken, and BBC Radio 1 Dance, probably because it plays only in the UK. 1Pod said so.
+- Podcasts: one added by its site's address and one by an Apple Podcasts link, a site without a feed refused, Latest Episodes, Auto-download at Newest, Remove when heard, Unsubscribe and Remove Podcast. A private podcast was run against a local stand-in: a wrong and a right password, a relaunch, and the feed and the file fetched with the login.
+- Jellyfin's public demo server: sign-in, browsing, playing, keeping, a relaunch and Sign Out. Audiobookshelf's public demo: sign-in, a book of 26 files downloaded, its place kept in step, and Sign Out.
+- Plex against a real Plex Media Server in a local container, behind HTTPS, let in by a temporary hook in place of the sign-in: artists, albums, covers, streaming, a played song reported, keeping and search. Plex's real sign-in page opens in Safari. Nobody has signed in with a real Plex account.
+- Songs, an M3U and an OPML put in the 1Pod folder. A song and an M3U opened by their address, and the exported OPML opened in 1Pod again.
+- Storage and its deletes, every group of Settings, Start a Mix, and the empty pages of a fresh install, from which the center opens Import.
+
+- After a review of the branch, fifteen faults were fixed, on each platform that had them. The rules in the core have tests that failed first; what is in the iPhone app alone was checked in the Simulator. Seen in the Simulator afterwards, against a stand-in Audiobookshelf whose clock was two hours off: a newer place on the server taken and not overwritten, a place of 1Pod's own sent, a book finished elsewhere, a key renewed in the middle of a download, a redirect to another host not followed, a download stopped by signing out, and places in step again for the same account and not for another. Also: an M3U whose songs came later, a file still being copied into the folder left alone until it was whole, a private podcast asking for its login again after it was let go, and Storage's second copies with an MP3, a live take and a FLAC of one song.
+
+Nothing of it was run on a phone.
+
 ## On the owner's phone
 
 On 2026-11-30 the owner used the TestFlight builds on an iPhone 18 Pro Max through the night and reported this. They did not name the build or the iOS version.
@@ -154,9 +170,13 @@ Nobody has run or reported on these.
 - radio on a phone, a station's title on its lock screen, and a connection that is lost
 - whether the page changes look right on a phone, where the fault was seen
 - how long the second reading of a large older library takes
-- the music server on a phone, over the internet or Tailscale, and against any server other than Navidrome 0.64.2
+- the music server on a phone, over the internet or Tailscale, and against any server other than Navidrome 0.64.2 and Jellyfin's public demo
+- signing in with a real Plex account, and playing from a server found that way or through Plex's relay
+- Auto-download on a phone: over days, and that it leaves mobile data alone
+- private podcasts from a real service, and an Audiobookshelf of the listener's own
+- the 1Pod folder in Files filled from a computer, and files opened with 1Pod from another app's menu
 - the Apple Watch player on a real watch, item by item. On 2026-12-06 the owner tried it on their own iPhone and Apple Watch and reported that it works, songs copied from the iPhone included (device, OS and Xcode versions not recorded). Not reported one by one: how long 100 songs take, playback to AirPods and on the speaker, the long-form audio session's headphone prompt, playing on with the wrist down, the button saying a title over music, the crown, and the pad working the iPhone when the watch has no songs
-- Labs › Lyrics on either phone and against a real Lyrica server: the sheet, the center stepping from stars to lyrics and back, timed lines following the song, the wheel scrolling, and a change of song while the lyrics are up. Addresses and parsing are unit-tested on both platforms, and the Android `LyricsServer` against a local stand-in; the iPhone's `LyricsServer` has only been built
+- Settings › Advanced › Lyrics on either phone and against a real Lyrica server: the sheet, the center stepping from stars to lyrics and back, timed lines following the song, the wheel scrolling, and a change of song while the lyrics are up. Addresses and parsing are unit-tested on both platforms, and the Android `LyricsServer` against a local stand-in; the iPhone's `LyricsServer` has only been built
 - `Server/compose.yaml` running: it was only validated with `docker compose config`
 - playback after the originals are moved
 - downloading a podcast episode, playing it offline, and its name on Now Playing on the phone
@@ -175,6 +195,8 @@ Nobody has run or reported on these.
 - Sound Check leaves songs streamed from a music server as they are, and the equalizer does not reach Apple Music.
 - A podcast download stops when the phone is locked long enough for iOS to rest the app. It needs a background `URLSession`.
 - Apple Music paused from outside 1Pod can still show as playing. It needs a phone with a library to see.
+- Signing out of Plex forgets its key on the phone and does not tell Plex, so the key stays valid until it is removed in the Plex account.
+- The place in a book from Audiobookshelf is kept in step for the eight heard last when the app is opened. Older ones are when they are next opened.
 - Holding the center on a music server page or a Nextcloud folder does nothing: those songs are not kept, so they cannot be put in a playlist, and Play Next is not offered for them.
 - Episode resume and played marks are unit-tested and wired like books, but no episode was played in the Simulator.
 - An album of a compilation whose songs have no album artist is still split into one album per artist, on the shelf and under Compilations.
@@ -190,7 +212,7 @@ Nobody has run or reported on these.
 - Landscape was removed. The player is portrait only.
 - The wheel has 24 steps to a turn. The hardware it imitates had about four times that.
 - On Now Playing the wheel seeks. On the hardware it set the volume, and the center stepped to seek.
-- Settings › App icon offers sixteen icons. Nine of them are the wheel, in the colors of the shells and the wheel. The icon does not follow the shell by itself: iOS shows a notice every time an icon changes, so it would come up at every step through the colors. The default is the boot wordmark. The owner has not settled on the one for launch.
+- Settings › Look › App icon offers sixteen icons. Nine of them are the wheel, in the colors of the shells and the wheel. The icon does not follow the shell by itself: iOS shows a notice every time an icon changes, so it would come up at every step through the colors. The default is the boot wordmark. The owner has not settled on the one for launch.
 - The clear finishes turn the hue of the whole photograph, so the copper cables change color with the plastic. In Rose they come out olive.
 - A search page's wheel handling lives in `AppModel`, not in the package, so it has no unit test. The touched-result fix was checked in the Simulator only.
 - `Release/TestFlight.md` lists what still has to be done by hand before an upload, and what could stop a review.
@@ -242,5 +264,11 @@ On 2026-12-26 (macOS 27.4, JDK 17, the SDK's Android 16 emulator 1Pod_Pixel_9) t
 - Seen on the emulator with 241 made songs: the fast wheel and its letter, an AIFF song played to its end and the next after it, an album going on after a relaunch, both games and the quiz paused by leaving the app, the sleep timer on the Clock and in a song's menu, "End of song", a 15-minute sleep timer to its end with the app in the background, the equalizer's page, the camera starting on return once it was allowed outside the app, a notice not shown again when the screen was made anew, Play as a headset sends it with the app in the background (just paused, and with nothing played since it opened), and the server search against a stand-in on HTTPS. The shrunk build, signed with a debug key: Phone music, an AIFF song, an album going on after a relaunch with the equalizer still set, and a round of the quiz.
 - Not seen: the camera's zoom (the virtual camera has none), how the equalizer, Sound Check and the fade sound, a real phone, and Android 10 with any of this.
 - Suspected from reading, not shown and not changed: on Android 10 the search keyboard may cover the player.
+
+On 2026-12-28 (macOS 27.4, the same emulator) the app got the additions listed for the iPhone above. What differs on Android: there is no 1Pod folder in the Files app, lists are exported through the save dialog, and the Files app does not offer `.opml` files to 1Pod, so those come in through Import. The manifest asks for `ACCESS_NETWORK_STATE`, to keep Auto-download off mobile data.
+
+- Run: core 306 tests, app 133, 0 failures, lint 0 errors and 19 warnings, debug and shrunk builds, `Scripts/check-android-api-guards.py` on the shrunk one, and the seven tests that need an emulator. The shrunk build, signed with a debug key, opened on the emulator: a station, LibriVox's list, Jellyfin's demo (sign-in, a song streamed, an album kept), a podcast added by its feed's address, Settings and Storage.
+- Seen on the emulator: Jellyfin's and Audiobookshelf's public demos (a book of 26 files among them), a private podcast with a wrong and a right password, Auto-download, an album from the Internet Archive, a LibriVox book, radio, Start a Mix, Storage, podcasts exported and imported, a `feed:` link, an MP3 opened from the Files app, and Plex against the local server by the same temporary hook. Sign in with Plex opens Plex's page in Chrome. The stand-in Audiobookshelf's cases above were seen here too, with its clock two hours the other way.
+- Not seen: a file shared to 1Pod from another app's share sheet, a sign-in with a real Plex account, an update over 1.0.1, and a real phone.
 
 Known risks: Nextcloud's folder listing sends PROPFIND by setting `HttpURLConnection`'s method field, and the one inside an HTTPS connection, by reflection. It works on Android 16; a later Android may stop it, and then listing fails rather than sending anything else. OkHttp would remove the trick, at the cost of a dependency.

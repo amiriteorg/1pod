@@ -130,7 +130,15 @@ fun stageCopy(of: File, into: File): File {
  * The audio files under a folder, sorted by path. Hidden files and folders are passed over, and
  * so are links. (Apple's packages, which the iPhone also passes over, do not exist on Android.)
  */
-fun audioFiles(directory: File): List<File> {
+fun audioFiles(directory: File): List<File> = regularFiles(directory) { AudioFormat.fromExtension(it) != null }
+
+/** The M3U playlists in a folder and the folders inside it. */
+fun playlistFiles(directory: File): List<File> = regularFiles(directory, ::isPlaylistFile)
+
+/** Whether a file's ending is a playlist's. */
+fun isPlaylistFile(ending: String): Boolean = swiftLowercased(ending) in setOf("m3u", "m3u8")
+
+private fun regularFiles(directory: File, wanted: (String) -> Boolean): List<File> {
     val given = directory.toPath()
     if (!Files.isDirectory(given)) return emptyList()
     // A link to a folder is followed for the folder itself, never inside it.
@@ -142,9 +150,7 @@ fun audioFiles(directory: File): List<File> {
 
         override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
             if (isHidden(file) || attrs.isSymbolicLink || !attrs.isRegularFile) return FileVisitResult.CONTINUE
-            if (AudioFormat.fromExtension(NSPath.pathExtension(file.fileName.toString())) != null) {
-                files += given.resolve(start.relativize(file)).toFile()
-            }
+            if (wanted(NSPath.pathExtension(file.fileName.toString()))) files += given.resolve(start.relativize(file)).toFile()
             return FileVisitResult.CONTINUE
         }
 

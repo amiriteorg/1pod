@@ -87,12 +87,12 @@ class EqualizerTests {
         fun rows(state: NavigationState) = menuRows(state.page, emptyList(), CollectionKind.demo, state.settings)
         var state = NavigationState(
             surface = Surface.player,
-            page = Page.Settings(index = 0),
+            page = Page.SettingsGroup(SettingsGroup.sound, index = 0),
             collection = CollectionKind.demo,
             selectedTrackID = null,
             settings = PlayerSettings(equalizer = EqualizerPreset.jazz),
         )
-        state = state.copy(page = Page.Settings(index = rows(state).indexOfFirst { it.title == "EQ" }))
+        state = state.copy(page = Page.SettingsGroup(SettingsGroup.sound, index = rows(state).indexOfFirst { it.title == "EQ" }))
         assertEquals("Jazz", rows(state)[state.page.index].hint)
         state = reduce(state, NavCommand.Select, emptyList()).state
         // It opens on the one in use.

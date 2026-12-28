@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
@@ -54,6 +55,7 @@ import androidx.activity.compose.BackHandler
 import app.onepod.core.NavCommand
 import app.onepod.core.Page
 import app.onepod.core.PlayerSettings
+import app.onepod.core.ShelfPlace
 import kotlin.math.max
 
 /** The screen is the player. Nothing is drawn around it, and the system bars stay out of the way. */
@@ -107,7 +109,10 @@ fun RootView(model: AppModel) {
             signingIn = server.signingIn,
             note = server.note,
             account = server.account,
+            plexChoices = server.plexChoices,
             onConnect = { address, user, password -> server.connect(address, user, password) },
+            onConnectPlex = { server.connectPlex() },
+            onChoosePlex = { server.choosePlex(it) },
             onCancel = {
                 server.cancelSignIn()
                 model.showServerSetup = false
@@ -129,6 +134,39 @@ fun RootView(model: AppModel) {
             onClose = { model.showLyricsSetup = false },
         )
     }
+    if (model.showBookSetup) {
+        val books = model.books
+        BookSetupSheet(
+            signingIn = books.signingIn,
+            note = books.note,
+            account = books.account,
+            onConnect = { address, user, password -> books.connect(address, user, password) },
+            onCancel = {
+                books.cancelSignIn()
+                model.showBookSetup = false
+            },
+            onClose = { model.showBookSetup = false },
+            onSignedIn = {
+                model.showBookSetup = false
+                model.openBookPlace(ShelfPlace.root)
+                model.keepBooksInStep()
+            },
+        )
+    }
+    model.links.asked?.let { request ->
+        val links = model.links
+        key(request) {
+            LinkSheet(
+                request = request,
+                working = links.working,
+                needsLogin = links.needsLogin,
+                askedForLogin = links.askedForLogin,
+                note = links.note,
+                onAdd = { address, user, password -> links.resolve(address, user, password) { model.take(it) } },
+                onCancel = { links.cancel() },
+            )
+        }
+    }
     // Naming a playlist with a click wheel would be unkind, so the keyboard does it.
     if (model.renamingPlaylist != null) {
         RenameDialog(
@@ -142,9 +180,9 @@ fun RootView(model: AppModel) {
 }
 
 /**
- * The file and folder pickers, the Storage Access Framework's: several documents, or one folder.
- * Shown when the model asks for one; a pick goes to `importPicked`, and nothing happens when the
- * picker is closed without one.
+ * The file and folder pickers, the Storage Access Framework's: several documents, one folder, or
+ * a place to save the list of podcasts. Shown when the model asks for one; a pick goes to
+ * `importPicked` or `saveExport`, and nothing happens when the picker is closed without one.
  */
 @Composable
 private fun Importers(model: AppModel) {
@@ -159,7 +197,7 @@ private fun Importers(model: AppModel) {
     LaunchedEffect(model.showFileImporter) {
         if (!model.showFileImporter) return@LaunchedEffect
         try {
-            files.launch(audioTypes)
+            files.launch(if (model.importAsAudiobook) audioTypes else audioTypes + listTypes)
         } catch (_: ActivityNotFoundException) {
             model.showFileImporter = false
             model.importPicked(Result.failure(IllegalStateException("No document picker")))
@@ -174,10 +212,28 @@ private fun Importers(model: AppModel) {
             model.importPicked(Result.failure(IllegalStateException("No document picker")))
         }
     }
+    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/x-opml")) { model.saveExport(it) }
+    LaunchedEffect(model.exporting) {
+        if (model.exporting == null) return@LaunchedEffect
+        try {
+            export.launch("1Pod podcasts.opml")
+        } catch (_: ActivityNotFoundException) {
+            model.exporting = null
+            model.notice = "Could not save the list."
+        }
+    }
 }
 
 /** What the file picker offers: sound of any kind, and the files some phones do not call sound. */
 private val audioTypes = arrayOf("audio/*", "application/ogg", "application/x-flac", "video/mp4")
+
+/**
+ * Playlists and lists of podcasts, which are added like songs. Few phones know an OPML file for
+ * what it is, and call it XML or nothing in particular.
+ */
+private val listTypes = arrayOf(
+    "application/x-mpegurl", "application/vnd.apple.mpegurl", "text/x-opml", "text/xml", "application/xml", "application/octet-stream",
+)
 
 /** The iPhone's alert for a playlist's name: a title, one field, Cancel and Rename. */
 @Composable

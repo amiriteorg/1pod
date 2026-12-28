@@ -103,7 +103,7 @@ click wheel,music player,offline,flac,local music,mp3,podcast,retro,lossless,fil
 A click-wheel player for the music files you already own. This build is the first one on a real phone, so the feel of the wheel is what we most want to hear about.
 
 **What to test**
-App Store Connect takes 4,000 characters here, and the whole list is longer. For a new build, paste the items of its version: 23 to 29 for 1.5.
+App Store Connect takes 4,000 characters here, and the whole list is longer. For a new build, paste the items of its version: 23 to 29 for 1.5, 30 to 36 (under For 1.6) for 1.6.
 
 1. The wheel. Turn it slowly and fast. Does each step land under your thumb? Is anything too strong, too weak or late? Try Settings › Haptic strength (Light, Medium, Strong) and Click sound, and tell us which strength you kept.
 2. Reach. Hold the phone in one hand. If the wheel sits too high, try Settings › Position › Lower and tell us which you kept.
@@ -163,7 +163,7 @@ That answer is correct as long as the app has no server of ours, no analytics SD
 
 **Tracking:** No.
 
-`iOS/1Pod/PrivacyInfo.xcprivacy` declares no tracking, no collected data, and the two required-reason APIs the app touches: file timestamps (for the files the user picks and the app's own files) and system boot time (to time the gap between wheel steps).
+`iOS/1Pod/PrivacyInfo.xcprivacy` declares no tracking, no collected data, and the four required-reason APIs the app touches: file timestamps (for the files the user picks and the app's own files), system boot time (to time the gap between wheel steps), disk space (to show what is free in Settings › Storage) and user defaults (to remember which files in the 1Pod folder nothing could be made of). The last two came with 1.6. App Store Connect does not take a build that leaves one out.
 
 **Export compliance:** `ITSAppUsesNonExemptEncryption` is `NO` in Info.plist. The app uses only the system's HTTPS.
 
@@ -174,6 +174,52 @@ That answer is correct as long as the app has no server of ours, no analytics SD
 **Price and availability:** free, in all 175 territories, and in new ones as Apple adds them.
 
 **Copyright:** 2026 1Pod contributors, the same holder as `LICENSE`.
+
+## For 1.6
+
+Written 2026-12-28. The build is on App Store Connect (see Where it stands), but none of this text is yet. Everything above is as it was submitted for 1.5. Site/ has to be deployed when this version goes out, not before: the privacy policy and the support page there already describe it.
+
+**What's new**
+• Radio: stations by popularity, country and genre, with a search. Hold the center on one to keep it
+• Free audiobooks from LibriVox, and free concerts and net-label albums from the Internet Archive. Listen first, or download
+• Add from a link: a podcast, an audio file, a radio station or a list of podcasts
+• Music servers: Jellyfin and Plex, beside Navidrome and other Subsonic servers
+• Audiobookshelf: download books from your own server, with your place kept the same on both
+• Podcasts: remove a show with its episodes, private podcasts with a name and password, Latest Episodes, Auto-download, and Remove when heard
+• Bring your podcasts from another app and take them to one, as an OPML file
+• The 1Pod folder in Files: put songs, audiobooks, folders and M3U playlists in it, and 1Pod takes them in
+• Settings › Storage: what takes up the most space, and what you can delete
+• Start a Mix from any song in your library, made on your iPhone
+• Books and episodes go on a little before where you paused
+• Settings are in groups, and Lyrics and Apple Watch are under Advanced
+
+**Description, lines to change**
+• Lyrics: "in Settings › Labs" becomes "in Settings › Advanced"
+• Your own music server: "(Navidrome or any Subsonic server)" becomes "(Navidrome or any Subsonic server, Jellyfin, or Plex)"
+• New lines for Radio, free audiobooks and music, Audiobookshelf, and removing podcasts and freeing space
+
+**Review notes, what to change**
+- "The app has no list of radio stations" is no longer true. In its place: Radio lists stations from Radio Browser (radio-browser.info), a public directory kept by its community. A station is played from its own address, over HTTPS only. 1Pod neither records nor restreams it.
+- The list of what uses the network gains Radio Browser, the Internet Archive (LibriVox audiobooks, and concerts and net-label music that may be downloaded there), an address the user types under Add from a link, plex.tv for signing in to Plex, and the user's own Jellyfin, Plex or Audiobookshelf server.
+- "Settings › Labs › Lyrics" and "Settings › Labs › Apple Watch" become "Settings › Advanced › Lyrics" and "Settings › Advanced › Apple Watch". A podcast's Add to Apple Watch is in the show's menu, its first row, and no longer at the end of its page.
+- Server sign-ins are under Import › Accounts and Settings › Accounts. All are optional and none is an account with us.
+
+**What to test**
+30. Radio. Play a popular station, one from your country and one you search for. Lock the phone. Hold the center on one to keep it.
+31. Import › Free audiobooks, and Live & free music. Listen to a part, then download the whole and play it in airplane mode.
+32. Podcasts. Subscribe to a show, download an episode, then open its first row and choose Remove Podcast. Turn on Auto-download in Settings › Podcasts & Books and open 1Pod the next day.
+33. Import › Accounts. If you run Jellyfin, Plex or Audiobookshelf, sign in, play or download something, then Sign Out. Plex matters most: nobody has signed in with a real account yet.
+34. Put a few songs and an M3U in the 1Pod folder in Files, from the phone or a computer, and open 1Pod.
+35. Settings › Storage. Delete an album and a show's episodes you can spare.
+36. Settings. Can you find what you look for without help?
+
+Paths in the older items that moved: Haptic strength, Click sound, EQ and Sound Check are in Settings › Sound; Position, Shell, Shell material and LCD accent in Settings › Look; Online lookup in Settings › Advanced; Nextcloud and Music server in Import › Accounts; Add audiobook in Audiobooks.
+
+**To look at again before it is submitted**
+- The age rating. It was answered for podcasts the listener chooses. Radio stations and recordings from the Internet Archive are now chosen the same way, and Add from a link takes any address, though it opens no web pages.
+- Content rights. The declaration names podcasts, the photograph and the typeface. Radio stations and the Internet Archive's recordings come on top.
+- Guideline 5.2.3, on audio from third parties. Review can ask by what right the app plays stations and offers downloads. LibriVox's recordings are in the public domain in the USA; the concerts and net-label albums are under the terms each was shared with.
+- App Privacy. The answer above stands: nothing goes to us. Jellyfin and Plex get a random id made at sign-in, which goes to the listener's own server and, for Plex, to plex.tv.
 
 ## Where it stands
 
@@ -198,6 +244,8 @@ As of 2026-12-03, 09:57 CET, read from App Store Connect:
 - Version 1.4 is on the App Store since 2026-12-06 (23:58 UTC), read from the public listing on 2026-12-26.
 - Build 1.5 (20261226.1739), uploaded 2026-12-26 at 17:45 CET, adds what "What's new in 1.5" lists. It was built from `feat/deep-dive`, which was merged as pull request 9 on 2026-12-27; `main` has the same iPhone and watch code. The Internal group has it. It was added to the External group and sent to beta review on 2026-12-27 (`WAITING_FOR_BETA_REVIEW`), with items 23 to 29 above as what to test.
 - **App Review.** Version 1.5 (`fa4c0137-77a8-4935-8894-529289a2850e`) is `WAITING_FOR_REVIEW` with that build, submitted 2026-12-27 at 00:07 CET (submission `eaeee2bf-9ec4-48c5-a0f3-5322ec51e65c`), at the owner's request. It goes on sale by itself when Apple approves it (`AFTER_APPROVAL`). The description and "What's new in 1.5" match this file; the screenshots, review notes and the rest carried over from 1.4. Nobody had run 1.5 on a real iPhone or Apple Watch by then.
+- Version 1.5 is on the App Store since 2026-12-27 (15:55 UTC), read from the public listing on 2026-12-28.
+- Build 1.6 (20261228.0544), uploaded 2026-12-28 at 05:47 CET, adds what "What's new" under For 1.6 lists. It was built from `feat/more-content`, pull request 11. App Store Connect refused a first try (20261228.0540) because `Info.plist` claimed `pcast:` links. The Internal group gets it once it is processed; that it was had not been read from App Store Connect when this was written. It is not in the External group, has not been sent to beta review, and nobody had run it on a real iPhone.
 - **Website.** 1pod.app was deployed from `Site/` on 2026-12-27 (`3b4ed418-234a-41fe-ad28-115c254f5e06`). Only the privacy policy changed: it names what is typed on the music server's Search page.
 - The listing: subtitle, category Music, description, keywords, promotional text, the three URLs, the age rating answers, content rights, the copyright line, the price, availability, and five 6.9-inch screenshots. The screenshots are in `Release/screenshots/6.9-inch/`: the app's own screen on an iPhone 17 Pro Max simulator, with the bundled demo recordings and nothing drawn around them.
 - The beta review contact and the App Review contact are the account holder, with the review notes above.
@@ -205,7 +253,7 @@ As of 2026-12-03, 09:57 CET, read from App Store Connect:
 ## Still to do by hand
 
 1. Send a message to `hello@1pod.app` and to `privacy@1pod.app` and check that both arrive.
-2. Choose the launch icon. Settings › App icon offers sixteen, all drawn by `Scripts/make-app-icon.swift`. The default, and the one on sale, is the boot wordmark.
+2. Choose the launch icon. Settings › Look › App icon offers sixteen, all drawn by `Scripts/make-app-icon.swift`. The default, and the one on sale, is the boot wordmark.
 3. New builds: `ONEPOD_TEAM=<team id> Scripts/release.sh` runs the checks, archives and uploads. The build number is the date and time, `YYYYMMDD.HHMM`. Apple drops the leading zeros, so 20261130.0044 is listed as 20261130.44. A new build has to be added to the External group. The first build of a new version also has to be submitted for beta review.
 4. After a version is on sale, raise `MARKETING_VERSION` in `iOS/project.yml` and the project file before the next upload. Apple refuses new builds of a version that is on sale.
 

@@ -249,19 +249,19 @@ class MediaLibraryTests {
     @Test fun testNavigationAndSettingsForMediaLibrary() {
         val track = sampleTrack(id = "a")
         val offRows = menuRows(Page.ImportMusic(index = 0), listOf(track), CollectionKind.owned, PlayerSettings())
-        assertEquals("Phone music", offRows[4].title)
-        assertEquals("›", offRows[4].hint)
-        assertEquals(MenuAction.OpenMediaLibrary, offRows[4].action)
+        assertEquals("Phone music", offRows[5].title)
+        assertEquals("›", offRows[5].hint)
+        assertEquals(MenuAction.OpenMediaLibrary, offRows[5].action)
 
         val onRows = menuRows(Page.ImportMusic(index = 0), listOf(track), CollectionKind.owned, PlayerSettings(mediaLibrary = true))
-        assertEquals("On", onRows[4].hint)
+        assertEquals("On", onRows[5].hint)
 
-        var state = NavigationState(surface = Surface.player, page = Page.ImportMusic(index = 4), collection = CollectionKind.owned, selectedTrackID = track.id)
+        var state = NavigationState(surface = Surface.player, page = Page.ImportMusic(index = 5), collection = CollectionKind.owned, selectedTrackID = track.id)
         state = reduce(state, NavCommand.Select, listOf(track)).state
         assertEquals(Page.MediaLibrary(index = 0), state.page)
         assertEquals("Phone music", state.page.title)
         assertEquals(Page.MediaLibrary(index = 1), Page.MediaLibrary(index = 3).replacingIndex(1))
-        assertEquals(Page.ImportMusic(index = 4), reduce(state, NavCommand.Menu, listOf(track)).state.page)
+        assertEquals(Page.ImportMusic(index = 5), reduce(state, NavCommand.Menu, listOf(track)).state.page)
 
         val ref = MediaLibraryPlaylistRef(id = "500", title = "Favorites")
         val page = Page.MediaPlaylist(ref, index = 2)

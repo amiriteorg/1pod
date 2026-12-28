@@ -130,4 +130,21 @@ class DownloadLineTests {
         assertEquals("…", line.hint("album/1"))
         assertEquals("Waiting", line.hint("album/3"))
     }
+
+    @Test fun testCancellingOneTakesItOutAndTheNextRuns() {
+        var line = DownloadLine<String>(lanes = 2)
+        for (name in listOf("a", "b", "c", "d")) line = line.add(name, name).first
+        val (without, waited) = line.leave("d")
+        assertNull(waited.stopped, "one that waits has nothing to stop")
+        assertFalse(without.contains("d"))
+        val (next, left) = without.leave("a")
+        assertEquals("a", left.stopped?.key)
+        assertEquals(listOf("c"), keys(left.started))
+        assertEquals(listOf("b", "c"), keys(next.running))
+        assertTrue(next.leave("nothing").second.started.isEmpty())
+        // Both lanes are taken, so it waits; it can be asked for again.
+        val (again, joined) = next.add("a", "a")
+        assertEquals(DownloadLine.Joined.Waiting, joined)
+        assertTrue(again.isWaiting("a"))
+    }
 }

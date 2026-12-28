@@ -213,6 +213,19 @@ class AudiobookTests {
         assertEquals("12:03:09", formatBookClock(43389.0))
     }
 
+    @Test fun testBooksBeingReadComeFirstAndFinishedOnesLast() {
+        fun book(name: String) = Audiobook(key = BookKey(author = "A", title = name), title = name, author = "A", tracks = listOf(sampleTrack(id = name + "1"), sampleTrack(id = name + "2")))
+        val books = listOf("Ark", "Bay", "Cove", "Dune", "Eel").map(::book)
+        fun mark(name: String, position: Double, at: Long, done: Boolean = false) =
+            AudiobookBookmark.of(trackID = id(name + "1"), position = position, duration = 100.0, updatedAtMillis = at, finished = done)
+        val marks = mapOf(
+            books[0].key.storageKey to mark("Ark", 0.0, at = 9, done = true), books[1].key.storageKey to mark("Bay", 40.0, at = 5),
+            books[3].key.storageKey to mark("Dune", 40.0, at = 8), books[4].key.storageKey to mark("Eel", 0.0, at = 9),
+        )
+        assertEquals(listOf("Dune", "Bay", "Cove", "Eel", "Ark"), booksByUse(books, marks).map { it.title })
+        assertEquals(books.map { it.title }, booksByUse(books, emptyMap()).map { it.title })
+    }
+
     @Test fun testMultiAlbumArtistAndMusicHierarchyNavigation() {
         val a1 = sampleTrack(id = "a1", title = "Track 1", album = "Bitches Brew", artist = "Miles Davis")
         val a2 = sampleTrack(id = "a2", title = "Track 2", album = "Kind of Blue", artist = "Miles Davis")

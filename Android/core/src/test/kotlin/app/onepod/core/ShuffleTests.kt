@@ -113,6 +113,6 @@ class ShuffleTests {
         assertEquals("Velvet, by Copper Line", spokenTitle(sampleTrack(id = "a", title = "Velvet", artist = "Copper Line")))
         assertEquals("Velvet", spokenTitle(sampleTrack(id = "a", title = "Velvet", artist = " ")))
         assertEquals("Velvet", spokenTitle(sampleTrack(id = "a", title = "Velvet", artist = "Unknown artist")))
-        assertTrue(spokenTitle(null).contains("Settings, Labs, Apple Watch"))
+        assertTrue(spokenTitle(null).contains("Settings, Advanced, Apple Watch"))
     }
 }

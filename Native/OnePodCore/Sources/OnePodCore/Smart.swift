@@ -168,6 +168,17 @@ public struct PlayRecord: Equatable, Codable, Sendable {
     }
 }
 
+/// One copy of a song is about to go. What was played and rated on it goes to the copy that stays.
+public func handOver(_ history: inout PlayHistory, from gone: TrackID, to kept: TrackID) {
+    guard gone != kept, let past = history.removeValue(forKey: gone.rawValue) else { return }
+    var record = history[kept.rawValue] ?? PlayRecord()
+    let (plays, over) = record.plays.addingReportingOverflow(past.plays)
+    record.plays = over ? .max : plays
+    record.lastPlayedMillis = max(record.lastPlayedMillis, past.lastPlayedMillis)
+    record.rating = max(record.rating, past.rating)
+    history[kept.rawValue] = record
+}
+
 /// Sets a track's stars, clamped to 0 through 5. Returns what was stored.
 @discardableResult
 public func setRating(_ history: inout PlayHistory, track: TrackID, stars: Int) -> Int {

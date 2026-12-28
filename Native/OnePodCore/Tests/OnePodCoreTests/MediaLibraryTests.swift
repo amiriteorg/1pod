@@ -243,22 +243,22 @@ final class MediaLibraryTests: XCTestCase {
     func testNavigationAndSettingsForMediaLibrary() throws {
         let track = sampleTrack(id: "a")
         let offRows = menuRows(page: .importMusic(index: 0), tracks: [track], collection: .owned, settings: PlayerSettings())
-        XCTAssertEqual(offRows[4].title, "iTunes library")
-        XCTAssertEqual(offRows[4].hint, "›")
-        XCTAssertEqual(offRows[4].action, .openMediaLibrary)
+        XCTAssertEqual(offRows[5].title, "iTunes library")
+        XCTAssertEqual(offRows[5].hint, "›")
+        XCTAssertEqual(offRows[5].action, .openMediaLibrary)
 
         let onRows = menuRows(page: .importMusic(index: 0), tracks: [track], collection: .owned, settings: PlayerSettings(mediaLibrary: true))
-        XCTAssertEqual(onRows[4].hint, "On")
+        XCTAssertEqual(onRows[5].hint, "On")
 
         let cloudRows = menuRows(page: .importMusic(index: 0), tracks: [track], collection: .owned, settings: PlayerSettings(mediaLibrary: true, appleMusicCloud: true))
-        XCTAssertEqual(cloudRows[4].hint, "Cloud")
+        XCTAssertEqual(cloudRows[5].hint, "Cloud")
 
-        var state = NavigationState(surface: .player, page: .importMusic(index: 4), collection: .owned, selectedTrackID: track.id)
+        var state = NavigationState(surface: .player, page: .importMusic(index: 5), collection: .owned, selectedTrackID: track.id)
         state = reduce(state, .select, tracks: [track]).state
         XCTAssertEqual(state.page, .mediaLibrary(index: 0))
         XCTAssertEqual(state.page.title, "iTunes library")
         XCTAssertEqual(Page.mediaLibrary(index: 3).replacingIndex(1), .mediaLibrary(index: 1))
-        XCTAssertEqual(reduce(state, .menu, tracks: [track]).state.page, .importMusic(index: 4))
+        XCTAssertEqual(reduce(state, .menu, tracks: [track]).state.page, .importMusic(index: 5))
 
         let ref = MediaLibraryPlaylistRef(id: "1f4", title: "Favorites")
         let page = Page.mediaPlaylist(ref, index: 2)

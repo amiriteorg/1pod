@@ -165,7 +165,7 @@ public func watchSyncPlan(wanted: [String], onWatch: Set<String>, sending: Set<S
 /// did. A song with no artist is said by its title alone. With nothing to play, it says how to
 /// put songs on.
 public func spokenTitle(of track: Track?) -> String {
-    guard let track else { return "No songs. On your iPhone, choose them in Settings, Labs, Apple Watch." }
+    guard let track else { return "No songs. On your iPhone, choose them in Settings, Advanced, Apple Watch." }
     let artist = track.artist.trimmingCharacters(in: .whitespacesAndNewlines)
     if artist.isEmpty || artist == "Unknown artist" { return track.title }
     return "\(track.title), by \(artist)"

@@ -268,9 +268,9 @@ class MusicServerTests {
         fun home(settings: PlayerSettings): List<String> =
             menuRows(page = Page.Home(index = 0), tracks = listOf(track), collection = CollectionKind.owned, settings = settings).map { it.title }
         assertFalse(home(PlayerSettings()).contains("Music server"))
-        assertEquals(listOf("Now Playing", "Music", "Audiobooks", "Podcasts", "Music server", "Import", "Extras", "Settings"), home(PlayerSettings(server = true)))
+        assertEquals(listOf("Now Playing", "Music", "Audiobooks", "Podcasts", "Radio", "Music server", "Import", "Extras", "Settings"), home(PlayerSettings(server = true)))
 
-        var state = NavigationState(surface = Surface.player, page = Page.ImportMusic(index = 6), collection = CollectionKind.owned, selectedTrackID = track.id)
+        var state = NavigationState(surface = Surface.player, page = Page.Home(index = 5), collection = CollectionKind.owned, selectedTrackID = track.id, settings = PlayerSettings(server = true))
         state = reduce(state, NavCommand.Select, listOf(track)).state
         assertEquals(Page.Server(ServerPlace.root, index = 0), state.page)
         assertEquals("Music server", state.page.title)
@@ -279,7 +279,7 @@ class MusicServerTests {
         assertEquals(4, Page.Server(album, index = 4).index)
         assertEquals(Page.Server(album, index = 1), Page.Server(album, index = 4).replacingIndex(1))
         assertEquals("album/al-2", album.key)
-        assertEquals(Page.ImportMusic(index = 6), reduce(state, NavCommand.Menu, listOf(track)).state.page)
+        assertEquals(Page.Home(index = 5), reduce(state, NavCommand.Menu, listOf(track)).state.page)
         // The setting survives being saved, and an older save without it reads as signed out.
         val saved = runCatching { storedJson.encodeToString(PlayerSettings.serializer(), PlayerSettings(server = true)) }.getOrNull()
         assertEquals(true, saved?.let { runCatching { storedJson.decodeFromString(PlayerSettings.serializer(), it) }.getOrNull() }?.server)

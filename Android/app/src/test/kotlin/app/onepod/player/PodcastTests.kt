@@ -1,9 +1,12 @@
 package app.onepod.player
 
+import app.onepod.core.FeedLogin
 import app.onepod.core.PodcastEpisode
 import app.onepod.core.PodcastRef
+import app.onepod.core.PodcastShow
 import app.onepod.core.TrackID
 import app.onepod.core.coverCacheKey
+import app.onepod.core.parsePodcastFeed
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -29,6 +32,7 @@ class PodcastTests {
     private val main = TestMain()
     private val root = temporaryFolder()
     private val temporary = temporaryFolder()
+    private val held = CountDownLatch(1)
     private val episode = ByteArray(300_000) { (it % 199).toByte() }
     private val server: StandIn = StandIn { exchange ->
         when (exchange.requestURI.path) {
@@ -36,6 +40,15 @@ class PodcastTests {
             "/art.jpg" -> reply(exchange, 200, FakePicture.bytes("show art"), "image/jpeg")
             "/ep2.mp3" -> reply(exchange, 200, episode, "audio/mpeg")
             "/ep1.mp3" -> reply(exchange, 200, ByteArray(1000) { 1 }, "audio/mpeg")
+            "/private.xml", "/private2.mp3" -> when {
+                exchange.requestHeaders.getFirst("Authorization") != "Basic YW5uOnNlY3JldA==" -> reply(exchange, 401)
+                exchange.requestURI.path == "/private.xml" -> reply(exchange, 200, feed().replace("/ep2.mp3", "/private2.mp3").replace("/art.jpg", "/none.jpg").toByteArray(), "application/rss+xml")
+                else -> reply(exchange, 200, episode, "audio/mpeg")
+            }
+            "/slow.mp3" -> {
+                held.await(20, TimeUnit.SECONDS)
+                reply(exchange, 200, episode, "audio/mpeg")
+            }
             else -> reply(exchange, 404, "<html>gone</html>".toByteArray(), "text/html")
         }
     }
@@ -65,12 +78,19 @@ class PodcastTests {
 
     @After
     fun tearDown() {
+        held.countDown()
         main.close()
         server.close()
         TestWeb.reset()
     }
 
-    private fun podcasts() = PodcastLibrary(root, temporary, main.scope)
+    private val keychain = testKeychain()
+
+    /** Whether the phone is on Wi-Fi. */
+    @Volatile
+    private var unmetered = true
+
+    private fun podcasts() = PodcastLibrary(root, temporary, keychain, { unmetered }, main.scope)
 
     @Test
     fun theDirectoryIsAskedOnceTypingSettles() {
@@ -283,7 +303,7 @@ class PodcastTests {
         val handed = CopyOnWriteArrayList<Triple<PodcastEpisode, PodcastRef, ByteArray>>()
         val files = CopyOnWriteArrayList<File>()
         val failed = CopyOnWriteArrayList<PodcastEpisode>()
-        podcasts.onDownloaded = { episode, from, file ->
+        podcasts.onDownloaded = { episode, from, file, _ ->
             files += file
             handed += Triple(episode, from, file.readBytes())
         }
@@ -347,7 +367,7 @@ class PodcastTests {
             val show = PodcastRef(feed = busy.base + "/feed.xml", title = "Relay Talk")
             val chosen = (1..5).map { PodcastEpisode(id = "ep-$it", title = "Episode $it", audio = busy.base + "/ep$it.mp3") }
             val handed = CopyOnWriteArrayList<String>()
-            podcasts.onDownloaded = { episode, _, file -> handed += episode.id + " " + file.readText() }
+            podcasts.onDownloaded = { episode, _, file, _ -> handed += episode.id + " " + file.readText() }
             main.run { chosen.forEach { podcasts.download(it, show) } }
             // Three are asked for at once. The others wait their turn.
             main.until(what = "three requests") { busy.requests.size >= 3 }
@@ -368,5 +388,186 @@ class PodcastTests {
             letGo.countDown()
             busy.close()
         }
+    }
+
+    @Test
+    fun aPrivateFeedsPasswordIsSentHomeAndNowhereElse() {
+        val podcasts = podcasts()
+        val show = PodcastRef(feed = server.base + "/private.xml", title = "Relay Talk")
+        main.run { podcasts.refresh(show) }
+        main.until(what = "the answer") { podcasts.loading.isEmpty() }
+        assertTrue("it asked for a name and a password", show.feed in podcasts.locked)
+
+        val login = FeedLogin(user = "ann", password = "secret")
+        val answer = parsePodcastFeed(feed().toByteArray())
+        assertEquals(show, main.run { podcasts.add(show.feed, answer, login) })
+        assertTrue(podcasts.isPrivate(show))
+        assertTrue(podcasts.locked.isEmpty())
+        main.run { podcasts.refresh(show, force = true) }
+        main.until(what = "the feed") { podcasts.loading.isEmpty() }
+        assertTrue(podcasts.locked.isEmpty())
+        // The password is in the keychain and not in the list of podcasts.
+        assertFalse(File(root, "podcasts.json").readText().contains("secret"))
+
+        // The app opened again has it still. An episode on the feed's host is asked for with it.
+        val again = podcasts()
+        assertTrue(again.isPrivate(show))
+        val handed = CopyOnWriteArrayList<Long>()
+        again.onDownloaded = { _, _, file, asked -> if (asked) handed += file.length() }
+        val listed = again.episodes[show.feed]!!.first { it.id == "ep-2" }
+        assertEquals(server.base + "/private2.mp3", listed.audio)
+        main.run { again.download(listed, show) }
+        main.until(what = "the episode") { handed.size == 1 }
+        assertEquals(300_000L, handed[0])
+
+        // One on another host is asked for without it.
+        TestWeb.canned["files.example.net"] = { TestWeb.Canned(200, ByteArray(500), "audio/mpeg") }
+        main.run { again.download(PodcastEpisode(id = "ep-9", title = "Elsewhere", audio = "https://files.example.net/9.mp3"), show) }
+        main.until(what = "the other episode") { handed.size == 2 }
+        assertNull(TestWeb.sent.first { it.host == "files.example.net" }.header("Authorization"))
+
+        // Removed, the password goes with the show.
+        main.run { again.remove(show) }
+        assertFalse(again.isPrivate(show))
+        assertTrue(again.shows.isEmpty())
+        assertNull(again.episodes[show.feed])
+        assertFalse(podcasts().isPrivate(show))
+    }
+
+    @Test
+    fun anEpisodeNobodyAskedForWaitsForWiFi() {
+        val podcasts = podcasts()
+        val show = PodcastRef(feed = feedAddress, title = "Relay Talk")
+        val one = PodcastEpisode(id = "ep-1", title = "Episode One", audio = server.base + "/ep1.mp3")
+        val gone = PodcastEpisode(id = "ep-0", title = "Gone", audio = server.base + "/gone.mp3")
+        val handed = CopyOnWriteArrayList<Pair<String, Boolean>>()
+        val failed = CopyOnWriteArrayList<String>()
+        podcasts.onDownloaded = { episode, _, _, asked -> handed += episode.id to asked }
+        podcasts.onFailed = { failed += it.id }
+        unmetered = false
+        main.run { podcasts.download(one, show, asked = false) }
+        assertFalse(podcasts.isComing(one))
+        assertTrue(server.requests.isEmpty())
+        // Pressed for, it comes over any network.
+        main.run { podcasts.download(one, show) }
+        main.until(what = "the episode") { handed.size == 1 }
+        assertEquals("ep-1" to true, handed[0])
+
+        unmetered = true
+        main.run {
+            podcasts.download(gone, show, asked = false)
+            podcasts.download(one, show, asked = false)
+        }
+        main.until(what = "both") { handed.size == 2 && !podcasts.isComing(gone) }
+        assertEquals("ep-1" to false, handed[1])
+        assertTrue("one that fails says nothing", failed.isEmpty())
+    }
+
+    @Test
+    fun aDownloadIsStoppedAndTheNextInLineStarts() {
+        val podcasts = podcasts()
+        val show = PodcastRef(feed = feedAddress, title = "Relay Talk")
+        val slow = (1..3).map { PodcastEpisode(id = "slow-$it", title = "Slow $it", audio = server.base + "/slow.mp3") }
+        val two = PodcastEpisode(id = "ep-2", title = "Episode Two", audio = server.base + "/ep2.mp3")
+        val three = PodcastEpisode(id = "ep-3", title = "Episode Three", audio = server.base + "/ep2.mp3")
+        val handed = CopyOnWriteArrayList<String>()
+        val failed = CopyOnWriteArrayList<String>()
+        podcasts.onDownloaded = { episode, _, _, _ -> handed += episode.id }
+        podcasts.onFailed = { failed += it.id }
+        main.run { (slow + two + three).forEach { podcasts.download(it, show) } }
+        main.until(what = "three requests") { server.requests.size == 3 }
+        assertTrue(podcasts.isWaiting(two) && podcasts.isWaiting(three))
+        // Out of the line before its turn, it is never asked for.
+        main.run { podcasts.cancel(three) }
+        assertFalse(podcasts.isComing(three))
+        // Stopped part way, it makes room for the next.
+        main.run { podcasts.cancel(slow[0]) }
+        assertFalse(podcasts.isComing(slow[0]))
+        assertNull(podcasts.progress["slow-1"])
+        main.until(what = "the next in line") { handed.isNotEmpty() }
+        held.countDown()
+        main.until(what = "the others") { handed.size == 3 }
+        assertEquals(setOf("ep-2", "slow-2", "slow-3"), handed.toSet())
+        assertTrue(failed.isEmpty())
+        assertEquals(1, server.requests.count { it == "GET /ep2.mp3" })
+        // Whatever a stopped download left goes when the app opens.
+        File(temporary, "1Pod-podcasts/left.mp3.part").writeText("half")
+        podcasts()
+        assertTrue(File(temporary, "1Pod-podcasts").list()!!.isEmpty())
+    }
+
+    @Test
+    fun whatWasHeardOrLetGoIsRemembered() {
+        val podcasts = podcasts()
+        val show = PodcastRef(feed = feedAddress, title = "Relay Talk")
+        main.run { podcasts.add(feedAddress, parsePodcastFeed(feed().toByteArray()), null) }
+        val (two, one) = podcasts.episodes[feedAddress]!!
+        main.run { podcasts.mark(listOf(one), heard = true) }
+        assertEquals(setOf("ep-1"), podcasts().heard)
+        main.run { podcasts.mark(listOf(one), heard = false) }
+        assertTrue(podcasts().heard.isEmpty())
+        // Deleted before it was heard: not fetched again by itself.
+        val track = TrackID.of("owned-ep2")!!
+        main.run {
+            podcasts.remember(two, track, show)
+            podcasts.forget(track)
+        }
+        assertEquals(setOf("ep-2"), podcasts().letGo)
+        // Deleted as it had been heard.
+        main.run {
+            podcasts.remember(two, track, show)
+            podcasts.forget(track, heard = true)
+        }
+        assertEquals(setOf("ep-2"), podcasts().heard)
+        assertTrue(podcasts().letGo.isEmpty())
+    }
+
+    @Test
+    fun aListOfShowsIsSubscribedToOnce() {
+        val podcasts = podcasts()
+        val list = listOf(PodcastShow(feed = feedAddress, title = "Relay Talk", author = ""), PodcastShow(feed = server.base + "/b.xml", title = "A Second", author = ""))
+        assertEquals(2, main.run { podcasts.subscribe(list) })
+        assertEquals(0, main.run { podcasts.subscribe(list) })
+        assertEquals(listOf("A Second", "Relay Talk"), podcasts().subscriptions.map { it.title })
+    }
+
+    /** A show and its private feed list the same episodes. */
+    @Test
+    fun removingAShowLeavesWhatIsKeptOfAnotherWithTheSameEpisodes() {
+        val podcasts = podcasts()
+        val other = PodcastRef(feed = server.base + "/b.xml", title = "Relay Talk Plus")
+        val answer = parsePodcastFeed(feed().toByteArray())
+        main.run { podcasts.add(feedAddress, answer, null) }
+        main.run { podcasts.add(other.feed, answer, null) }
+        val (two, one) = podcasts.episodes[feedAddress]!!
+        val track = TrackID.of("owned-ep1")!!
+        main.run {
+            podcasts.remember(one, track, PodcastRef(feed = feedAddress, title = "Relay Talk"))
+            podcasts.mark(listOf(two), heard = true)
+            podcasts.remove(other)
+        }
+        assertEquals(track, podcasts.trackID(one))
+        assertEquals(feedAddress, podcasts.show(track))
+        assertEquals(setOf("ep-2"), podcasts.heard)
+    }
+
+    @Test
+    fun aPrivateFeedsPasswordGoesWithTheLastOfItsShow() {
+        val show = PodcastRef(feed = server.base + "/private.xml", title = "Relay Talk")
+        val podcasts = podcasts()
+        main.run { podcasts.add(show.feed, parsePodcastFeed(feed().toByteArray()), FeedLogin(user = "ann", password = "secret")) }
+        val track = TrackID.of("owned-ep2")!!
+        main.run {
+            podcasts.remember(podcasts.episodes[show.feed]!![0], track, show)
+            podcasts.toggleSubscription(show)
+        }
+        assertTrue("an episode of it is still here", podcasts().isPrivate(show))
+        main.run { podcasts.forget(track) }
+        assertFalse(podcasts.isPrivate(show))
+        assertFalse(podcasts().isPrivate(show))
+        assertTrue("its page asks for them again", show.feed in podcasts.locked)
+        main.run { podcasts.refresh(show) }
+        main.until(what = "the answer") { podcasts.loading.isEmpty() }
+        assertTrue(show.feed in podcasts.locked)
     }
 }

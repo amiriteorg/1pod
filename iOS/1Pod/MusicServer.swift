@@ -11,11 +11,12 @@ enum ServerEntry: Equatable {
     case station(ServerStation)
 }
 
-/// The listener's own music server: Navidrome, or anything else that speaks the Subsonic API.
-/// The password is turned into the token the API asks for and then let go. The token is kept
-/// in the keychain, on this device only. Every request goes to that one server over HTTPS, but
-/// one: a radio station on its list is asked for directly, when the listener tunes to it, and
-/// nothing about the account goes with that.
+/// The listener's own music server: Navidrome or anything else that speaks the Subsonic API,
+/// Jellyfin, or Plex. The password is turned into the token the API asks for, or handed to the
+/// server for a key, and then let go. The token is kept in the keychain, on this device only.
+/// Every request goes to that one server over HTTPS, but two: a radio station on its list is asked
+/// for directly, when the listener tunes to it, and nothing about the account goes with that; and
+/// signing in to Plex goes through plex.tv, as Plex has no other way.
 @MainActor
 @Observable
 final class MusicServer {
@@ -27,6 +28,8 @@ final class MusicServer {
     private(set) var signingIn = false
     /// What the sign-in sheet says under its button.
     private(set) var note = ""
+    /// The Plex servers to choose from, when the account signed in with has several.
+    private(set) var plexChoices: [PlexServer] = []
     /// Goes up when a cover arrives, so whatever asked for it draws again.
     private(set) var arrivals = 0
     /// Called when a cover has arrived, for whoever shows covers outside the views.
@@ -57,6 +60,8 @@ final class MusicServer {
     /// How many covers are asked of the server at once. More would only wait in line there.
     private static let coverLanes = 4
     @ObservationIgnored private var signIn: Task<Void, Never>?
+    /// When a Plex server's addresses were last tried one after another.
+    @ObservationIgnored private var lastSearch = Date.distantPast
 
     /// What the listener is looking for on the server, and what it found: the artists, then the
     /// albums, then the songs.
@@ -93,16 +98,24 @@ final class MusicServer {
                 : "That does not look like a server address."
             return
         }
-        guard let made = ServerAccount(server: server, user: user, password: password, salt: Self.salt()) else {
-            note = "Enter your name and password."
-            return
-        }
         signIn?.cancel()
+        plexChoices = []
         signingIn = true
         let name = server.host ?? "the server"
         note = "Contacting \(name)…"
         signIn = Task {
             defer { if !Task.isCancelled { signingIn = false } }
+            // A Jellyfin server says what it is to anyone who asks. Anything else is asked as Navidrome is.
+            if let check = jellyfinCheckURL(server: server), let (data, response) = try? await session.data(from: check),
+               isJellyfin(data, status: (response as? HTTPURLResponse)?.statusCode ?? 0) {
+                await signInToJellyfin(server, user: user, password: password)
+                return
+            }
+            if Task.isCancelled { return }
+            guard let made = ServerAccount(server: server, user: user, password: password, salt: Self.salt()) else {
+                note = "Enter your name and password."
+                return
+            }
             guard let url = serverRequestURL(made, "ping") else {
                 note = "Could not reach \(name)."
                 return
@@ -119,25 +132,170 @@ final class MusicServer {
                 note = Self.explain(failure, status: status)
                 return
             }
-            ServerKeychain.save(made)
-            account = made
-            listings = [:]
-            listed = [:]
-            cutShort = []
-            failed = [:]
-            note = ""
-            onAccountChange?()
+            take(made)
         }
+    }
+
+    private func signInToJellyfin(_ server: URL, user: String, password: String) async {
+        let device = UUID().uuidString.lowercased()
+        guard let request = jellyfinSignInRequest(server: server, user: user, password: password, device: device) else {
+            note = "Enter your name and password."
+            return
+        }
+        let answer = await send(request)
+        if Task.isCancelled { return }
+        guard let answer else {
+            note = "Could not reach \(server.host ?? "the server")."
+            return
+        }
+        switch parseJellyfinSignIn(answer.data, status: answer.status, server: server, device: device) {
+        case .success(let made): take(made)
+        case .failure(let failure): note = Self.explain(failure, status: answer.status)
+        }
+    }
+
+    /// Signs in on Plex's own page, in the browser. The app is handed a key when that is done.
+    func connectPlex() {
+        signIn?.cancel()
+        plexChoices = []
+        signingIn = true
+        note = "Contacting Plex…"
+        let device = UUID().uuidString.lowercased()
+        signIn = Task {
+            defer { if !Task.isCancelled { signingIn = false } }
+            guard let start = PlexService.start(device: device), let answer = await send(start),
+                  let pin = parsePlexPin(answer.data), let page = PlexService.page(code: pin.code, device: device),
+                  let check = PlexService.check(pin: pin.id, device: device)
+            else {
+                if !Task.isCancelled { note = "Could not reach Plex." }
+                return
+            }
+            if Task.isCancelled { return }
+            note = "Finish signing in in your browser, then come back here."
+            await UIApplication.shared.open(page)
+            // Plex keeps the sign-in open for half an hour.
+            for _ in 0..<800 {
+                try? await Task.sleep(for: .seconds(2))
+                if Task.isCancelled { return }
+                guard let reply = await send(check), let token = parsePlexPin(reply.data)?.token else { continue }
+                await choosePlexServer(token: token, device: device)
+                return
+            }
+            note = "The sign-in timed out. Try again."
+        }
+    }
+
+    private func choosePlexServer(token: String, device: String) async {
+        note = "Looking for your server…"
+        plexDevice = device
+        guard let request = PlexService.servers(token: token, device: device) else { return }
+        let found = await send(request)
+        if Task.isCancelled { return }
+        let servers = found.map { parsePlexServers($0.data) } ?? []
+        switch servers.count {
+        case 0: note = found == nil ? "Could not reach Plex." : "That account has no Plex server."
+        case 1: await usePlex(servers[0])
+        default:
+            plexChoices = servers
+            note = "Choose a server."
+        }
+    }
+
+    @ObservationIgnored private var plexDevice = ""
+
+    /// One of several servers was picked in the sheet.
+    func choosePlex(_ server: PlexServer) {
+        signIn?.cancel()
+        signingIn = true
+        signIn = Task {
+            defer { if !Task.isCancelled { signingIn = false } }
+            await usePlex(server)
+        }
+    }
+
+    private func usePlex(_ server: PlexServer) async {
+        note = "Contacting \(server.name)…"
+        guard var made = server.account(device: plexDevice) else {
+            note = "\(server.name) offers no secure address."
+            return
+        }
+        guard let address = await answering(server.addresses, id: server.id) else {
+            if !Task.isCancelled { note = "Could not reach \(server.name). Is it on, and open to this network?" }
+            return
+        }
+        if Task.isCancelled { return }
+        made.server = address
+        take(made)
+    }
+
+    /// The first of a Plex server's addresses that answers as that server. All are asked at once.
+    private func answering(_ addresses: [URL], id: String) async -> URL? {
+        let session = session
+        let asked = addresses.map { address in
+            Task { () -> Bool in
+                guard let url = plexIdentityURL(address) else { return false }
+                var request = URLRequest(url: url, timeoutInterval: 8)
+                request.setValue("application/json", forHTTPHeaderField: "Accept")
+                guard let (data, response) = try? await session.data(for: request) else { return false }
+                return isPlexServer(data, status: (response as? HTTPURLResponse)?.statusCode ?? 0, id: id)
+            }
+        }
+        defer { asked.forEach { $0.cancel() } }
+        for (address, job) in zip(addresses, asked) where await job.value { return address }
+        return nil
+    }
+
+    private func take(_ made: ServerAccount) {
+        ServerKeychain.save(made)
+        account = made
+        listings = [:]
+        listed = [:]
+        cutShort = []
+        failed = [:]
+        plexChoices = []
+        note = ""
+        onAccountChange?()
+    }
+
+    // MARK: Requests
+
+    private func send(_ request: ServerRequest) async -> (data: Data, status: Int)? {
+        var made = URLRequest(url: request.url)
+        made.httpMethod = request.method
+        made.httpBody = request.body
+        for (name, value) in request.headers { made.setValue(value, forHTTPHeaderField: name) }
+        guard let (data, response) = try? await session.data(for: made) else { return nil }
+        return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+    }
+
+    /// Asks the server for something. A Plex server that does not answer is looked for at its other
+    /// addresses once: at home and away it is reached at different ones.
+    private func ask(_ call: ServerCall) async -> (data: Data, status: Int)? {
+        guard let asked = account, let request = serverRequest(asked, call) else { return nil }
+        if let answer = await send(request) { return answer }
+        guard !Task.isCancelled, asked.kind == .plex, let id = asked.userID, let addresses = asked.addresses,
+              Date.now.timeIntervalSince(lastSearch) > 20 else { return nil }
+        lastSearch = .now
+        guard let address = await answering(addresses, id: id), account == asked else { return nil }
+        var moved = asked
+        moved.server = address
+        ServerKeychain.save(moved)
+        account = moved
+        guard let again = serverRequest(moved, call) else { return nil }
+        return await send(again)
     }
 
     func cancelSignIn() {
         signIn?.cancel()
         signingIn = false
+        plexChoices = []
         note = ""
     }
 
     func disconnect() {
         signIn?.cancel()
+        // The key is handed back, where the server takes it. Whether it answers or not, it is gone from here.
+        if let account, let back = serverRequest(account, .signOut) { Task { _ = await send(back) } }
         ServerKeychain.delete()
         account = nil
         listings = [:]
@@ -174,8 +332,8 @@ final class MusicServer {
         case .notFound: return "The server did not find that."
         case .notThisKindOfServer:
             return status == 404 || status == 0
-                ? "That address answered, but it is not a Navidrome or Subsonic server."
-                : "That address answered with \(status), not as a Navidrome or Subsonic server."
+                ? "That address answered, but it is not a Jellyfin, Navidrome or Subsonic server."
+                : "That address answered with \(status), not as a Jellyfin, Navidrome or Subsonic server."
         case .other(let message): return message.isEmpty ? "The server could not do that." : message
         }
     }
@@ -195,7 +353,10 @@ final class MusicServer {
     ]
 
     func entries(_ place: ServerPlace) -> [ServerEntry]? {
-        place.kind == .root ? Self.rootEntries : listings[place.key]
+        guard place.kind == .root else { return listings[place.key] }
+        // Only a Subsonic server keeps a list of stations.
+        guard account?.kind != .subsonic else { return Self.rootEntries }
+        return Self.rootEntries.filter { if case .place(let next, _, _) = $0 { return next.kind != .radio } else { return true } }
     }
 
     /// The songs on an album or playlist page, in its order.
@@ -225,7 +386,7 @@ final class MusicServer {
             let answer = await fetch(place)
             await PageClock.settled()
             // Signed out, or in to another server, in the meantime.
-            guard account == asked else { return }
+            guard account?.token == asked?.token else { return }
             switch answer {
             case .success(let found):
                 if listings[place.key] != found { listings[place.key] = found }
@@ -241,25 +402,22 @@ final class MusicServer {
     }
 
     private func fetch(_ place: ServerPlace) async -> Result<[ServerEntry], ServerFailure> {
-        guard let account else { return .failure(.wrongPassword) }
-        func ask(_ view: String, _ items: [(String, String)] = []) async -> Data? {
-            guard let url = serverRequestURL(account, view, items) else { return nil }
-            return try? await session.data(from: url).0
-        }
+        guard let kind = account?.kind else { return .failure(.wrongPassword) }
+        let unreachable = ServerFailure.other("Could not reach \(host).")
         func albums(_ found: [ServerAlbum], hint: (ServerAlbum) -> String) -> [ServerEntry] {
             found.map { .place(ServerPlace(kind: .album, id: $0.id, title: $0.name), hint: hint($0), cover: $0.cover) }
         }
         switch place.kind {
         case .root:
-            return .success(Self.rootEntries)
+            return .success(entries(.root) ?? [])
         case .artists:
-            guard let data = await ask("getArtists") else { return .failure(.other("Could not reach \(host).")) }
-            return parseServerArtists(data).map { found in
+            guard let answer = await ask(.artists) else { return .failure(unreachable) }
+            return readServerArtists(kind, answer.data, status: answer.status).map { found in
                 found.map { .place(ServerPlace(kind: .artist, id: $0.id, title: $0.name), hint: "›", cover: nil) }
             }
         case .artist:
-            guard let data = await ask("getArtist", [("id", place.id)]) else { return .failure(.other("Could not reach \(host).")) }
-            return parseServerArtist(data).map { albums($0) { $0.year.map(String.init) ?? "›" } }
+            guard let answer = await ask(.artist(place.id)) else { return .failure(unreachable) }
+            return readServerArtist(kind, answer.data, status: answer.status).map { albums($0) { $0.year.map(String.init) ?? "›" } }
         case .albums:
             // A–Z is read a page at a time, up to five thousand albums. The other lists are short.
             let pages = place.id == "alphabeticalByName" ? 10 : 1
@@ -267,12 +425,12 @@ final class MusicServer {
             var found: [ServerAlbum] = []
             cutShort.remove(place.key)
             for page in 0..<pages {
-                guard let data = await ask("getAlbumList2", [("type", place.id), ("size", String(size)), ("offset", String(page * size))]) else {
-                    if found.isEmpty { return .failure(.other("Could not reach \(host).")) }
+                guard let answer = await ask(.albums(place.id, size: size, offset: page * size)) else {
+                    if found.isEmpty { return .failure(unreachable) }
                     cutShort.insert(place.key)
                     return .success(albums(found) { $0.artist })
                 }
-                switch parseServerAlbums(data) {
+                switch readServerAlbums(kind, answer.data, status: answer.status) {
                 case .success(let more):
                     found += more
                     if more.count < size { return .success(albums(found) { $0.artist }) }
@@ -284,19 +442,19 @@ final class MusicServer {
             }
             return .success(albums(found) { $0.artist })
         case .album:
-            guard let data = await ask("getAlbum", [("id", place.id)]) else { return .failure(.other("Could not reach \(host).")) }
-            return parseServerAlbum(data).map { $0.map { .song($0) } }
+            guard let answer = await ask(.album(place.id)) else { return .failure(unreachable) }
+            return readServerAlbum(kind, answer.data, status: answer.status).map { $0.map { .song($0) } }
         case .playlists:
-            guard let data = await ask("getPlaylists") else { return .failure(.other("Could not reach \(host).")) }
-            return parseServerPlaylists(data).map { found in
+            guard let answer = await ask(.playlists) else { return .failure(unreachable) }
+            return readServerPlaylists(kind, answer.data, status: answer.status).map { found in
                 found.map { .place(ServerPlace(kind: .playlist, id: $0.id, title: $0.name), hint: "\($0.songCount)", cover: nil) }
             }
         case .radio:
-            guard let data = await ask("getInternetRadioStations") else { return .failure(.other("Could not reach \(host).")) }
-            return parseServerStations(data).map { $0.map { .station($0) } }
+            guard let answer = await ask(.stations) else { return .failure(unreachable) }
+            return parseServerStations(answer.data).map { $0.map { .station($0) } }
         case .playlist:
-            guard let data = await ask("getPlaylist", [("id", place.id)]) else { return .failure(.other("Could not reach \(host).")) }
-            return parseServerPlaylist(data).map { $0.map { .song($0) } }
+            guard let answer = await ask(.playlist(place.id)) else { return .failure(unreachable) }
+            return readServerPlaylist(kind, answer.data, status: answer.status).map { $0.map { .song($0) } }
         }
     }
 
@@ -306,9 +464,7 @@ final class MusicServer {
     private func searchSoon() {
         searchTask?.cancel()
         let term = query.trimmingCharacters(in: .whitespaces)
-        guard term.count >= 2, let asked = account, let url = serverRequestURL(asked, "search3", [
-            ("query", term), ("artistCount", "5"), ("albumCount", "10"), ("songCount", "40"),
-        ]) else {
+        guard term.count >= 2, let asked = account else {
             results = []
             searching = false
             searchNote = ""
@@ -318,10 +474,10 @@ final class MusicServer {
         searchTask = Task {
             try? await Task.sleep(for: .milliseconds(650))
             guard !Task.isCancelled else { return }
-            let answer = try? await session.data(from: url)
-            // Typed on, or signed out, in the meantime.
-            guard !Task.isCancelled, account == asked else { return }
-            switch answer.map({ parseServerSearch($0.0) }) ?? .failure(.other("Could not reach \(host).")) {
+            let answer = await ask(.search(term))
+            // Typed on, or signed out, in the meantime. A Plex server may have been found at another address.
+            guard !Task.isCancelled, account?.token == asked.token else { return }
+            switch answer.map({ readServerSearch(asked.kind, $0.data, status: $0.status) }) ?? .failure(.other("Could not reach \(host).")) {
             case .success(let found):
                 results = found.artists.map { .place(ServerPlace(kind: .artist, id: $0.id, title: $0.name), hint: "Artist", cover: nil) }
                     + found.albums.map { .place(ServerPlace(kind: .album, id: $0.id, title: $0.name), hint: "Album", cover: $0.cover) }
@@ -329,7 +485,7 @@ final class MusicServer {
                 searchNote = results.isEmpty ? "Nothing on the server matches." : ""
             case .failure(let failure):
                 results = []
-                searchNote = Self.explain(failure, status: (answer?.1 as? HTTPURLResponse)?.statusCode ?? 0)
+                searchNote = Self.explain(failure, status: answer?.status ?? 0)
             }
             searching = false
         }
@@ -365,8 +521,7 @@ final class MusicServer {
 
     /// Tells the server a song was heard, so its Recently Played and Most Played lists stay true.
     func scrobble(_ song: ServerSong) {
-        guard let account, let url = serverRequestURL(account, "scrobble", [("id", song.id), ("submission", "true")]) else { return }
-        Task { _ = try? await session.data(from: url) }
+        Task { _ = await ask(.played(song.id)) }
     }
 
     /// A cover from the server: ready, on its way, or not there. Once fetched it is kept on the
@@ -505,6 +660,7 @@ private enum ServerKeychain {
     }
 
     static func load() -> ServerAccount? {
+        EarlierInstallation.forgotten
         var find = query
         find[kSecReturnData as String] = true
         find[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -543,7 +699,7 @@ struct ServerSetupSheet: View {
                 } header: {
                     Text("Server address")
                 } footer: {
-                    Text("Navidrome, or any server that speaks the Subsonic API. The address has to start with https.")
+                    Text("Jellyfin, Navidrome, or any server that speaks the Subsonic API. The address has to start with https.")
                 }
                 Section {
                     TextField("Name", text: $user)
@@ -565,9 +721,26 @@ struct ServerSetupSheet: View {
                 }
                 Section {
                     Button(model.server.signingIn ? "Signing in…" : "Sign in", action: connect)
-                        .disabled(model.server.signingIn || address.trimmingCharacters(in: .whitespaces).isEmpty || user.isEmpty || password.isEmpty)
+                        .disabled(model.server.signingIn || address.trimmingCharacters(in: .whitespaces).isEmpty || user.isEmpty)
                 } footer: {
                     Text(model.server.note)
+                }
+                if model.server.plexChoices.isEmpty {
+                    Section {
+                        Button("Sign in with Plex") { model.server.connectPlex() }
+                            .disabled(model.server.signingIn)
+                    } header: {
+                        Text("Or")
+                    } footer: {
+                        Text("Your browser opens Plex's own page. 1Pod then plays from your Plex server.")
+                    }
+                } else {
+                    Section("Your Plex servers") {
+                        ForEach(model.server.plexChoices) { choice in
+                            Button(choice.name) { model.server.choosePlex(choice) }
+                                .disabled(model.server.signingIn)
+                        }
+                    }
                 }
             }
             .navigationTitle("Music server")
@@ -582,7 +755,6 @@ struct ServerSetupSheet: View {
             }
         }
         .presentationDetents([.large])
-        .onAppear { field = .address }
         .onChange(of: model.server.account) { _, account in
             if account != nil {
                 password = ""
@@ -598,7 +770,7 @@ struct ServerSetupSheet: View {
 
 // MARK: Lyrics
 
-/// Lyrics from a Lyrica server the listener runs: Settings › Labs › Lyrics. A song's artist and
+/// Lyrics from a Lyrica server the listener runs: Settings › Advanced › Lyrics. A song's artist and
 /// title go to that one server over HTTPS, and nothing else does: only when the listener opens
 /// the song's lyrics, and for the song after it in the list, so a change of song finds its words
 /// ready. Answers are kept in the app's caches by track id; "none" is believed for a day.
