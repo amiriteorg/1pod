@@ -614,6 +614,10 @@ class AppModel(context: Context) {
             return tracksMemo?.copies ?: SongCopies.none
         }
 
+    /** The same among the listener's own, whichever collection is on screen. */
+    private val ownedCopies: SongCopies
+        get() = if (navigation.collection == CollectionKind.owned) songCopies else SongCopies(owned.filter { !podcasts.holds(it.id) && !it.isAudiobook })
+
     /** All owned audiobook tracks: imported `.m4b` files, `Audiobooks/` folders, and the phone's own books. */
     val audiobookTracks: List<Track>
         get() {
@@ -2606,6 +2610,7 @@ class AppModel(context: Context) {
             for (track in shown) {
                 for (copy in songCopies.copies(track)) if (deletable(copy) && ids.add(copy.id)) doomed.add(copy)
             }
+        val songCopies = ownedCopies
         } else {
             val stays = HashMap<TrackID, TrackID>()
             for (track in shown) songCopies.copies(track).firstOrNull { it.id !in ids }?.let { stays[track.id] = it.id }

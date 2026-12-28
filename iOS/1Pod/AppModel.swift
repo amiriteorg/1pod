@@ -309,6 +309,11 @@ final class AppModel {
         return tracksMemo?.copies ?? .none
     }
 
+    /// The same among the listener's own, whichever collection is on screen.
+    private var ownedCopies: SongCopies {
+        navigation.collection == .owned ? songCopies : SongCopies(owned.filter { !podcasts.holds($0.id) && !$0.isAudiobook })
+    }
+
     /// All owned audiobook tracks (imported `.m4b` files, `Audiobooks/` folders, and iTunes audiobooks).
     var audiobookTracks: [Track] {
         let files = owned.filter { !podcasts.holds($0.id) && $0.isAudiobook }
@@ -2386,6 +2391,7 @@ final class AppModel {
             for track in shown {
                 for copy in songCopies.copies(of: track) where deletable(copy) && ids.insert(copy.id).inserted { doomed.append(copy) }
             }
+        let songCopies = ownedCopies
         } else {
             var stays: [TrackID: TrackID] = [:]
             for track in shown {
