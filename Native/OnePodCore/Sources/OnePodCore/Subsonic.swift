@@ -8,18 +8,45 @@ import CryptoKit
 // one place that sends a request, and it sends them to that one server.
 
 /// An account on the server. The password is not kept. What is kept is what the API asks for
-/// in its place: a salt, and the MD5 of the password followed by the salt.
+/// in its place: for Subsonic a salt, and the MD5 of the password followed by the salt; for
+/// Jellyfin and Plex the key the server gave at sign-in.
 public struct ServerAccount: Equatable, Codable, Sendable {
+    public var kind: ServerKind
     public var server: URL
     public var user: String
     public var token: String
     public var salt: String
+    /// The account's id on Jellyfin, or the server's own id on Plex.
+    public var userID: String?
+    /// The made-up id this app goes by on a Jellyfin or Plex server.
+    public var device: String?
+    /// Every address a Plex server can be reached at. `server` is the one in use.
+    public var addresses: [URL]?
 
-    public init(server: URL, user: String, token: String, salt: String) {
+    public init(kind: ServerKind = .subsonic, server: URL, user: String, token: String, salt: String, userID: String? = nil, device: String? = nil, addresses: [URL]? = nil) {
+        self.kind = kind
         self.server = server
         self.user = user
         self.token = token
         self.salt = salt
+        self.userID = userID
+        self.device = device
+        self.addresses = addresses
+    }
+
+    private enum CodingKeys: String, CodingKey { case kind, server, user, token, salt, userID, device, addresses }
+
+    /// An account kept before there were other kinds is a Subsonic one.
+    public init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try box.decodeIfPresent(ServerKind.self, forKey: .kind) ?? .subsonic
+        server = try box.decode(URL.self, forKey: .server)
+        user = try box.decode(String.self, forKey: .user)
+        token = try box.decode(String.self, forKey: .token)
+        salt = try box.decode(String.self, forKey: .salt)
+        userID = try box.decodeIfPresent(String.self, forKey: .userID)
+        device = try box.decodeIfPresent(String.self, forKey: .device)
+        addresses = try box.decodeIfPresent([URL].self, forKey: .addresses)
     }
 
     /// Works out the token from a password, which is then let go.
@@ -53,7 +80,7 @@ public func musicServerURL(_ typed: String) -> URL? {
     var path = parts.path
     while path.hasSuffix("/") { path.removeLast() }
     // The address bar of the server's own web player ends in one of these.
-    for tail in ["/app", "/rest", "/login"] where path.lowercased().hasSuffix(tail) {
+    for tail in ["/web/index.html", "/web", "/app", "/rest", "/login"] where path.lowercased().hasSuffix(tail) {
         path = String(path.dropLast(tail.count))
     }
     while path.hasSuffix("/") { path.removeLast() }
@@ -83,11 +110,21 @@ public func serverRequestURL(_ account: ServerAccount, _ view: String, _ items: 
 
 /// The song's own file, as it sits on the server, not a re-encoded copy.
 public func serverSongURL(_ account: ServerAccount, song: ServerSong) -> URL? {
-    serverRequestURL(account, "stream", [("id", song.id), ("format", "raw")], json: false)
+    switch account.kind {
+    case .subsonic: break
+    case .jellyfin: return jellyfinSongURL(account, song: song)
+    case .plex: return plexSongURL(account, song: song)
+    }
+    return serverRequestURL(account, "stream", [("id", song.id), ("format", "raw")], json: false)
 }
 
 public func serverCoverURL(_ account: ServerAccount, cover: String, size: Int = 600) -> URL? {
     guard !cover.isEmpty else { return nil }
+    switch account.kind {
+    case .subsonic: break
+    case .jellyfin: return jellyfinCoverURL(account, cover: cover, size: max(64, min(size, 1500)))
+    case .plex: return plexCoverURL(account, cover: cover, size: max(64, min(size, 1500)))
+    }
     return serverRequestURL(account, "getCoverArt", [("id", cover), ("size", String(max(64, min(size, 1500))))], json: false)
 }
 
@@ -122,6 +159,8 @@ public struct ServerSong: Equatable, Sendable, Identifiable {
     public var byteLength: Int64
     public var cover: String?
     public var genre: String? = nil
+    /// Where the song's file is on a Plex server, which is not worked out from its id.
+    public var file: String? = nil
 
     public var format: AudioFormat { AudioFormat.from(extension: suffix) ?? .mp3 }
 }
@@ -447,18 +486,21 @@ public func parseServerPlaylist(_ data: Data) -> Result<[ServerSong], ServerFail
 
 /// An internet radio station on the server's list. It plays from the station's own address, not
 /// from the server, so nothing about the account goes with the request.
-public struct ServerStation: Equatable, Sendable, Identifiable {
+public struct ServerStation: Equatable, Codable, Sendable, Identifiable {
     public var id: String
     public var name: String
     /// The address as the server has it, which can be anything.
     public var address: String
     public var cover: String?
+    /// Two letters, where the directory says it.
+    public var country: String?
 
-    public init(id: String, name: String, address: String, cover: String? = nil) {
+    public init(id: String, name: String, address: String, cover: String? = nil, country: String? = nil) {
         self.id = id
         self.name = name
         self.address = address
         self.cover = cover
+        self.country = country
     }
 
     public var host: String { URL(string: address)?.host ?? "" }
