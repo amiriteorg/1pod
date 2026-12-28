@@ -150,6 +150,20 @@ public func resumePlace(in book: Audiobook, bookmark: AudiobookBookmark?) -> Boo
     return book.tracks.indices.contains(part + 1) ? BookPlace(part: part + 1, position: 0) : nil
 }
 
+/// The books as the Audiobooks page lists them: those being read first, the one read last on top,
+/// then those not begun, then the finished ones, each in the order given.
+public func booksByUse(_ books: [Audiobook], bookmarks: AudiobookBookmarks) -> [Audiobook] {
+    func going(_ book: Audiobook) -> Int64? {
+        guard let mark = bookmarks[book.key.storageKey], resumePlace(in: book, bookmark: mark) != nil else { return nil }
+        return mark.updatedAtMillis
+    }
+    func done(_ book: Audiobook) -> Bool { bookmarks[book.key.storageKey]?.finished == true }
+    let begun = books.enumerated().compactMap { place, book in going(book).map { (at: $0, place: place, book: book) } }
+        .sorted { $0.at != $1.at ? $0.at > $1.at : $0.place < $1.place }.map(\.book)
+    let rest = books.filter { going($0) == nil }
+    return begun + rest.filter { !done($0) } + rest.filter(done)
+}
+
 /// Groups audiobook tracks into books. Single-file `.m4b` tracks with generic album names
 /// use their own title as the book title; multi-file folders stay together under their album
 /// or folder name, ordered by disc, track number, and path.

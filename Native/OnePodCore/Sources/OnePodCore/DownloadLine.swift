@@ -84,6 +84,14 @@ public struct DownloadLine<Job: Sendable>: Sendable {
         return started
     }
 
+    /// Takes one download out of the line, as cancelling it does. Hands back the one that was running
+    /// under that key, to be stopped, and those that run in its place, to be started.
+    public mutating func leave(_ key: String) -> (stopped: Entry?, started: [Entry]) {
+        if let entry = running.first(where: { $0.key == key }) { return (entry, finish(entry.ticket)) }
+        waiting.removeAll { $0.key == key }
+        return (nil, [])
+    }
+
     /// Empties the line, as signing out does. Hands back the ones that were running, to be stopped.
     @discardableResult
     public mutating func clear() -> [Entry] {

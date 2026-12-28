@@ -207,6 +207,22 @@ final class AudiobookTests: XCTestCase {
         XCTAssertEqual(formatBookClock(43389), "12:03:09")
     }
 
+    func testBooksBeingReadComeFirstAndFinishedOnesLast() {
+        func book(_ name: String) -> Audiobook {
+            Audiobook(key: BookKey(author: "A", title: name), title: name, author: "A", tracks: [sampleTrack(id: name + "1"), sampleTrack(id: name + "2")])
+        }
+        let books = ["Ark", "Bay", "Cove", "Dune", "Eel"].map(book)
+        func mark(_ name: String, _ position: TimeInterval, at: Int64, done: Bool = false) -> AudiobookBookmark {
+            AudiobookBookmark(trackID: TrackID(rawValue: name + "1")!, position: position, duration: 100, updatedAtMillis: at, finished: done)
+        }
+        let marks = [
+            books[0].key.storageKey: mark("Ark", 0, at: 9, done: true), books[1].key.storageKey: mark("Bay", 40, at: 5),
+            books[3].key.storageKey: mark("Dune", 40, at: 8), books[4].key.storageKey: mark("Eel", 0, at: 9),
+        ]
+        XCTAssertEqual(booksByUse(books, bookmarks: marks).map(\.title), ["Dune", "Bay", "Cove", "Eel", "Ark"])
+        XCTAssertEqual(booksByUse(books, bookmarks: [:]).map(\.title), books.map(\.title))
+    }
+
     func testMultiAlbumArtistAndMusicHierarchyNavigation() {
         let a1 = sampleTrack(id: "a1", title: "Track 1", album: "Bitches Brew", artist: "Miles Davis")
         let a2 = sampleTrack(id: "a2", title: "Track 2", album: "Kind of Blue", artist: "Miles Davis")

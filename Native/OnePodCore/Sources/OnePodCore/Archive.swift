@@ -159,11 +159,15 @@ public func parseArchiveFiles(_ data: Data, shelf: ArchiveShelf) -> [ArchiveFile
     return []
 }
 
+/// A recording as a song that streams, so it can be heard before it is kept.
+public func archiveSong(_ item: ArchiveItem, _ file: ArchiveFile, shelf: ArchiveShelf) -> ServerSong {
+    ServerSong(id: "archive/\(item.id)/\(file.name)", title: file.title, artist: item.creator.isEmpty ? shelf.title : item.creator, album: item.title, albumArtist: "",
+               track: file.number, disc: 1, seconds: file.seconds, suffix: "mp3", byteLength: file.byteLength)
+}
+
 /// Where a recording is filed in the library. A book goes under Audiobooks, which makes it one.
 public func archiveLibraryPath(_ item: ArchiveItem, _ file: ArchiveFile, shelf: ArchiveShelf) -> String {
-    let song = ServerSong(id: file.name, title: file.title, artist: item.creator.isEmpty ? shelf.title : item.creator, album: item.title, albumArtist: "",
-                          track: file.number, disc: 1, seconds: file.seconds, suffix: "mp3", byteLength: file.byteLength)
-    return (shelf == .books ? "Audiobooks/" : "") + serverLibraryPath(song)
+    (shelf == .books ? "Audiobooks/" : "") + serverLibraryPath(archiveSong(item, file, shelf: shelf))
 }
 
 /// The names a recording is kept under. They come from the item, not from the file, so that every

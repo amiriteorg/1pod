@@ -90,4 +90,22 @@ final class DownloadLineTests: XCTestCase {
         XCTAssertEqual(line.hint("album/1"), "…")
         XCTAssertEqual(line.hint("album/3"), "Waiting")
     }
+
+    func testCancellingOneTakesItOutAndTheNextRuns() throws {
+        var line = DownloadLine<String>(lanes: 2)
+        for name in ["a", "b", "c", "d"] { _ = line.add(name, name) }
+        XCTAssertNil(line.leave("d").stopped, "one that waits has nothing to stop")
+        XCTAssertFalse(line.contains("d"))
+        let left = line.leave("a")
+        XCTAssertEqual(left.stopped?.key, "a")
+        XCTAssertEqual(left.started.map(\.key), ["c"])
+        XCTAssertEqual(line.running.map(\.key), ["b", "c"])
+        XCTAssertTrue(line.leave("nothing").started.isEmpty)
+        guard case .started = line.add("a", "a") else {
+            // Both lanes are taken, so it waits; it can be asked for again.
+            XCTAssertTrue(line.isWaiting("a"))
+            return
+        }
+        XCTFail("both lanes are taken")
+    }
 }
