@@ -163,7 +163,7 @@ That answer is correct as long as the app has no server of ours, no analytics SD
 
 **Tracking:** No.
 
-`iOS/1Pod/PrivacyInfo.xcprivacy` declares no tracking, no collected data, and the two required-reason APIs the app touches: file timestamps (for the files the user picks and the app's own files) and system boot time (to time the gap between wheel steps).
+`iOS/1Pod/PrivacyInfo.xcprivacy` declares no tracking, no collected data, and the four required-reason APIs the app touches: file timestamps (for the files the user picks and the app's own files), system boot time (to time the gap between wheel steps), disk space (to show what is free in Settings › Storage) and user defaults (to remember which files in the 1Pod folder nothing could be made of). The last two came with 1.6. App Store Connect does not take a build that leaves one out.
 
 **Export compliance:** `ITSAppUsesNonExemptEncryption` is `NO` in Info.plist. The app uses only the system's HTTPS.
 
