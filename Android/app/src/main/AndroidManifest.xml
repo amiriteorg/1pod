@@ -1,9 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- The network is used only when the listener asks: their Nextcloud, their music server, a
-         podcast, or Online lookup once it is switched on. See AGENTS.md. -->
+    <!-- The network is used only when the listener asks: a podcast, a radio station, LibriVox and
+         free music, a link they add, their own servers, or Online lookup once it is switched on.
+         See AGENTS.md. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- New episodes are fetched by themselves only over a network that is not paid for by the
+         megabyte, so the kind of network is asked for. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- The phone's own music library, read only after the listener connects it. -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission
@@ -33,7 +37,45 @@
             android:launchMode="singleTask"
             android:screenOrientation="portrait"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode|density"
-            android:windowSoftInputMode="adjustNothing" />
+            android:windowSoftInputMode="adjustNothing">
+            <!-- Songs, playlists and lists of podcasts opened with 1Pod from another app. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:mimeType="audio/*" />
+                <data android:mimeType="application/ogg" />
+                <data android:mimeType="application/x-flac" />
+                <data android:mimeType="application/x-mpegurl" />
+                <data android:mimeType="application/vnd.apple.mpegurl" />
+                <data android:mimeType="text/x-opml" />
+                <data android:mimeType="text/xml" />
+                <data android:mimeType="application/xml" />
+            </intent-filter>
+            <!-- The same, shared to 1Pod. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="audio/*" />
+                <data android:mimeType="application/ogg" />
+                <data android:mimeType="application/x-flac" />
+                <data android:mimeType="application/x-mpegurl" />
+                <data android:mimeType="application/vnd.apple.mpegurl" />
+                <data android:mimeType="text/x-opml" />
+                <data android:mimeType="text/xml" />
+                <data android:mimeType="application/xml" />
+            </intent-filter>
+            <!-- Links to a podcast's feed. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="feed" />
+                <data android:scheme="pcast" />
+                <data android:scheme="itpc" />
+            </intent-filter>
+        </activity>
 
         <!-- Where the icons lead: it opens the player in a task of its own and goes. The player's
              task is never started by an icon's alias, so switching the icon leaves it open. -->

@@ -30,7 +30,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.zIndex
 import app.onepod.core.Album
-import app.onepod.core.AudiobookSpeed
+import app.onepod.core.ArchiveShelf
 import app.onepod.core.NavCommand
 import app.onepod.core.RepeatMode
 import app.onepod.core.ShuffleMode
@@ -326,8 +326,23 @@ val Page.screen: String
         is Page.MediaPlaylist -> "media-playlist/${ref.id}"
         is Page.Icons -> "icons"
         is Page.Equalizer -> "equalizer"
-        is Page.Labs -> "labs"
+        is Page.SettingsGroup -> "settings/${group.name}"
+        is Page.Accounts -> "accounts"
+        is Page.Storage -> "storage"
+        is Page.StoragePart -> "storage/${part.name}"
+        is Page.Advanced -> "advanced"
         is Page.Watch -> "watch"
+        is Page.LatestEpisodes -> "podcasts-latest"
+        is Page.PodcastMenu -> "podcast-menu/${show.feed}"
+        is Page.EpisodeMenu -> "episode-menu/$episode"
+        is Page.Radio -> "radio"
+        is Page.RadioGenres -> "radio-genres"
+        is Page.RadioList -> "radio/${list.title}"
+        is Page.RadioSearch -> "radio-search"
+        is Page.Archive -> "archive/${shelf.name}"
+        is Page.ArchiveSearch -> "archive-search/${shelf.name}"
+        is Page.ArchiveItem -> "archive-item/${item.id}"
+        is Page.BookServer -> "book-server/${place.key}"
         is Page.NowPlaying -> "now"
     }
 
@@ -374,6 +389,10 @@ private class HeldHalfSecond(base: ViewConfiguration) : ViewConfiguration by bas
 sealed interface CoverRef {
     data class Server(val id: String?) : CoverRef
     data class Track(val id: TrackID) : CoverRef
+
+    /** An item on the Internet Archive, and one on the listener's Audiobookshelf. */
+    data class Archive(val id: String) : CoverRef
+    data class Shelf(val id: String) : CoverRef
 }
 
 /** One line of a list on the LCD. `hint` of "›" draws the chevron for a row that opens something. */
@@ -1267,15 +1286,49 @@ private fun Screen(model: AppModel, page: Page, m: LCDMetrics, windows: HashMap<
                     onQueryTap = { model.wantsKeyboard = true },
                     onPick = { model.pickSearchResult(it) },
                 )
+                is Page.RadioSearch -> SearchScreen(
+                    metrics = m,
+                    accent = accent,
+                    placeholder = "Search stations",
+                    query = model.radio.query,
+                    keyIndex = model.radio.keyIndex,
+                    index = page.index,
+                    results = model.radioSearchRows,
+                    note = when {
+                        model.radio.searching -> "Searching…"
+                        model.radio.searchNote.isEmpty() -> "Name or kind of station.\nTurn the wheel to pick letters."
+                        else -> model.radio.searchNote
+                    },
+                    onQueryTap = { model.wantsKeyboard = true },
+                    onPick = { model.pickSearchResult(it) },
+                )
+                is Page.ArchiveSearch -> SearchScreen(
+                    metrics = m,
+                    accent = accent,
+                    placeholder = if (page.shelf == ArchiveShelf.books) "Search LibriVox" else "Search free music",
+                    query = model.archive.query,
+                    keyIndex = model.archive.keyIndex,
+                    index = page.index,
+                    results = model.archiveSearchRows,
+                    note = when {
+                        model.archive.searching -> "Searching…"
+                        model.archive.searchNote.isEmpty() ->
+                            (if (page.shelf == ArchiveShelf.books) "Title or author." else "Band, album or place.") + "\nTurn the wheel to pick letters."
+                        else -> model.archive.searchNote
+                    },
+                    drawn = { model.drawn(it) },
+                    onQueryTap = { model.wantsKeyboard = true },
+                    onPick = { model.pickSearchResult(it) },
+                )
                 is Page.Search -> SearchScreen(
                     metrics = m,
                     accent = accent,
-                    placeholder = "Search songs",
+                    placeholder = "Search your library",
                     query = model.songQuery,
                     keyIndex = model.songKey,
                     index = page.index,
-                    results = model.songResults.map { LCDRow(title = it.title, hint = shownArtist(it.artist)) },
-                    note = if (isBlankSpaces(model.songQuery)) "Title, artist, album or folder.\nTurn the wheel to pick letters." else "Nothing matches.",
+                    results = model.searchRows,
+                    note = if (isBlankSpaces(model.songQuery)) "Song, artist, album, book or episode.\nTurn the wheel to pick letters." else "Nothing matches.",
                     onQueryTap = { model.wantsKeyboard = true },
                     onPick = { model.pickSearchResult(it) },
                 )
@@ -1490,7 +1543,7 @@ private fun NowPlaying(model: AppModel, m: LCDMetrics, seek: Boolean) {
 }
 
 /**
- * Now Playing's lyrics, the step after the stars when Labs › Lyrics is on. Timed lines follow the
+ * Now Playing's lyrics, the step after the stars when Settings › Advanced › Lyrics is on. Timed lines follow the
  * song, the line being sung highlighted as a menu row is. Plain lines are scrolled by the wheel,
  * and so are timed ones, which go back to following the song when the wheel stops.
  */
@@ -1630,9 +1683,7 @@ private fun LyricsLines(model: AppModel, track: Track, lyrics: Lyrics, m: LCDMet
 
 private fun formatBadge(model: AppModel, track: Track): String {
     if (track.id.isRadio) return "LIVE"
-    val speed = model.navigation.settings.audiobookSpeed
-    if (track.isAudiobook && speed != AudiobookSpeed.x1_0) return "${track.format.label} · ${speed.title}"
-    return track.format.label
+    return track.format.label + (model.speedBadge(track)?.let { " · $it" } ?: "")
 }
 
 private fun position(model: AppModel, track: Track): Int {
