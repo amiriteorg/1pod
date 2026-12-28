@@ -301,7 +301,7 @@ class MoreContentTests {
         fun file(id: String, album: String, bytes: Long, folder: String = "Music"): Track =
             sampleTrack(id = id, title = id, album = album).copy(byteLength = bytes, relativePath = "$folder/$album/$id.mp3")
         val tracks = listOf(file("s1", "Small", 10), file("b1", "Big", 500), file("b2", "Big", 600), file("e1", "Show", 5), file("k1", "Book", 7, folder = "Audiobooks"))
-        val show: (Track) -> String? = { if (it.id.rawValue == "e1") "My Show" else null }
+        val show: (Track) -> PodcastRef? = { if (it.id.rawValue == "e1") PodcastRef("https://a.org/f", "My Show") else null }
         assertEquals(listOf("Big", "Small"), storageShares(StoragePart.music, tracks, show).map { it.title })
         assertEquals(1100L, storageShares(StoragePart.music, tracks, show).firstOrNull()?.bytes)
         assertEquals(listOf("My Show"), storageShares(StoragePart.podcasts, tracks, show).map { it.title })
@@ -315,5 +315,22 @@ class MoreContentTests {
         val lists = UserPlaylists(onTheGo = listOf("y", "z"), lists = listOf(UserPlaylist(id = "p", name = "P", items = listOf("z", "y", "y")))).replace(SongCopies(twice).listedAs)
         assertEquals(listOf("x", "z"), lists.onTheGo)
         assertEquals(listOf("z", "x", "x"), lists.lists[0].items)
+    }
+
+    @Test fun testTwoShowsOfOneNameAreTwoRowsInStorage() {
+        val tracks = listOf(sampleTrack(id = "a1"), sampleTrack(id = "b1"), sampleTrack(id = "a2"))
+        val shares = storageShares(StoragePart.podcasts, tracks) { PodcastRef("https://${it.id.rawValue.take(1)}.org/f", "News") }
+        assertEquals(listOf("News", "News"), shares.map { it.title })
+        assertEquals(listOf(listOf("a1", "a2"), listOf("b1")), shares.map { share -> share.tracks.map { it.id.rawValue } })
+    }
+
+    /**
+     * Files without tags share their names, "Track 01" of an unknown album. Only one of the same
+     * size is a copy that can go.
+     */
+    @Test fun testRecordingsThatOnlyShareTheirNamesAreNotSpare() {
+        fun file(id: String, bytes: Long): Track = sampleTrack(id = id, title = "Track 01", album = "Unknown album").copy(byteLength = bytes)
+        assertEquals(emptyList(), spareCopies(listOf(file("a", 4000), file("b", 6000))).map { it.id.rawValue })
+        assertEquals(1, spareCopies(listOf(file("a", 4000), file("b", 4000), file("c", 6000))).size)
     }
 }

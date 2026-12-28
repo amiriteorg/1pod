@@ -37,8 +37,8 @@ public func storedBytes(_ tracks: [Track]) -> Int64 {
 }
 
 /// The app's own files of one part, grouped as they are listed, the largest first. Songs of the
-/// phone's own library are not the app's to remove. `show` names the show an episode is from.
-public func storageShares(_ part: StoragePart, tracks: [Track], show: (Track) -> String?) -> [StorageShare] {
+/// phone's own library are not the app's to remove. `show` is the show an episode is from.
+public func storageShares(_ part: StoragePart, tracks: [Track], show: (Track) -> PodcastRef?) -> [StorageShare] {
     let own = tracks.filter { $0.collection == .owned && !$0.id.isFromMediaLibrary }
     let shares: [StorageShare]
     switch part {
@@ -47,23 +47,26 @@ public func storageShares(_ part: StoragePart, tracks: [Track], show: (Track) ->
     case .books:
         shares = groupAudiobooks(own.filter { $0.isAudiobook && show($0) == nil }).map { StorageShare(title: $0.title, tracks: $0.tracks) }
     case .podcasts:
-        var order: [String] = []
+        // By its feed: two shows can have one name.
+        var order: [PodcastRef] = []
         var byShow: [String: [Track]] = [:]
         for track in own {
-            guard let name = show(track) else { continue }
-            if byShow[name] == nil { order.append(name) }
-            byShow[name, default: []].append(track)
+            guard let show = show(track) else { continue }
+            if byShow[show.feed] == nil { order.append(show) }
+            byShow[show.feed, default: []].append(track)
         }
-        shares = order.map { StorageShare(title: $0, tracks: byShow[$0] ?? []) }
+        shares = order.map { StorageShare(title: $0.title, tracks: byShow[$0.feed] ?? []) }
     }
     return shares.enumerated().sorted { $0.element.bytes != $1.element.bytes ? $0.element.bytes > $1.element.bytes : $0.offset < $1.offset }.map(\.element)
 }
 
-/// The spare copies of songs held more than once. The one the menus list is kept.
+/// The spare copies of songs held more than once. The one the menus list is kept. Files without
+/// tags can share a name and be different recordings, so only one of the same size is a copy here.
 public func spareCopies(_ tracks: [Track]) -> [Track] {
     let own = tracks.filter { $0.collection == .owned && !$0.id.isFromMediaLibrary && $0.available && !$0.isAudiobook }
     let copies = SongCopies(own)
-    return own.filter { copies.listedAs[$0.id] != nil }
+    let sizes = Dictionary(own.map { ($0.id, $0.byteLength) }, uniquingKeysWith: { first, _ in first })
+    return own.filter { track in copies.listedAs[track.id].map { sizes[$0] == track.byteLength } ?? false }
 }
 
 /// "1.2 GB", "340 MB", "12 KB": short, for the end of a row.

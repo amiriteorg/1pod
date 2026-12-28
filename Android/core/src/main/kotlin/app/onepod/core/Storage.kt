@@ -24,28 +24,33 @@ fun storedBytes(tracks: List<Track>): Long = tracks.fold(0L) { sum, track ->
 
 /**
  * The app's own files of one part, grouped as they are listed, the largest first. Songs of the
- * phone's own library are not the app's to remove. `show` names the show an episode is from.
+ * phone's own library are not the app's to remove. `show` is the show an episode is from.
  */
-fun storageShares(part: StoragePart, tracks: List<Track>, show: (Track) -> String?): List<StorageShare> {
+fun storageShares(part: StoragePart, tracks: List<Track>, show: (Track) -> PodcastRef?): List<StorageShare> {
     val own = tracks.filter { it.collection == CollectionKind.owned && !it.id.isFromPhoneLibrary }
     val shares = when (part) {
         StoragePart.music -> groupAlbums(own.filter { !it.isAudiobook && show(it) == null }).map { StorageShare(it.title, it.tracks) }
         StoragePart.books -> groupAudiobooks(own.filter { it.isAudiobook && show(it) == null }).map { StorageShare(it.title, it.tracks) }
         StoragePart.podcasts -> {
-            val byShow = LinkedHashMap<String, MutableList<Track>>()
-            for (track in own) show(track)?.let { byShow.getOrPut(it) { mutableListOf() } += track }
-            byShow.map { (name, episodes) -> StorageShare(name, episodes) }
+            // By its feed: two shows can have one name.
+            val byShow = LinkedHashMap<String, Pair<String, MutableList<Track>>>()
+            for (track in own) show(track)?.let { byShow.getOrPut(it.feed) { it.title to mutableListOf() }.second += track }
+            byShow.values.map { (name, episodes) -> StorageShare(name, episodes) }
         }
     }
     // A stable sort: those of one size stay in the order they are listed.
     return shares.sortedByDescending { it.bytes }
 }
 
-/** The spare copies of songs held more than once. The one the menus list is kept. */
+/**
+ * The spare copies of songs held more than once. The one the menus list is kept. Files without
+ * tags can share a name and be different recordings, so only one of the same size is a copy here.
+ */
 fun spareCopies(tracks: List<Track>): List<Track> {
     val own = tracks.filter { it.collection == CollectionKind.owned && !it.id.isFromPhoneLibrary && it.available && !it.isAudiobook }
     val copies = SongCopies(own)
-    return own.filter { it.id in copies.listedAs }
+    val sizes = own.associate { it.id to it.byteLength }
+    return own.filter { track -> copies.listedAs[track.id]?.let { sizes[it] == track.byteLength } == true }
 }
 
 /** "1.2 GB", "340 MB", "12 KB": short, for the end of a row. */

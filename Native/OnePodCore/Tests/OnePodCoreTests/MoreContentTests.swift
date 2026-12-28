@@ -272,7 +272,7 @@ final class MoreContentTests: XCTestCase {
             return track
         }
         let tracks = [file("s1", "Small", 10), file("b1", "Big", 500), file("b2", "Big", 600), file("e1", "Show", 5), file("k1", "Book", 7, folder: "Audiobooks")]
-        let show: (Track) -> String? = { $0.id.rawValue == "e1" ? "My Show" : nil }
+        let show: (Track) -> PodcastRef? = { $0.id.rawValue == "e1" ? PodcastRef(feed: "https://a.org/f", title: "My Show") : nil }
         XCTAssertEqual(storageShares(.music, tracks: tracks, show: show).map(\.title), ["Big", "Small"])
         XCTAssertEqual(storageShares(.music, tracks: tracks, show: show).first?.bytes, 1100)
         XCTAssertEqual(storageShares(.podcasts, tracks: tracks, show: show).map(\.title), ["My Show"])
@@ -286,5 +286,24 @@ final class MoreContentTests: XCTestCase {
         lists.replace(SongCopies(twice).listedAs)
         XCTAssertEqual(lists.onTheGo, ["x", "z"])
         XCTAssertEqual(lists.lists[0].items, ["z", "x", "x"])
+    }
+
+    func testTwoShowsOfOneNameAreTwoRowsInStorage() {
+        let tracks = [sampleTrack(id: "a1"), sampleTrack(id: "b1"), sampleTrack(id: "a2")]
+        let shares = storageShares(.podcasts, tracks: tracks) { PodcastRef(feed: "https://\($0.id.rawValue.prefix(1)).org/f", title: "News") }
+        XCTAssertEqual(shares.map(\.title), ["News", "News"])
+        XCTAssertEqual(shares.map { $0.tracks.map(\.id.rawValue) }, [["a1", "a2"], ["b1"]])
+    }
+
+    /// Files without tags share their names, "Track 01" of an unknown album. Only one of the same
+    /// size is a copy that can go.
+    func testRecordingsThatOnlyShareTheirNamesAreNotSpare() {
+        func file(_ id: String, _ bytes: Int64) -> Track {
+            var track = sampleTrack(id: id, title: "Track 01", album: "Unknown album")
+            track.byteLength = bytes
+            return track
+        }
+        XCTAssertEqual(spareCopies([file("a", 4000), file("b", 6000)]).map(\.id.rawValue), [])
+        XCTAssertEqual(spareCopies([file("a", 4000), file("b", 4000), file("c", 6000)]).count, 1)
     }
 }

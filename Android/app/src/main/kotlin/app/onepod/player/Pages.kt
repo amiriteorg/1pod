@@ -3,6 +3,7 @@ package app.onepod.player
 import android.net.Uri
 import app.onepod.core.ListenState
 import app.onepod.core.Page
+import app.onepod.core.PodcastRef
 import app.onepod.core.ServerKind
 import app.onepod.core.ServerPlace
 import app.onepod.core.ShelfPlace
@@ -116,7 +117,7 @@ internal fun AppModel.saveExport(to: Uri?) {
 // MARK: Storage
 
 private fun AppModel.shares(part: StoragePart): List<StorageShare> =
-    storageShares(part, owned) { track -> podcasts.label(track.id)?.let { it.show?.title ?: "Podcast" } }
+    storageShares(part, owned) { track -> podcasts.show(of = track.id)?.let { PodcastRef(it, podcasts.label(track.id)?.show?.title ?: "Podcast") } }
 
 /** Settings › Storage: what takes up the phone, then what could go. */
 private fun AppModel.storageRows(): List<PageRow> {

@@ -105,7 +105,9 @@ extension AppModel {
     // MARK: Storage
 
     private func shares(_ part: StoragePart) -> [StorageShare] {
-        storageShares(part, tracks: owned) { self.podcasts.label(for: $0.id).map { $0.show?.title ?? "Podcast" } }
+        storageShares(part, tracks: owned) { track in
+            self.podcasts.show(of: track.id).map { PodcastRef(feed: $0, title: self.podcasts.label(for: track.id)?.show?.title ?? "Podcast") }
+        }
     }
 
     /// Settings › Storage: what takes up the phone, then what could go.
