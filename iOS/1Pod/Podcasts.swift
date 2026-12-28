@@ -314,7 +314,6 @@ final class PodcastLibrary {
         refreshed[show.feed] = nil
         failed.remove(show.feed)
         locked.remove(show.feed)
-        if logins.removeValue(forKey: show.feed) != nil { loginItem.save(logins) }
         kept[show.feed] = nil
         try? FileManager.default.removeItem(at: coverFile(show.feed))
         save()
@@ -535,6 +534,15 @@ final class PodcastLibrary {
         let kept = heldFeeds
         let listed = Set(kept.flatMap { (episodes[$0] ?? []).map(\.id) })
         let saved = Saved(
+        // The name and password of a private one go with the last of it.
+        let done = logins.keys.filter { !kept.contains($0) }
+        if !done.isEmpty {
+            for feed in done {
+                logins[feed] = nil
+                refreshed[feed] = nil
+            }
+            loginItem.save(logins)
+        }
             subscriptions: subscriptions,
             episodes: episodes.filter { kept.contains($0.key) },
             owned: owned,

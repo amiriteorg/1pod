@@ -405,10 +405,6 @@ class PodcastLibrary internal constructor(
         refreshed.remove(show.feed)
         failed = failed - show.feed
         locked = locked - show.feed
-        if (show.feed in logins) {
-            logins = logins - show.feed
-            loginItem.save(logins)
-        }
         kept.remove(show.feed)
         coverFile(show.feed).delete()
         save()
@@ -631,6 +627,13 @@ class PodcastLibrary internal constructor(
         val keptFeeds = heldFeeds
         val listed = keptFeeds.flatMap { feed -> (episodes[feed] ?: emptyList()).map { it.id } }.toSet()
         val saved = Saved(
+        // The name and password of a private one go with the last of it.
+        val done = logins.keys - keptFeeds
+        if (done.isNotEmpty()) {
+            logins = logins - done
+            refreshed.keys.removeAll(done)
+            loginItem.save(logins)
+        }
             subscriptions = subscriptions,
             episodes = episodes.filterKeys { it in keptFeeds },
             owned = owned,
