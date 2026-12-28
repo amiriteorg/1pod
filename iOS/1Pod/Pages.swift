@@ -129,7 +129,9 @@ extension AppModel {
         let found = shares(part)
         guard !found.isEmpty else { return [PageRow("Nothing here")] }
         return found.map { share in
-            PageRow(share.title, sizeText(share.bytes)) { [weak self] in self?.askToDelete(.named(share.tracks, "“\(share.title)”")) }
+            // A show stays when its episodes go, so the question names the episodes.
+            let what = part != .podcasts ? "“\(share.title)”" : share.tracks.count == 1 ? "1 episode" : "\(share.tracks.count) episodes"
+            return PageRow(share.title, sizeText(share.bytes)) { [weak self] in self?.askToDelete(.named(share.tracks, what)) }
         }
     }
 }
