@@ -10,10 +10,10 @@ Last updated 28 December 2026.
 - Your settings, play counts, ratings, audiobook bookmarks and the place you stopped in a track.
 - Photos you take with the Camera under Extras. They are saved inside 1Pod, not to your photo library.
 - The podcasts you follow, the episodes you download and the radio stations you keep.
-- If you add a private podcast: its name and password, kept in the iPhone's keychain. They are sent only to the host of that podcast's feed. Removing the podcast forgets them.
+- If you add a private podcast: its name and password, kept in the iPhone's keychain. They are sent only to the host of that podcast's feed. They are forgotten when you remove the podcast, or when you have unsubscribed and its last episode is gone.
 - If you connect a Nextcloud server: its address, your user name, your account's id on it and an app password, kept in the iPhone's keychain. The app password comes from your server's own sign-in page. 1Pod never sees your real password, and you can revoke the app password on your server at any time.
 - If you connect a music server, which can be Navidrome or another that works the same way, Jellyfin or Plex: its address, your user name or the server's name, and the key the server accepts in place of your password, kept in the iPhone's keychain. 1Pod does not store your password. For Jellyfin and Plex a random id is kept with them, made when you sign in, because those servers ask for one. Songs you play from the server are not kept on the iPhone unless you choose Keep on this iPhone.
-- If you connect an Audiobookshelf server: its address, your user name and the keys it gives 1Pod, kept in the iPhone's keychain. 1Pod does not store your password. Books you download from it stay on the iPhone when you sign out.
+- If you connect an Audiobookshelf server: its address, your user name and the keys it gives 1Pod, kept in the iPhone's keychain. 1Pod does not store your password. When you sign out, the books you downloaded stay on the iPhone, and so does a list of which of them came from that server, with a code made from its address and your user name. It lets your place be kept in step again when you sign in to the same account.
 - If you turn on Lyrics under Settings › Advanced: the address of your Lyrica server, kept with your settings, and the lyrics it sends back, kept in 1Pod's caches. Turning Lyrics off forgets both.
 
 Deleting the app deletes all of it.

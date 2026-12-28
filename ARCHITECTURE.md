@@ -114,7 +114,7 @@ The Music server page is `Page.server(ServerPlace, index:)`. `AppModel.handleApp
 
 ## Audiobookshelf
 
-`Audiobookshelf.swift` in the package builds the requests, and `iOS/1Pod/BookServer.swift` sends them. The server's first key works for about an hour and its second fetches the next, so a request that finds the key spent renews it and asks again. A book is downloaded into the library and is then an audiobook like any other. `shelf.json` holds which book on the phone is which on the server (`ShelfLink`). `shelfMove` compares the two places in a book, and the later one wins. The book being heard is only ever sent, never moved. A show in a podcast library opens from its own feed.
+`Audiobookshelf.swift` in the package builds the requests, and `iOS/1Pod/BookServer.swift` sends them. The server's first key works for about an hour and its second fetches the next, so a request that finds the key spent renews it and asks again. A book is downloaded into the library and is then an audiobook like any other. `shelf.json` holds which book on the phone is which on the server (`ShelfLink`), and whose they are (`ShelfLinks`, by a hash of the address and the user name). It outlives signing out, and is used again only for the same account. `shelfMove` asks which side has moved since the two were last the same, each by its own clock, and only when both have, or it is not known, does the later one win. The book being heard is only ever sent, never moved. A show in a podcast library opens from its own feed.
 
 ## Radio, free recordings and links
 
@@ -124,13 +124,13 @@ The Music server page is `Page.server(ServerPlace, index:)`. `AppModel.handleApp
 
 `Links.swift` reads an address the listener typed, tells from the start of the answer what it is (`linkKind`), and reads and writes the two list files: OPML for podcasts and M3U for playlists. `LinkAdder` in `LinkSheet.swift` does the asking. The same way in serves files and `feed:`, `pcast:` and `itpc:` links opened with 1Pod from another app.
 
-`Fetches.swift` is the one line of downloads for whatever is made of several files: a LibriVox book, a concert, a book from Audiobookshelf. Each file passes through `LibraryStore.import`.
+`Fetches.swift` is the one line of downloads for whatever is made of several files: a LibriVox book, a concert, a book from Audiobookshelf. The request for a file is made when its turn comes, so a key renewed during a long book is the one used. No redirect to another host is followed for a file that carries a key. Each file passes through `LibraryStore.import`.
 
 `KeychainItem` in `Keychain.swift` keeps one value in the keychain, on this device only. `LoginStaysHome` follows a redirect to another host without the name and password.
 
 ## Files put in the 1Pod folder
 
-The app's Documents folder shows in the Files app and on a computer. What is put there is moved into the library when 1Pod is opened: audio by the import every other file goes through, M3U as a playlist of the songs that are on the phone, and OPML as subscriptions.
+The app's Documents folder shows in the Files app and on a computer. What is put there is moved into the library when 1Pod is opened: audio by the import every other file goes through, M3U as a playlist of the songs that are on the phone, and OPML as subscriptions. What nothing came of stays in the folder and is not complained of again. A playlist whose songs are not here yet is tried again when other files come, and a file there was no room for at every opening.
 
 ## Lyrics
 
@@ -180,9 +180,9 @@ Holding the center (0.6 s in `WheelView`) or a row sends `.hold`. On a song, an 
 
 Episodes keep their place in `episodes.json` (`ResumePoints`): noted every five seconds and at every change, used when an episode starts again, and marked played at its end. A book is marked finished in its bookmark. After a pause both go on a little before where they stopped (`smartRewind` in `Spoken.swift`), unless Settings › Podcasts & Books › Smart rewind is off. The general place is saved every 15 seconds and when the app goes to the background, and a book comes back at launch where its bookmark says.
 
-A show's page and its menu are in `PodcastPages.swift`. Unsubscribing leaves the episodes on the phone; Remove Podcast takes the subscription, the episodes, the cover and the login. `latestEpisodes` and `episodesToFetch` in `Spoken.swift` say what Latest Episodes lists and what Auto-download fetches. An episode nobody pressed for waits for a connection that is not mobile data.
+A show's page and its menu are in `PodcastPages.swift`. Unsubscribing leaves the episodes on the phone; Remove Podcast takes the subscription, the episodes, the cover and the login. Shows are told apart by their feed, not by their name. `latestEpisodes` and `episodesToFetch` in `Spoken.swift` say what Latest Episodes lists and what Auto-download fetches. An episode nobody pressed for waits for a connection that is not mobile data.
 
-`Pages.swift` holds the rows of the pages the app fills itself: Accounts, Advanced and Storage among them. `Storage.swift` in the package says what takes up the phone, the largest first, and what could go: heard episodes, finished books and second copies.
+`Pages.swift` holds the rows of the pages the app fills itself: Accounts, Advanced and Storage among them. `Storage.swift` in the package says what takes up the phone, the largest first, and what could go: heard episodes, finished books and second copies. A second copy (`spareCopies`) is a song with the same title, artist and album that is as many bytes long, or that plays as long to within 2 seconds.
 
 ## Sound
 
