@@ -22,6 +22,17 @@ struct Selection {
     var asAudiobook = false
     /// They are the app's own copies, cleared away once the library has them.
     var take = false
+    /// The files that are meant, by their paths, when what else is in the folders is not. Nil is all.
+    var only: Set<String>?
+    /// Told, when the selection is through, which files nothing could be made of.
+    var done: @MainActor (Set<String>) -> Void = { _ in }
+}
+
+/// A playlist file that was read, on its way to being a playlist.
+private struct FoundPlaylist {
+    var file: URL
+    var paths: [String]
+    var name: String { file.deletingPathExtension().lastPathComponent }
 }
 
 /// A picked file copied to the app's scratch folder, with what was read out of it on the way.
@@ -134,7 +145,8 @@ final class AppModel {
     /// Files opened from another app come one by one. They are added together.
     @ObservationIgnored private var openedFiles: [URL] = []
     @ObservationIgnored private var openedSoon: Task<Void, Never>?
-    @ObservationIgnored private var sweeping: Task<Void, Never>?
+    /// The app's folder is being looked through, or what was in it brought in.
+    @ObservationIgnored private var sweeping = false
     /// What the lock screen was told last.
     @ObservationIgnored private var gate = NowPlayingGate()
     /// Held while one track gives way to the next, so the app is not put to sleep in between.
@@ -3769,7 +3781,7 @@ final class AppModel {
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled, let self else { return }
             // Mail and Messages hand over a copy, in the app's Inbox. It is the app's to clear away.
-            let copies = self.openedFiles.filter { $0.path.contains("/Documents/Inbox/") }
+            let copies = self.openedFiles.filter(Self.isInInbox)
             let others = self.openedFiles.filter { !copies.contains($0) }
             self.openedFiles = []
             if !others.isEmpty { self.importsWaiting.append(Selection(urls: others, origin: .opened)) }
@@ -3778,11 +3790,16 @@ final class AppModel {
         }
     }
 
+    private static func isInInbox(_ file: URL) -> Bool {
+        let inbox = URL.documentsDirectory.appendingPathComponent("Inbox", isDirectory: true)
+        return file.standardizedFileURL.path.hasPrefix(inbox.standardizedFileURL.path + "/")
+    }
+
     private func importNext() {
         guard importJob == nil, !importsWaiting.isEmpty else { return }
         let next = importsWaiting.removeFirst()
         importJob = Task { [weak self] in
-            await self?.runImport(next)
+            next.done(await self?.runImport(next) ?? [])
             self?.importJob = nil
             self?.importNext()
         }
@@ -3791,8 +3808,9 @@ final class AppModel {
     /// Brings a selection into the library one file at a time. Each file is copied once, off the
     /// main thread, and the copy is then moved into place, so the player stays in use meanwhile
     /// and a file that is here already is not copied at all. Lists come after the songs: podcasts
-    /// are subscribed to, and a playlist finds its songs in the library.
-    private func runImport(_ selection: Selection) async {
+    /// are subscribed to, and a playlist finds its songs in the library. Hands back the files
+    /// nothing could be made of.
+    private func runImport(_ selection: Selection) async -> Set<String> {
         let (urls, asAudiobook, take) = (selection.urls, selection.asAudiobook, selection.take)
         // Its own, so a Keep or a folder add running alongside keeps its copies when this one is done.
         let scratch = newScratchFolder(within: Self.importScratch)
@@ -3801,8 +3819,13 @@ final class AppModel {
         var total = urls.count
         var done = 0
         var covers = 0
-        var playlistsRead: [(name: String, paths: [String])] = []
+        var playlistsRead: [FoundPlaylist] = []
         var shows: [PodcastShow]?
+        var useless: Set<String> = []
+        // A list in the app's folder stays there until something has come of it.
+        let clears = take && selection.origin != .dropped
+        func path(_ file: URL) -> String { file.standardizedFileURL.path }
+        func meant(_ file: URL) -> Bool { selection.only?.contains(path(file)) ?? true }
         importing = ImportProgress(done: 0, total: total)
         for url in urls {
             let scoped = url.startAccessingSecurityScopedResource()
@@ -3810,6 +3833,7 @@ final class AppModel {
             // The app's own folder needs no leave to be read.
             guard scoped || FileManager.default.isReadableFile(atPath: url.path) else {
                 results.append(.failed(filename: url.lastPathComponent, reason: .unreadable))
+                useless.insert(path(url))
                 _ = try? store.markNeedsReconnect(displayPath: url.path)
                 done += 1
                 continue
@@ -3818,28 +3842,36 @@ final class AppModel {
                 done += 1
                 guard let data = await Self.offMain({ try? Data(contentsOf: url) }) else {
                     results.append(.failed(filename: url.lastPathComponent, reason: .unreadable))
+                    useless.insert(path(url))
                     continue
                 }
-                if isPlaylistFile(url.pathExtension) { playlistsRead.append((url.deletingPathExtension().lastPathComponent, parsePlaylistFile(data))) } else { shows = (shows ?? []) + parseShowList(data) }
-                if take { try? FileManager.default.removeItem(at: url) }
+                if isPlaylistFile(url.pathExtension) {
+                    playlistsRead.append(FoundPlaylist(file: url, paths: parsePlaylistFile(data)))
+                } else {
+                    let listed = parseShowList(data)
+                    shows = (shows ?? []) + listed
+                    if take, !listed.isEmpty { try? FileManager.default.removeItem(at: url) } else { useless.insert(path(url)) }
+                }
+                if clears { try? FileManager.default.removeItem(at: url) }
                 continue
             }
-            guard let picked = await Self.offMain({ pickedFiles(at: url) }) else {
+            guard var picked = await Self.offMain({ pickedFiles(at: url) }) else {
                 results.append(.failed(filename: url.lastPathComponent, reason: .unreadable))
+                useless.insert(path(url))
                 done += 1
                 continue
             }
+            picked.files.removeAll { !meant($0.fileURL) }
             if picked.isFolder, !take, let bookmark = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
                 _ = try? store.linkFolder(displayPath: url.path, bookmark: bookmark)
             }
             if picked.isFolder, !asAudiobook {
-                playlistsRead += await Self.offMain {
+                let read = await Self.offMain {
                     playlistFiles(in: url).prefix(200).compactMap { file in
-                        guard let data = try? Data(contentsOf: file) else { return nil }
-                        if take { try? FileManager.default.removeItem(at: file) }
-                        return (file.deletingPathExtension().lastPathComponent, parsePlaylistFile(data))
+                        (try? Data(contentsOf: file)).map { FoundPlaylist(file: file, paths: parsePlaylistFile($0)) }
                     }
                 }
+                playlistsRead += read.filter { meant($0.file) }
             }
             total += picked.files.count - 1
             for file in picked.files {
@@ -3871,14 +3903,20 @@ final class AppModel {
                 case .failure(let error):
                     results.append(stagingFailure(filename: name, error: error))
                 }
+                // One there was no room for goes in when there is.
+                if case .failed(_, let reason) = results.last, reason != .noSpace { useless.insert(path(file.fileURL)) }
             }
-            if take, picked.isFolder { await Self.offMain { Self.clearEmptyFolders(in: url) } }
         }
         try? FileManager.default.removeItem(at: scratch)
         importing = nil
         let report = ImportReport(results: results)
         reloadOwned()
-        let made = addPlaylists(playlistsRead)
+        let (made, taken) = addPlaylists(playlistsRead)
+        for list in playlistsRead where !taken.contains(list.file) { useless.insert(path(list.file)) }
+        if take {
+            for file in taken { try? FileManager.default.removeItem(at: file) }
+            await Self.offMain { for url in urls where url.hasDirectoryPath { Self.clearEmptyFolders(in: url) } }
+        }
         let songs = results.isEmpty && (!made.isEmpty || shows != nil) ? made
             : importSummary(report) + (covers > 0 ? " · \(covers) \(covers == 1 ? "cover" : "covers") found" : "") + (made.isEmpty ? "" : " · \(made)")
         if let shows {
@@ -3890,7 +3928,7 @@ final class AppModel {
         prefetchCovers()
         // Open the matching section when the listener is still where the import began. Anywhere
         // else they are left to what they are doing.
-        guard !results.isEmpty, navigation.page.screen == cameFrom.screen else { return }
+        guard !results.isEmpty, navigation.page.screen == cameFrom.screen else { return useless }
         switch selection.origin {
         case .picked:
             showImported(report, asAudiobook: asAudiobook)
@@ -3904,30 +3942,32 @@ final class AppModel {
             }
         case .dropped: break
         }
+        return useless
     }
 
     /// Makes playlists of the lists found in M3U files, of the songs on the phone. One that was
-    /// brought in before and has not changed is not made again. Says what was made.
-    private func addPlaylists(_ found: [(name: String, paths: [String])]) -> String {
-        guard !found.isEmpty else { return "" }
+    /// brought in before and has not changed is not made again. Says what was made, and hands back
+    /// the files that are playlists here now.
+    private func addPlaylists(_ found: [FoundPlaylist]) -> (said: String, taken: [URL]) {
+        guard !found.isEmpty else { return ("", []) }
         let songs = owned.filter { !podcasts.holds($0.id) && !$0.isAudiobook }
         var made: [String] = []
-        var empty = 0
-        for (name, paths) in found {
-            let ids = playlistSongs(paths, in: songs)
-            guard !ids.isEmpty else {
-                empty += 1
-                continue
-            }
+        var taken: [URL] = []
+        for next in found {
+            let name = next.name
+            let ids = playlistSongs(next.paths, in: songs)
+            guard !ids.isEmpty else { continue }
+            taken.append(next.file)
             if playlists.lists.contains(where: { $0.name == name && $0.trackIDs == ids }) { continue }
             let list = playlists.create(named: name)
             playlists.add(ids, to: list.id)
             made.append(name)
         }
         if !made.isEmpty { savePlaylists() }
-        if made.count == 1 { return "Playlist \(made[0]) added" }
-        if made.count > 1 { return "\(made.count) playlists added" }
-        return empty > 0 ? "None of that playlist’s songs are on this iPhone" : "That playlist is here already"
+        let said = made.count == 1 ? "Playlist \(made[0]) added"
+            : made.count > 1 ? "\(made.count) playlists added"
+            : taken.count < found.count ? "None of that playlist’s songs are on this iPhone" : "That playlist is here already"
+        return (said, taken)
     }
 
     // MARK: The app's folder in Files
@@ -3935,29 +3975,40 @@ final class AppModel {
     /// The folder other apps see as "1Pod" in Files, and a computer sees in the Finder. What is put
     /// there is moved into the library. A file still being copied is left until it stops growing.
     private func takeDroppedFiles() {
-        guard sweeping == nil, let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        guard !sweeping else { return }
+        let folder = URL.documentsDirectory
         let note = folder.appendingPathComponent("Put music here.txt")
         if !FileManager.default.fileExists(atPath: note.path) { try? Data(Self.folderNote.utf8).write(to: note) }
-        sweeping = Task { [weak self] in
+        sweeping = true
+        Task { [weak self] in
             var found = await Self.offMain { Self.dropped(in: folder) }
-            // What could not be read the last time is not tried, and complained of, again.
+            // What nothing could be made of the last time is not tried, and complained of, again.
             let refused = UserDefaults.standard.dictionary(forKey: Self.refusedKey) as? [String: Int] ?? [:]
-            while !found.isEmpty, found != refused, !Task.isCancelled {
+            while !found.isEmpty, found != refused {
                 try? await Task.sleep(for: .seconds(2))
                 let now = await Self.offMain { Self.dropped(in: folder) }
                 if now == found { break }
                 found = now
             }
             guard let self else { return }
-            self.sweeping = nil
-            let new = found.keys.filter { found[$0] != refused[$0] }
-            guard !new.isEmpty else { return }
+            guard found.contains(where: { refused[$0.key] != $0.value }) else {
+                self.sweeping = false
+                return
+            }
+            // A playlist that found none of its songs is asked about them again when others come.
+            let new = found.keys.filter { found[$0] != refused[$0] || isPlaylistFile(($0 as NSString).pathExtension) }
             // A file left over in the Inbox goes in by itself, and a folder as the folder it is.
             let tops = Set(new.map { path in path.hasPrefix("Inbox/") ? path : path.split(separator: "/").first.map(String.init) ?? path }).sorted()
-            self.importsWaiting.append(Selection(urls: tops.map { folder.appendingPathComponent($0) }, origin: .dropped, take: true))
+            let root = folder.standardizedFileURL.path + "/"
+            self.importsWaiting.append(Selection(
+                urls: tops.map { folder.appendingPathComponent($0) }, origin: .dropped, take: true, only: Set(new.map { root + $0 }),
+                done: { [weak self] useless in
+                    let left = found.filter { useless.contains(root + $0.key) || (refused[$0.key] == $0.value && !new.contains($0.key)) }
+                    UserDefaults.standard.set(left, forKey: Self.refusedKey)
+                    self?.sweeping = false
+                }
+            ))
             self.importNext()
-            while self.importJob != nil { try? await Task.sleep(for: .seconds(1)) }
-            UserDefaults.standard.set(await Self.offMain { Self.dropped(in: folder) }, forKey: Self.refusedKey)
         }
     }
 
