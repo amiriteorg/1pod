@@ -20,6 +20,7 @@ struct KeychainItem<Value: Codable> {
     }
 
     func load() -> Value? {
+        EarlierInstallation.forgotten
         var find = query
         find[kSecReturnData as String] = true
         find[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -31,6 +32,18 @@ struct KeychainItem<Value: Codable> {
     func delete() {
         SecItemDelete(query as CFDictionary)
     }
+}
+
+/// iOS keeps an app's keychain when the app is deleted. The first time 1Pod starts, which is when
+/// its folder is not there yet, what an earlier installation left is cleared: deleting 1Pod
+/// deletes its sign-ins too. Asked for by whatever reads the keychain, before the folder is made.
+enum EarlierInstallation {
+    static let forgotten: Void = {
+        let files = FileManager.default
+        guard let support = files.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
+              !files.fileExists(atPath: support.appendingPathComponent("1Pod").path) else { return }
+        SecItemDelete([kSecClass as String: kSecClassGenericPassword] as CFDictionary)
+    }()
 }
 
 /// For requests that carry a name and password. A redirect to another host is followed without

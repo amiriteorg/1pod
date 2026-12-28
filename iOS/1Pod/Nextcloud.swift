@@ -477,6 +477,7 @@ private enum CloudKeychain {
     }
 
     static func load() -> CloudAccount? {
+        EarlierInstallation.forgotten
         var find = query
         find[kSecReturnData as String] = true
         find[kSecMatchLimit as String] = kSecMatchLimitOne

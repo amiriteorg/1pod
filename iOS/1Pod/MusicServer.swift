@@ -660,6 +660,7 @@ private enum ServerKeychain {
     }
 
     static func load() -> ServerAccount? {
+        EarlierInstallation.forgotten
         var find = query
         find[kSecReturnData as String] = true
         find[kSecMatchLimit as String] = kSecMatchLimitOne
