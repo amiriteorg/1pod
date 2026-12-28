@@ -1449,7 +1449,7 @@ fun AboutScreen(metrics: LCDMetrics) {
             }
             Box(Modifier.fillMaxWidth().height(m.points(1f).toDp()).background(Theme.lcdRule))
             AboutLine("Your music stays on this phone. No account, no ads, no analytics. Nothing about you is collected.", m, ink = true)
-            AboutLine("Podcasts, Radio, LibriVox, Live & Free Music, links you add, Online lookup and your Accounts reach those services and your own servers, and only when you use them or have switched them on.", m)
+            AboutLine("What comes from the internet, such as Podcasts, Radio and your Accounts, is asked for only when you use it or have switched it on.", m)
             AboutLine("Metal housing photograph by Michał Sulik, CC BY 3.0, cropped and regraded. Type: Source Sans 3, SIL OFL 1.1.", m)
             AboutLine("An independent project. Not made by or connected with Apple.", m)
         }
@@ -1458,5 +1458,5 @@ fun AboutScreen(metrics: LCDMetrics) {
 
 @Composable
 private fun AboutLine(text: String, m: LCDMetrics, ink: Boolean = false) {
-    BasicText(text, style = m.lcd(10f * m.unit, strong = false).copy(color = if (ink) Theme.lcdInk else Theme.lcdSecondary))
+    BasicText(text, style = m.lcd(10.5f * m.unit, strong = false).copy(color = if (ink) Theme.lcdInk else Theme.lcdSecondary))
 }
