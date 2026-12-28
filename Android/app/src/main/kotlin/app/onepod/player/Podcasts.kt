@@ -398,10 +398,12 @@ class PodcastLibrary internal constructor(
     fun remove(show: PodcastRef) {
         for (entry in line.running + line.waiting) if (entry.job.second.feed == show.feed) cancel(entry.job.first)
         subscriptions = subscriptions.filter { it.feed != show.feed }
-        val gone = (episodes[show.feed] ?: emptyList()).map { it.id }.toSet()
+        val listed = (episodes[show.feed] ?: emptyList()).map { it.id }.toSet()
+        episodes = episodes - show.feed
+        // A show and its private feed can list the same episodes. Those of the other are not touched.
+        val gone = listed - episodes.values.flatten().map { it.id }.toSet()
         heard = heard - gone
         letGo = letGo - gone
-        episodes = episodes - show.feed
         refreshed.remove(show.feed)
         failed = failed - show.feed
         locked = locked - show.feed
@@ -625,8 +627,6 @@ class PodcastLibrary internal constructor(
     private fun save() {
         // Episodes and cover addresses are kept only for shows that are subscribed or have downloads.
         val keptFeeds = heldFeeds
-        val listed = keptFeeds.flatMap { feed -> (episodes[feed] ?: emptyList()).map { it.id } }.toSet()
-        val saved = Saved(
         // The name and password of a private one go with the last of it.
         val done = logins.keys - keptFeeds
         if (done.isNotEmpty()) {
@@ -634,6 +634,8 @@ class PodcastLibrary internal constructor(
             refreshed.keys.removeAll(done)
             loginItem.save(logins)
         }
+        val listed = keptFeeds.flatMap { feed -> (episodes[feed] ?: emptyList()).map { it.id } }.toSet()
+        val saved = Saved(
             subscriptions = subscriptions,
             episodes = episodes.filterKeys { it in keptFeeds },
             owned = owned,

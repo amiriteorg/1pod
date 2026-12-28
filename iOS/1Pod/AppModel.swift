@@ -1934,6 +1934,12 @@ final class AppModel {
         (podcasts.episodes[feed] ?? []).compactMap { ownedTrack(for: $0) }
     }
 
+    /// The episodes that were downloaded from a show, which go when it does. Another show can list
+    /// the same ones, and those it brought are its own.
+    func downloads(of feed: String) -> [Track] {
+        owned.filter { podcasts.show(of: $0.id) == feed }
+    }
+
     // MARK: Song menu, playlists and deleting
 
     private enum SongAction {
@@ -2080,7 +2086,7 @@ final class AppModel {
         case .playlist(let id): what = "Delete “\(playlists.list(id)?.name ?? "Playlist")”"
         case .named(let list, let name): return [(LCDRow(title: "Cancel"), .cancel), (LCDRow(title: "Delete \(name)", hint: sizeText(storedBytes(list))), .confirm)]
         case .show(let show):
-            let count = episodeTracks(of: show.feed).count
+            let count = downloads(of: show.feed).count
             return [(LCDRow(title: "Cancel"), .cancel), (LCDRow(title: "Remove “\(show.title)”", hint: count == 0 ? "" : count == 1 ? "1 episode" : "\(count) episodes"), .confirm)]
         case nil: return [(LCDRow(title: "Cancel"), .cancel)]
         }
@@ -2328,7 +2334,7 @@ final class AppModel {
 
     /// Takes a podcast off the phone: its episodes, its subscription and all that was kept about it.
     private func remove(_ show: PodcastRef) {
-        deleteFromPhone(episodeTracks(of: show.feed), copies: false, quietly: true)
+        deleteFromPhone(downloads(of: show.feed), copies: false, quietly: true)
         watchPicks.removeAll { $0 == .podcast(show.feed) }
         saveWatch()
         podcasts.remove(show)
@@ -2385,13 +2391,13 @@ final class AppModel {
     func deleteFromPhone(_ list: [Track], copies: Bool = true, quietly: Bool = false) {
         let shown = list.filter(deletable)
         guard !shown.isEmpty else { return }
+        let songCopies = ownedCopies
         var doomed = shown
         var ids = Set(shown.map(\.id))
         if copies {
             for track in shown {
                 for copy in songCopies.copies(of: track) where deletable(copy) && ids.insert(copy.id).inserted { doomed.append(copy) }
             }
-        let songCopies = ownedCopies
         } else {
             var stays: [TrackID: TrackID] = [:]
             for track in shown {

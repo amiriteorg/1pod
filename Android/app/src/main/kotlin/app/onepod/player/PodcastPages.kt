@@ -95,7 +95,7 @@ private fun AppModel.episodeRow(episode: PodcastEpisode): LCDRow {
 /** Unsubscribing leaves the episodes on the phone, and says so. */
 private fun AppModel.toggleSubscription(show: PodcastRef) {
     podcasts.toggleSubscription(show)
-    val kept = episodeTracks(show.feed).size
+    val kept = downloads(of = show.feed).size
     if (!podcasts.isSubscribed(show) && kept > 0) {
         notice = if (kept == 1) "Unsubscribed. 1 episode stays on this phone." else "Unsubscribed. $kept episodes stay on this phone."
     }
@@ -140,7 +140,7 @@ internal fun AppModel.episodeMenuRows(id: String, show: PodcastRef): List<PageRo
 
 /** The first row of a subscribed show, or the center held on a show under Podcasts. */
 internal fun AppModel.showMenuRows(show: PodcastRef): List<PageRow> {
-    val kept = episodeTracks(show.feed)
+    val kept = downloads(of = show.feed)
     val rows = mutableListOf(
         PageRow("Mark All as Played") {
             markAllPlayed(show)

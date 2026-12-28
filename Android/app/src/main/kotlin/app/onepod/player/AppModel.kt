@@ -2149,6 +2149,12 @@ class AppModel(context: Context) {
     /** The downloaded episodes of a show, newest first. Next and previous move through these. */
     internal fun episodeTracks(feed: String): List<Track> = (podcasts.episodes[feed] ?: emptyList()).mapNotNull { ownedTrack(it) }
 
+    /**
+     * The episodes that were downloaded from a show, which go when it does. Another show can list
+     * the same ones, and those it brought are its own.
+     */
+    internal fun downloads(of: String): List<Track> = owned.filter { podcasts.show(it.id) == of }
+
     // MARK: Song menu, playlists and deleting
 
     /** A row and what the center does on it: Swift's `(row:, action:)`. */
@@ -2305,7 +2311,7 @@ class AppModel(context: Context) {
                 "Delete ${deletion.name}"
             }
             is Deletion.Show -> {
-                val count = episodeTracks(deletion.show.feed).size
+                val count = downloads(of = deletion.show.feed).size
                 hint = if (count == 0) "" else if (count == 1) "1 episode" else "$count episodes"
                 "Remove “${deletion.show.title}”"
             }
@@ -2548,7 +2554,7 @@ class AppModel(context: Context) {
 
     /** Takes a podcast off the phone: its episodes, its subscription and all that was kept about it. */
     private fun remove(show: PodcastRef) {
-        deleteFromPhone(episodeTracks(show.feed), copies = false, quietly = true)
+        deleteFromPhone(downloads(of = show.feed), copies = false, quietly = true)
         podcasts.remove(show)
         // Its own pages have nothing to show any more.
         var page = navigation.page
@@ -2604,13 +2610,13 @@ class AppModel(context: Context) {
     internal fun deleteFromPhone(list: List<Track>, copies: Boolean = true, quietly: Boolean = false) {
         val shown = list.filter(::deletable)
         if (shown.isEmpty()) return
+        val songCopies = ownedCopies
         val doomed = shown.toMutableList()
         val ids = shown.map { it.id }.toMutableSet()
         if (copies) {
             for (track in shown) {
                 for (copy in songCopies.copies(track)) if (deletable(copy) && ids.add(copy.id)) doomed.add(copy)
             }
-        val songCopies = ownedCopies
         } else {
             val stays = HashMap<TrackID, TrackID>()
             for (track in shown) songCopies.copies(track).firstOrNull { it.id !in ids }?.let { stays[track.id] = it.id }

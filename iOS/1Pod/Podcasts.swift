@@ -307,10 +307,12 @@ final class PodcastLibrary {
     func remove(_ show: PodcastRef) {
         for entry in line.running + line.waiting where entry.job.show.feed == show.feed { cancel(entry.job.episode) }
         subscriptions.removeAll { $0.feed == show.feed }
-        let gone = Set((episodes[show.feed] ?? []).map(\.id))
-        heard.subtract(gone)
-        letGo.subtract(gone)
+        let gone = (episodes[show.feed] ?? []).map(\.id)
         episodes[show.feed] = nil
+        // A show and its private feed can list the same episodes. Those of the other are not touched.
+        let others = Set(episodes.values.joined().map(\.id))
+        heard.subtract(gone.filter { !others.contains($0) })
+        letGo.subtract(gone.filter { !others.contains($0) })
         refreshed[show.feed] = nil
         failed.remove(show.feed)
         locked.remove(show.feed)
@@ -532,8 +534,6 @@ final class PodcastLibrary {
     private func save() {
         // Episodes and cover addresses are kept only for shows that are subscribed or have downloads.
         let kept = heldFeeds
-        let listed = Set(kept.flatMap { (episodes[$0] ?? []).map(\.id) })
-        let saved = Saved(
         // The name and password of a private one go with the last of it.
         let done = logins.keys.filter { !kept.contains($0) }
         if !done.isEmpty {
@@ -543,6 +543,8 @@ final class PodcastLibrary {
             }
             loginItem.save(logins)
         }
+        let listed = Set(kept.flatMap { (episodes[$0] ?? []).map(\.id) })
+        let saved = Saved(
             subscriptions: subscriptions,
             episodes: episodes.filter { kept.contains($0.key) },
             owned: owned,

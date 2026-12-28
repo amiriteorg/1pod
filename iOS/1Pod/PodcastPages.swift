@@ -89,7 +89,7 @@ extension AppModel {
     /// Unsubscribing leaves the episodes on the phone, and says so.
     private func toggleSubscription(_ show: PodcastRef) {
         podcasts.toggleSubscription(show)
-        let kept = episodeTracks(of: show.feed).count
+        let kept = downloads(of: show.feed).count
         if !podcasts.isSubscribed(show), kept > 0 {
             notice = kept == 1 ? "Unsubscribed. 1 episode stays on this iPhone." : "Unsubscribed. \(kept) episodes stay on this iPhone."
         }
@@ -130,7 +130,7 @@ extension AppModel {
 
     /// The first row of a subscribed show, or the center held on a show under Podcasts.
     func showMenuRows(_ show: PodcastRef) -> [PageRow] {
-        let kept = episodeTracks(of: show.feed)
+        let kept = downloads(of: show.feed)
         var rows = [
             PageRow("Mark All as Played") { [weak self] in
                 self?.markAllPlayed(show)

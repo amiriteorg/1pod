@@ -530,4 +530,44 @@ class PodcastTests {
         assertEquals(0, main.run { podcasts.subscribe(list) })
         assertEquals(listOf("A Second", "Relay Talk"), podcasts().subscriptions.map { it.title })
     }
+
+    /** A show and its private feed list the same episodes. */
+    @Test
+    fun removingAShowLeavesWhatIsKeptOfAnotherWithTheSameEpisodes() {
+        val podcasts = podcasts()
+        val other = PodcastRef(feed = server.base + "/b.xml", title = "Relay Talk Plus")
+        val answer = parsePodcastFeed(feed().toByteArray())
+        main.run { podcasts.add(feedAddress, answer, null) }
+        main.run { podcasts.add(other.feed, answer, null) }
+        val (two, one) = podcasts.episodes[feedAddress]!!
+        val track = TrackID.of("owned-ep1")!!
+        main.run {
+            podcasts.remember(one, track, PodcastRef(feed = feedAddress, title = "Relay Talk"))
+            podcasts.mark(listOf(two), heard = true)
+            podcasts.remove(other)
+        }
+        assertEquals(track, podcasts.trackID(one))
+        assertEquals(feedAddress, podcasts.show(track))
+        assertEquals(setOf("ep-2"), podcasts.heard)
+    }
+
+    @Test
+    fun aPrivateFeedsPasswordGoesWithTheLastOfItsShow() {
+        val show = PodcastRef(feed = server.base + "/private.xml", title = "Relay Talk")
+        val podcasts = podcasts()
+        main.run { podcasts.add(show.feed, parsePodcastFeed(feed().toByteArray()), FeedLogin(user = "ann", password = "secret")) }
+        val track = TrackID.of("owned-ep2")!!
+        main.run {
+            podcasts.remember(podcasts.episodes[show.feed]!![0], track, show)
+            podcasts.toggleSubscription(show)
+        }
+        assertTrue("an episode of it is still here", podcasts().isPrivate(show))
+        main.run { podcasts.forget(track) }
+        assertFalse(podcasts.isPrivate(show))
+        assertFalse(podcasts().isPrivate(show))
+        // Opened again from its page, it asks for them again.
+        main.run { podcasts.refresh(show) }
+        main.until(what = "the answer") { podcasts.loading.isEmpty() }
+        assertTrue(show.feed in podcasts.locked)
+    }
 }
