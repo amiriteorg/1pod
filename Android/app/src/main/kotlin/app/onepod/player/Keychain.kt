@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import app.onepod.core.stableName
+import app.onepod.core.storedJson
 import java.io.File
 import java.io.FileOutputStream
 import java.security.KeyStore
@@ -11,10 +12,11 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.serialization.KSerializer
 
 /**
- * The phone's keychain, for the few secrets the app keeps: the Nextcloud app password and the
- * music server's token. Each item is a small file in `noBackupFilesDir`, sealed with AES-GCM under
+ * The phone's keychain, for the few secrets the app keeps: the Nextcloud app password, the keys of
+ * the music server and Audiobookshelf, and private podcasts' names and passwords. Each item is a small file in `noBackupFilesDir`, sealed with AES-GCM under
  * a key that lives in the Android Keystore. That key cannot be read out or taken off the phone, and
  * neither it nor the files are part of any backup, so a secret stays on this device only, as the
  * iPhone keeps it with `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`. Like that, an item can
@@ -102,5 +104,30 @@ class Keychain internal constructor(
             )
             generator.generateKey()
         }
+    }
+}
+
+/** One value kept in the keychain, on this device only, and in no backup that leaves it. */
+internal class KeychainItem<Value>(
+    private val keychain: Keychain,
+    /** What it is kept under, such as "app.1pod.player.feeds". */
+    private val service: String,
+    private val serializer: KSerializer<Value>,
+) {
+    fun save(value: Value) {
+        keychain.save(service, "account", storedJson.encodeToString(serializer, value).toByteArray(Charsets.UTF_8))
+    }
+
+    fun load(): Value? {
+        val data = keychain.load(service, "account") ?: return null
+        return try {
+            storedJson.decodeFromString(serializer, String(data, Charsets.UTF_8))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun delete() {
+        keychain.delete(service, "account")
     }
 }

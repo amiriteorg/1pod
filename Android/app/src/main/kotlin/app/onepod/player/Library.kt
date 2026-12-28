@@ -57,6 +57,7 @@ import app.onepod.core.ArtistInfo
 import app.onepod.core.EmbeddedArtwork
 import app.onepod.core.Page
 import app.onepod.core.ServerPlace
+import app.onepod.core.ServerRequest
 import app.onepod.core.RecentItems
 import app.onepod.core.TrackID
 import app.onepod.core.nameKey
@@ -126,13 +127,13 @@ object SearchKeys {
 }
 
 val Page.isSearch: Boolean
-    get() = this is Page.Search || this is Page.PodcastSearch || this is Page.ServerSearch
+    get() = this is Page.Search || this is Page.PodcastSearch || this is Page.ServerSearch || this is Page.RadioSearch || this is Page.ArchiveSearch
 
 /** Whether a fast wheel runs through this page. Everywhere else a step is always one step. */
 internal val Page.isLongList: Boolean
     get() = when (this) {
-        is Page.NowPlaying, is Page.Shelf, is Page.Extra, is Page.PodcastSearch, is Page.ServerSearch, is Page.Search, is Page.ArtistInfo, Page.About -> false
-        else -> true
+        is Page.NowPlaying, is Page.Shelf, is Page.Extra, is Page.ArtistInfo, Page.About -> false
+        else -> !isSearch
     }
 
 /** The pages whose rows run by name, where a letter says how far down the list is. */
@@ -783,19 +784,39 @@ private fun decodeOnPhone(data: ByteArray, maxPixel: Int): ImageBitmap? = try {
  */
 internal class WebReply(val status: Int, val body: ByteArray, val url: String, val contentType: String?)
 
+/** How an answer begins: as `WebReply`, with its headers and the first bytes of its body. */
+internal class WebStart(
+    val status: Int,
+    val url: String,
+    val contentType: String?,
+    /** Null when the server does not say. */
+    val byteLength: Long?,
+    private val headers: Map<String?, List<String>>,
+    val head: ByteArray,
+) {
+    val names: List<String> get() = headers.keys.filterNotNull()
+
+    fun header(name: String): String? = headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value?.lastOrNull()
+}
+
 /**
- * Every request the app sends goes through here: to the listener's Nextcloud and music server, a
- * radio station on that server's list, the podcast directory and feeds, and, with Online lookup
- * on, MusicBrainz, Wikidata and the Cover Art Archive. HTTPS only, with no cache and no cookies.
+ * Every request the app sends goes through here: to the listener's Nextcloud, music server and
+ * Audiobookshelf, a radio station, the podcast directory and feeds, the radio directory, the
+ * Internet Archive, an address the listener adds, and, with Online lookup on, MusicBrainz,
+ * Wikidata and the Cover Art Archive. HTTPS only, with no cache and no cookies.
  * `timeout` is in seconds of waiting with nothing arriving, as `URLRequest.timeoutInterval` is.
  * A request is stopped when the coroutine that sent it is cancelled.
+ *
+ * A request with a name and password for one host, such as a private podcast's, may be sent on to
+ * another. The login stays home: it goes to the host it was meant for and to no other, as the
+ * iPhone's LoginStaysHome has it.
  */
 internal object Requests {
     private val io = Dispatchers.IO.asExecutor()
 
     /**
      * A connection set up but not opened. Anything but an HTTPS address is refused. With
-     * `sameServer` it follows no redirect by itself: `followOnServer` does, to the same server only.
+     * `sameServer`, or a login among its headers, it follows no redirect by itself: `follow` does.
      */
     fun open(
         address: String,
@@ -809,7 +830,7 @@ internal object Requests {
         if (!url.protocol.equals("https", ignoreCase = true)) throw IOException("Only HTTPS addresses are asked.")
         val connection = url.openConnection() as HttpURLConnection
         connection.useCaches = false
-        connection.instanceFollowRedirects = !sameServer
+        connection.instanceFollowRedirects = !sameServer && !hasLogin(headers)
         val millis = (timeout * 1000).toInt()
         connection.connectTimeout = millis
         connection.readTimeout = millis
@@ -857,7 +878,7 @@ internal object Requests {
                     onSent()
                 }
                 if (body != null) write(first, body)
-                val connection = if (sameServer) followOnServer(first, latest, address, method, headers, body, timeout) else first
+                val connection = follow(first, latest, address, method, headers, body, timeout, sameServer)
                 val status = connection.responseCode
                 val stream = if (status >= 400) connection.errorStream else connection.inputStream
                 val bytes = stream?.use { read(it, limit, cut) } ?: ByteArray(0)
@@ -865,6 +886,42 @@ internal object Requests {
             } catch (failure: Exception) {
                 latest.get().disconnect()
                 throw failure
+            }
+        }
+    }
+
+    /** A request made by the rules in core, sent as it says. `agent` is the name the app goes by there. */
+    suspend fun data(request: ServerRequest, agent: Pair<String, String>, timeout: Double, sameServer: Boolean = true): WebReply =
+        data(request.url, request.method, request.headers.toList() + agent, request.body, timeout, sameServer = sameServer)
+
+    /**
+     * What an address answers with, and no more of the answer than its first `count` bytes. The
+     * connection is closed then: a radio station would go on for ever.
+     */
+    suspend fun start(of: String, headers: List<Pair<String, String>>, timeout: Double, count: Int): WebStart {
+        val first = open(of, "GET", headers, timeout)
+        val latest = AtomicReference(first)
+        return blocking(latest) {
+            try {
+                val connection = follow(first, latest, of, "GET", headers, null, timeout, sameServer = false)
+                val status = connection.responseCode
+                val head = java.io.ByteArrayOutputStream()
+                if (status < 400) {
+                    try {
+                        val input = connection.inputStream
+                        val buffer = ByteArray(count)
+                        while (head.size() < count) {
+                            val read = input.read(buffer, 0, count - head.size())
+                            if (read < 0) break
+                            head.write(buffer, 0, read)
+                        }
+                    } catch (_: IOException) {
+                        // What arrived before the connection broke is read.
+                    }
+                }
+                WebStart(status, connection.url.toString(), connection.contentType, connection.contentLengthLong.takeIf { it > 0 }, connection.headerFields, head.toByteArray())
+            } finally {
+                latest.get().disconnect()
             }
         }
     }
@@ -887,7 +944,7 @@ internal object Requests {
         val latest = AtomicReference(first)
         return blocking(latest) {
             try {
-                val connection = if (sameServer) followOnServer(first, latest, address, "GET", headers, null, timeout) else first
+                val connection = follow(first, latest, address, "GET", headers, null, timeout, sameServer)
                 val status = connection.responseCode
                 if (status !in 200..299) {
                     connection.errorStream?.close()
@@ -925,13 +982,19 @@ internal object Requests {
 
     private val redirects = setOf(301, 302, 303, 307, 308)
 
+    private fun hasLogin(headers: List<Pair<String, String>>): Boolean = headers.any { it.first.equals("Authorization", ignoreCase = true) }
+
     /**
-     * Follows redirects by hand, and only to HTTPS on the host `address` names, as the iPhone's
-     * SameServerRedirects does; at most five, then the answer is what it is. A redirect anywhere
-     * else throws, so the password or token a request carries for the listener's server goes to
-     * that server and nowhere else.
+     * Follows redirects by hand where it matters who is asked next. With `sameServer`, only to
+     * HTTPS on the host `address` names, as the iPhone's SameServerRedirects does; at most five,
+     * then the answer is what it is. A redirect anywhere else throws, so the password or token a
+     * request carries for the listener's server goes to that server and nowhere else.
+     *
+     * A login for any other host stays home, as LoginStaysHome has it: a podcast's feed may send
+     * the app on to wherever its files are, and only the host the login is for is given it. Never on
+     * to plain HTTP: `open` refuses that. A request with neither has followed them already.
      */
-    private fun followOnServer(
+    private fun follow(
         first: HttpURLConnection,
         latest: AtomicReference<HttpURLConnection>,
         address: String,
@@ -939,11 +1002,14 @@ internal object Requests {
         headers: List<Pair<String, String>>,
         body: ByteArray?,
         timeout: Double,
+        sameServer: Boolean,
     ): HttpURLConnection {
+        if (!sameServer && !hasLogin(headers)) return first
+        val home = URL(address).host
         var connection = first
         var verb = method
         var payload = body
-        repeat(5) {
+        repeat(if (sameServer) 5 else 20) {
             val status = connection.responseCode
             if (status !in redirects) return connection
             val location = connection.getHeaderField("Location") ?: return connection
@@ -953,13 +1019,15 @@ internal object Requests {
                 null
             }
             connection.disconnect()
-            if (next == null || !sameServer(next, address)) throw IOException("The server sent the request to another address.")
+            if (next == null || sameServer && !sameServer(next, address)) throw IOException("The server sent the request to another address.")
+            val sent = if (URL(next).host.equals(home, ignoreCase = true)) headers else headers.filterNot { it.first.equals("Authorization", ignoreCase = true) }
             // As HttpURLConnection does: after a 303, or a 301 or 302 answering a POST, the new address is asked with GET.
             if (status == 303 || (status == 301 || status == 302) && verb == "POST") {
                 verb = "GET"
                 payload = null
             }
-            connection = open(next, verb, headers, timeout, sameServer = true)
+            connection = open(next, verb, sent, timeout, sameServer)
+            connection.instanceFollowRedirects = false
             latest.set(connection)
             if (payload != null) write(connection, payload)
         }
@@ -1112,6 +1180,8 @@ fun SearchScreen(
     index: Int,
     results: List<LCDRow>,
     note: String,
+    /** Finds a row's cover as the row is drawn. */
+    drawn: (LCDRow) -> LCDRow = { it },
     onQueryTap: () -> Unit,
     onPick: (Int) -> Unit,
 ) {
@@ -1168,7 +1238,7 @@ fun SearchScreen(
             }
             for (slot in top until min(results.size, top + visible)) {
                 LCDButton(onClick = { onPick(slot) }, modifier = Modifier.height(m.row.toDp())) {
-                    LCDRowView(results[slot], selected = index == slot + 1, accent = accent, metrics = m)
+                    LCDRowView(drawn(results[slot]), selected = index == slot + 1, accent = accent, metrics = m)
                 }
             }
             if (results.isEmpty()) {
@@ -1293,7 +1363,7 @@ fun ArtistInfoScreen(model: AppModel, name: String, metrics: LCDMetrics) {
 @Composable
 private fun ArtistDetails(model: AppModel, name: String, m: LCDMetrics) {
     if (!model.navigation.settings.lookup) {
-        ArtistNote("Artist details come from an online music database. Turn on Online lookup in Settings to fetch them.", m)
+        ArtistNote("Artist details come from an online music database. Turn on Online lookup in Settings, Advanced to fetch them.", m)
         return
     }
     when (val state = model.lookup.artists[name]) {
@@ -1379,7 +1449,7 @@ fun AboutScreen(metrics: LCDMetrics) {
             }
             Box(Modifier.fillMaxWidth().height(m.points(1f).toDp()).background(Theme.lcdRule))
             AboutLine("Your music stays on this phone. No account, no ads, no analytics. Nothing about you is collected.", m, ink = true)
-            AboutLine("Podcasts, Online lookup, Nextcloud and Music server reach those services, radio stations and your own servers, and only when you turn them on.", m)
+            AboutLine("Podcasts, Radio, LibriVox, Live & Free Music, links you add, Online lookup and your Accounts reach those services and your own servers, and only when you use them or have switched them on.", m)
             AboutLine("Metal housing photograph by Michał Sulik, CC BY 3.0, cropped and regraded. Type: Source Sans 3, SIL OFL 1.1.", m)
             AboutLine("An independent project. Not made by or connected with Apple.", m)
         }
