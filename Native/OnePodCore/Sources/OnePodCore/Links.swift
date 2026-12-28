@@ -77,6 +77,30 @@ public func linkKind(url: URL, contentType: String?, byteLength: Int64?, isRadio
     return named ? .audio : .other
 }
 
+/// What a station list, a .pls or .m3u file, calls its first station. Nil when it does not say.
+/// Lists that name several servers for one station number them, "Name (#1): about", and only the
+/// name is kept.
+public func stationListName(_ data: Data) -> String? {
+    for line in String(decoding: data.prefix(4096), as: UTF8.self).split(whereSeparator: \.isNewline) {
+        let said: Substring
+        if line.lowercased().hasPrefix("title1=") {
+            said = line.dropFirst(7)
+        } else if line.lowercased().hasPrefix("#extinf:-1"), let comma = line.firstIndex(of: ",") {
+            said = line[line.index(after: comma)...]
+        } else {
+            continue
+        }
+        var name = said
+        if let mark = said.range(of: "(#") {
+            let before = said[..<mark.lowerBound]
+            name = before.allSatisfy(\.isWhitespace) ? said[mark.upperBound...].drop { $0 != ")" }.dropFirst() : before
+        }
+        let kept = name.trimmingCharacters(in: .whitespaces)
+        return kept.isEmpty ? nil : kept
+    }
+    return nil
+}
+
 /// The feed a web page says it has, as podcasts' own sites do, for an address copied from the
 /// address bar. Nil when the page names none.
 public func feedLink(inPage page: Data, at url: URL) -> URL? {

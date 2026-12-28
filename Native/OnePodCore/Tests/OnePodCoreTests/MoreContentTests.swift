@@ -40,6 +40,16 @@ final class MoreContentTests: XCTestCase {
         XCTAssertEqual(linkFileName(url: URL(string: "https://a.org")!, contentType: "audio/mpeg"), "a.org.mp3")
     }
 
+    func testAStationListNamesItsStation() {
+        func name(_ text: String) -> String? { stationListName(Data(text.utf8)) }
+        XCTAssertEqual(name("[playlist]\r\nnumberofentries=2\r\nFile1=https://a.org/s\r\nTitle1=SomaFM: Groove Salad (#1): Chilled beats.\r\nLength1=-1"), "SomaFM: Groove Salad")
+        XCTAssertEqual(name("[playlist]\nTitle1=(#1 - 100/2000) Night Jazz\n"), "Night Jazz")
+        XCTAssertEqual(name("#EXTM3U\n#EXTINF:-1 tvg-id=\"x\",Radio Nord\nhttps://a.org/s"), "Radio Nord")
+        // The parts of a broadcast have lengths, and are no names.
+        XCTAssertNil(name("#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,part\n1.ts"))
+        XCTAssertNil(name("[playlist]\nTitle1= \n"))
+    }
+
     func testAShowIsFoundFromItsPage() {
         let page = Data("<!doctype html><html><head><LINK rel='stylesheet' href='a.css'><link title=\"Show\" type=\"application/rss+xml\" rel=\"alternate\" href=\"/feed?a=1&amp;b=2\"/></head>".utf8)
         XCTAssertEqual(feedLink(inPage: page, at: URL(string: "https://show.org/about/")!)?.absoluteString, "https://show.org/feed?a=1&b=2")

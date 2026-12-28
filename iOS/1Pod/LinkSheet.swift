@@ -123,7 +123,8 @@ final class LinkAdder {
             return .audio(request, name: linkFileName(url: at, contentType: type), byteLength: length ?? 0)
         case .station:
             let said = (reply.value(forHTTPHeaderField: "icy-name") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return .station(ServerStation(id: url.absoluteString, name: said.isEmpty ? url.host ?? "Station" : said, address: url.absoluteString))
+            let name = said.isEmpty ? stationListName(head) ?? url.host ?? "Station" : said
+            return .station(ServerStation(id: url.absoluteString, name: name, address: url.absoluteString))
         case .other:
             // A page a podcast has of its own says where its feed is.
             if hops > 0, let feed = feedLink(inPage: await whole(), at: at) { return await look(at: feed, login: nil, hops: 0) }
