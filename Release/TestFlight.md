@@ -175,6 +175,52 @@ That answer is correct as long as the app has no server of ours, no analytics SD
 
 **Copyright:** 2026 1Pod contributors, the same holder as `LICENSE`.
 
+## For the next version
+
+A draft, written 2026-12-28 for what is on `feat/more-content`. Nothing here has been sent to App Store Connect, and the version has no number yet. Everything above is as it was submitted for 1.5. Site/ has to be deployed when this version goes out, not before: the privacy policy and the support page there already describe it.
+
+**What's new**
+• Radio: stations by popularity, country and genre, with a search. Hold the center on one to keep it
+• Free audiobooks from LibriVox, and free concerts and net-label albums from the Internet Archive. Listen first, or download
+• Add from a link: a podcast, an audio file, a radio station or a list of podcasts
+• Music servers: Jellyfin and Plex, beside Navidrome and other Subsonic servers
+• Audiobookshelf: download books from your own server, with your place kept the same on both
+• Podcasts: remove a show with its episodes, private podcasts with a name and password, Latest Episodes, Auto-download, and Remove when heard
+• Bring your podcasts from another app and take them to one, as an OPML file
+• The 1Pod folder in Files: put songs, audiobooks, folders and M3U playlists in it, and 1Pod takes them in
+• Settings › Storage: what takes up the most space, and what you can delete
+• Start a Mix from any song in your library, made on your iPhone
+• Books and episodes go on a little before where you paused
+• Settings are in groups, and Lyrics and Apple Watch are under Advanced
+
+**Description, lines to change**
+• Lyrics: "in Settings › Labs" becomes "in Settings › Advanced"
+• Your own music server: "(Navidrome or any Subsonic server)" becomes "(Navidrome or any Subsonic server, Jellyfin, or Plex)"
+• New lines for Radio, free audiobooks and music, Audiobookshelf, and removing podcasts and freeing space
+
+**Review notes, what to change**
+- "The app has no list of radio stations" is no longer true. In its place: Radio lists stations from Radio Browser (radio-browser.info), a public directory kept by its community. A station is played from its own address, over HTTPS only. 1Pod neither records nor restreams it.
+- The list of what uses the network gains Radio Browser, the Internet Archive (LibriVox audiobooks, and concerts and net-label music that may be downloaded there), an address the user types under Add from a link, plex.tv for signing in to Plex, and the user's own Jellyfin, Plex or Audiobookshelf server.
+- "Settings › Labs › Lyrics" and "Settings › Labs › Apple Watch" become "Settings › Advanced › Lyrics" and "Settings › Advanced › Apple Watch". A podcast's Add to Apple Watch is in the show's menu, its first row, and no longer at the end of its page.
+- Server sign-ins are under Import › Accounts and Settings › Accounts. All are optional and none is an account with us.
+
+**What to test**
+30. Radio. Play a popular station, one from your country and one you search for. Lock the phone. Hold the center on one to keep it.
+31. Import › Free audiobooks, and Live & free music. Listen to a part, then download the whole and play it in airplane mode.
+32. Podcasts. Subscribe to a show, download an episode, then open its first row and choose Remove Podcast. Turn on Auto-download in Settings › Podcasts & Books and open 1Pod the next day.
+33. Import › Accounts. If you run Jellyfin, Plex or Audiobookshelf, sign in, play or download something, then Sign Out. Plex matters most: nobody has signed in with a real account yet.
+34. Put a few songs and an M3U in the 1Pod folder in Files, from the phone or a computer, and open 1Pod.
+35. Settings › Storage. Delete an album and a show's episodes you can spare.
+36. Settings. Can you find what you look for without help?
+
+Paths in the older items that moved: Haptic strength, Click sound, EQ and Sound Check are in Settings › Sound; Position, Shell, Shell material and LCD accent in Settings › Look; Online lookup in Settings › Advanced; Nextcloud and Music server in Import › Accounts; Add audiobook in Audiobooks.
+
+**To look at again before it is submitted**
+- The age rating. It was answered for podcasts the listener chooses. Radio stations and recordings from the Internet Archive are now chosen the same way, and Add from a link takes any address, though it opens no web pages.
+- Content rights. The declaration names podcasts, the photograph and the typeface. Radio stations and the Internet Archive's recordings come on top.
+- Guideline 5.2.3, on audio from third parties. Review can ask by what right the app plays stations and offers downloads. LibriVox's recordings are in the public domain in the USA; the concerts and net-label albums are under the terms each was shared with.
+- App Privacy. The answer above stands: nothing goes to us. Jellyfin and Plex get a random id made at sign-in, which goes to the listener's own server and, for Plex, to plex.tv.
+
 ## Where it stands
 
 As of 2026-12-03, 09:57 CET, read from App Store Connect:
@@ -205,7 +251,7 @@ As of 2026-12-03, 09:57 CET, read from App Store Connect:
 ## Still to do by hand
 
 1. Send a message to `hello@1pod.app` and to `privacy@1pod.app` and check that both arrive.
-2. Choose the launch icon. Settings › App icon offers sixteen, all drawn by `Scripts/make-app-icon.swift`. The default, and the one on sale, is the boot wordmark.
+2. Choose the launch icon. Settings › Look › App icon offers sixteen, all drawn by `Scripts/make-app-icon.swift`. The default, and the one on sale, is the boot wordmark.
 3. New builds: `ONEPOD_TEAM=<team id> Scripts/release.sh` runs the checks, archives and uploads. The build number is the date and time, `YYYYMMDD.HHMM`. Apple drops the leading zeros, so 20261130.0044 is listed as 20261130.44. A new build has to be added to the External group. The first build of a new version also has to be submitted for beta review.
 4. After a version is on sale, raise `MARKETING_VERSION` in `iOS/project.yml` and the project file before the next upload. Apple refuses new builds of a version that is on sale.
 

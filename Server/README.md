@@ -2,6 +2,8 @@
 
 1Pod plays from a server of your own that speaks the Subsonic API. [Navidrome](https://www.navidrome.org) is the one it was built and tested against (version 0.64.2). It runs on any computer that stays on: a Mac mini, a NAS, a small Linux box. Your music stays on that machine, and each person in the family signs in with their own name, so their playlists and play counts are their own.
 
+This guide sets up Navidrome. If you already run Jellyfin or Plex, 1Pod plays from those too, and you only need step 4.
+
 1Pod only talks to a server over HTTPS. Step 3 gives yours an https address.
 
 ## 1. Start Navidrome
@@ -44,17 +46,17 @@ Do not put a music server behind Cloudflare's proxy or a Cloudflare Tunnel. Clou
 
 ## 4. On each iPhone
 
-1Pod › Import music › Music server. Type the address from step 3, the person's name and password, and Sign in. The main menu then has a Music server row.
+1Pod › Import › Accounts › Music server. Settings › Accounts has it too. Type the address from step 3, the person's name and password, and Sign in. The main menu then has a Music server row.
 
 - A song plays straight from the server. Nothing is kept on the phone.
 - Keep on this iPhone, at the top of an album or playlist, copies it into the phone's own collection, so it plays with the radios off.
 - Songs heard to the end, or past half, count as played on the server too, so Recently Played and Most Played follow you.
 - Radio plays the stations added in Navidrome (Radios, in its menu; only an admin can add them). 1Pod plays a station over HTTPS only. One listed with an http address is tried over HTTPS, which works for most.
-- Disconnect is at the bottom of the Music server page.
+- Sign Out is at the bottom of the Music server page.
 
 ## Lyrics
 
-1Pod can show a song's lyrics on Now Playing, as a Labs feature: Settings › Labs › Lyrics. It needs a [Lyrica](https://github.com/Wilooper/Lyrica) server you run yourself. 1Pod comes with no lyrics and no lyrics server of its own.
+1Pod can show a song's lyrics on Now Playing, when you turn it on in Settings › Advanced › Lyrics. It needs a [Lyrica](https://github.com/Wilooper/Lyrica) server you run yourself. 1Pod comes with no lyrics and no lyrics server of its own.
 
 Set Lyrica up as its own README says. With Docker, that is `docker compose up -d` in its folder, after `cp .env.example .env`, and it answers on port 7860. Give it an https address of its own, as in step 3, and type that address when you turn Lyrics on. 1Pod checks that a Lyrica server answers there, and refuses a plain http address.
 
