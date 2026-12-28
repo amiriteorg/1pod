@@ -212,7 +212,7 @@ internal fun AppModel.take(found: LinkAdder.Found) {
             )
         }
         is LinkAdder.Found.Station -> {
-            if (!radio.saved.holds(found.station)) radio.toggle(found.station)
+            if (!radio.saved.holds(found.station)) keepOrLetGo(found.station)
             tune(found.station, radio.saved.stations)
         }
     }

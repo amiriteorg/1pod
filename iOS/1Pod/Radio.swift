@@ -98,6 +98,19 @@ final class RadioDirectory {
 
 extension AppModel {
     /// Radio: the stations kept, then where to find more.
+    /// Keeps a station, or lets it go. The kept ones come first in Radio, so the way back there
+    /// follows the row it was left at.
+    func keepOrLetGo(_ station: ServerStation) -> Bool {
+        let before = radio.saved.stations.count
+        let kept = radio.toggle(station)
+        let moved = radio.saved.stations.count - before
+        navigation.backStack = navigation.backStack.map { page in
+            if case .radio(let index) = page, index >= before { return .radio(index: index + moved) }
+            return page
+        }
+        return kept
+    }
+
     func radioRows() -> [PageRow] {
         let kept = radio.saved.stations
         var rows = kept.map { stationRow($0, among: kept, hint: "") }

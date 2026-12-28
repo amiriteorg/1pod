@@ -141,6 +141,20 @@ class RadioDirectory internal constructor(root: File, private val scope: Corouti
     }
 }
 
+/**
+ * Keeps a station, or lets it go. The kept ones come first in Radio, so the way back there
+ * follows the row it was left at.
+ */
+internal fun AppModel.keepOrLetGo(station: ServerStation): Boolean {
+    val before = radio.saved.stations.size
+    val kept = radio.toggle(station)
+    val moved = radio.saved.stations.size - before
+    navigation = navigation.copy(backStack = navigation.backStack.map { page ->
+        if (page is Page.Radio && page.index >= before) Page.Radio(index = page.index + moved) else page
+    })
+    return kept
+}
+
 /** Radio: the stations kept, then where to find more. */
 internal fun AppModel.radioRows(): List<PageRow> {
     val kept = radio.saved.stations

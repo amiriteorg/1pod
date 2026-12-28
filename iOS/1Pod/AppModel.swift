@@ -2113,7 +2113,7 @@ final class AppModel {
         case .startMix(let track):
             startMix(from: track)
         case .keepStation(let station):
-            notice = radio.toggle(station) ? "\(station.name) is in Radio" : "Removed \(station.name)"
+            notice = keepOrLetGo(station) ? "\(station.name) is in Radio" : "Removed \(station.name)"
             leaveMenu()
         case .remove(let list, let place):
             playlists.remove(at: place, from: list)

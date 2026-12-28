@@ -2393,7 +2393,7 @@ class AppModel(context: Context) {
             }
             is SongAction.StartMix -> startMix(action.track)
             is SongAction.KeepStation -> {
-                notice = if (radio.toggle(action.station)) "${action.station.name} is in Radio" else "Removed ${action.station.name}"
+                notice = if (keepOrLetGo(action.station)) "${action.station.name} is in Radio" else "Removed ${action.station.name}"
                 leaveMenu()
             }
             is SongAction.MarkFinished -> {

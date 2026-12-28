@@ -165,7 +165,7 @@ extension AppModel {
                 cover: { nil }
             ))
         case .station(let station):
-            if !radio.saved.holds(station) { _ = radio.toggle(station) }
+            if !radio.saved.holds(station) { _ = keepOrLetGo(station) }
             tune(station, among: radio.saved.stations)
         }
     }
